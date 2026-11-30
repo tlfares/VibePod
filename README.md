@@ -28,7 +28,7 @@ Local, no account, no ads.
 - Smooth, native app, 100% Swift
 - **Extras**:
   - AirPods gestures (nod, shake, tilt)
-  - Song merge, with a waveform editor
+  - Song merge
   - Discord status
   - Apple Health workouts in Stats and Autolists
 - Games played with your library: What Comes Next?, What Song Is That?, Who Sings This?, Music Tiles, Covers Snake

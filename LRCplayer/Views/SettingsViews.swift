@@ -276,7 +276,6 @@ struct SettingsView: View {
     @AppStorage(IPadNavigation.storageKey) private var iPadNavigation = IPadNavigation.tabBar.rawValue
     @AppStorage(AppTint.storageKey) private var tintRawValue = AppTint.infused.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearanceRawValue = AppAppearance.dark.rawValue
-    @AppStorage("playlistsAlwaysOnTop") private var playlistsOnTop = false
     @AppStorage(HomeSuggestions.rowsKey) private var suggestionRows = HomeSuggestions.defaultRows
     @AppStorage(HomeSuggestions.playlistsKey) private var suggestsPlaylists = true
     @AppStorage(HomeSuggestions.albumsKey) private var suggestsAlbums = true
@@ -404,7 +403,6 @@ struct SettingsView: View {
                 }
                 CollapsibleGlassCard(title: "Home", systemImage: "house.fill", expanded: $homeOpen) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Playlists First", isOn: $playlistsOnTop)
                         Button {
                             guard SettingsSwipe.allowsTaps else { return }
                             open(.homeSections)

@@ -616,11 +616,11 @@ final class SettingsSyncDomain: SyncDomain {
         "appTintColor", "appAppearance", "enabledOptionalTabs",
         "albumsLayout", "albumsGridColumns", "albumsSortMode",
         "playlistsLayout", "playlistsGridColumns", "playlistsSortMode",
-        "homeLibrarySortMode", "playlistsAlwaysOnTop", "showRecentlyPlayedSection", "homeSectionOrder", "homeSectionsHidden",
+        "homeLibrarySortMode", "showRecentlyPlayedSection", "homeSectionOrder", "homeSectionsHidden",
         "homeSuggestionRows", "homeSuggestsPlaylists", "homeSuggestsAlbums", "homeSuggestsArtists", "homeSuggestionsHidden",
         "homeLeadingShortcut", "homeLeadingShortcut2", "homeLeadingShortcut3", "homeTrailingShortcut",
         "searchGenreOrder", "searchArtistOrder", "artistCoverFlow", "artistSongSort2", "detailSongsFollowAlbum",
-        "allSongsSort", "genreSongSort", "lyricsSongSort", "songSwipeLeftAction", "lyricsCardBackground",
+        "allSongsSort", "genreSongSort", "lyricsSongSort", "homeSongSort-favorites", "homeSongSort-rediscover", "songSwipeLeftAction", "lyricsCardBackground",
         // Player and sound
         "nowPlayingFullScreenArtwork", "showPlayerLyricPreview", "singAlongProgressStyle",
         "autoMix", "autoMixStyle", "autoMixCrossfade", "autoMixVocals",

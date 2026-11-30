@@ -14062,16 +14062,6 @@
         }
       }
     },
-    "Playlists First" : {
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Playlists en premier"
-          }
-        }
-      }
-    },
     "Playlists per Row" : {
       "localizations" : {
         "fr" : {
@@ -14680,6 +14670,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Réception depuis %@"
+          }
+        }
+      }
+    },
+    "Recent Playlists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playlists récentes"
           }
         }
       }

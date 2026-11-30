@@ -54,7 +54,6 @@ struct LibraryView: View {
     @AppStorage(HomeShortcut.trailingKey) private var trailingShortcut = HomeShortcut.trailingDefault
     @AppStorage(HomeShortcut.leading2Key) private var leadingShortcut2 = HomeShortcut.none
     @AppStorage(HomeShortcut.leading3Key) private var leadingShortcut3 = HomeShortcut.none
-    @AppStorage("playlistsAlwaysOnTop") private var playlistsAlwaysOnTop = false
     @AppStorage(HomeSection.orderKey) private var sectionOrderRaw = ""
     @AppStorage(HomeSection.hiddenKey) private var hiddenSectionsRaw = ""
     @State private var listening = HomeListeningShelves.latest
@@ -224,9 +223,14 @@ struct LibraryView: View {
                 }
             }
         case .recentlyAdded:
-            let items = recentlyAddedItems
+            let items = HomeShelfData.recentlyAdded(libraryVM)
             if !items.isEmpty {
                 HomeShelf(title: section.title, items: items, zoomPrefix: "added", section: section) { _ in EmptyView() }
+            }
+        case .recentPlaylists:
+            let items = HomeShelfData.recentPlaylists(libraryVM)
+            if !items.isEmpty {
+                HomeShelf(title: section.title, items: items, zoomPrefix: "recent-playlists", section: section) { _ in EmptyView() }
             }
         case .favorites:
             let songs = listening.favorites.compactMap(libraryVM.song(withID:))
@@ -292,11 +296,6 @@ struct LibraryView: View {
 
     private var recentlyPlayedItems: [(entry: RecentlyPlayedEntry, item: HomeItem)] {
         HomeShelfData.recentlyPlayed(libraryVM, store: recentPlayedStore)
-    }
-
-    /// Albums and playlists, the latest added first.
-    private var recentlyAddedItems: [HomeItem] {
-        HomeShelfData.recentlyAdded(libraryVM, playlistsOnTop: playlistsAlwaysOnTop)
     }
 
     private var homeArtists: [Artist] {
@@ -1334,7 +1333,7 @@ private struct FirstImportPromptSheet: View {
 /// Settings.
 enum HomeSection: String, CaseIterable, Identifiable {
     /// In their default order.
-    case recentlyPlayed, recentlyAdded, autolists, favoriteAlbums, favorites, rediscoverAlbums, rediscover, artists
+    case recentlyPlayed, recentlyAdded, recentPlaylists, autolists, favoriteAlbums, favorites, rediscoverAlbums, rediscover, artists
 
     static let orderKey = "homeSectionOrder"
     static let hiddenKey = "homeSectionsHidden"
@@ -1349,6 +1348,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
         switch self {
         case .recentlyPlayed: "Recently Played"
         case .recentlyAdded: "Recently Added"
+        case .recentPlaylists: "Recent Playlists"
         case .favorites: "Favorites of the Moment"
         case .favoriteAlbums: "Favorite Albums of the Moment"
         case .rediscover: "Rediscover"
@@ -1362,6 +1362,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
         switch self {
         case .recentlyPlayed: "clock.arrow.circlepath"
         case .recentlyAdded: "plus.square.on.square"
+        case .recentPlaylists: "music.note.list"
         case .favorites: "heart"
         case .favoriteAlbums: "heart.square"
         case .rediscover: "arrow.uturn.backward"
@@ -1714,12 +1715,14 @@ enum HomeShelfData {
         }
     }
 
-    /// Albums and playlists, the latest added first.
-    static func recentlyAdded(_ libraryVM: LibraryViewModel, playlistsOnTop: Bool) -> [HomeItem] {
-        let albums = libraryVM.albums.map(HomeItem.album).sorted { $0.dateAdded > $1.dateAdded }
-        let playlists = libraryVM.playlists.filter { !$0.isAutolist }.map(HomeItem.playlist).sorted { $0.dateAdded > $1.dateAdded }
-        if playlistsOnTop { return Array((playlists + albums).prefix(40)) }
-        return Array((albums + playlists).sorted { $0.dateAdded > $1.dateAdded }.prefix(40))
+    /// Albums, the latest added first.
+    static func recentlyAdded(_ libraryVM: LibraryViewModel) -> [HomeItem] {
+        Array(libraryVM.albums.map(HomeItem.album).sorted { $0.dateAdded > $1.dateAdded }.prefix(40))
+    }
+
+    /// Playlists (not autolists), the latest created first.
+    static func recentPlaylists(_ libraryVM: LibraryViewModel) -> [HomeItem] {
+        Array(libraryVM.playlists.filter { !$0.isAutolist }.map(HomeItem.playlist).sorted { $0.dateAdded > $1.dateAdded }.prefix(40))
     }
 }
 
@@ -1729,7 +1732,6 @@ struct HomeSectionPage: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
     @ObservedObject private var recentPlayedStore = RecentPlayedStore.shared
-    @AppStorage("playlistsAlwaysOnTop") private var playlistsAlwaysOnTop = false
     /// As the page opened: playing from it doesn't reorder it underfoot.
     @State private var listening = HomeListeningShelves.latest
 
@@ -1745,7 +1747,9 @@ struct HomeSectionPage: View {
                 }
             }
         case .recentlyAdded:
-            HomeItemGrid(items: HomeShelfData.recentlyAdded(libraryVM, playlistsOnTop: playlistsAlwaysOnTop), zoomPrefix: "all-added") { _ in EmptyView() }
+            HomeItemGrid(items: HomeShelfData.recentlyAdded(libraryVM), zoomPrefix: "all-added") { _ in EmptyView() }
+        case .recentPlaylists:
+            HomeItemGrid(items: HomeShelfData.recentPlaylists(libraryVM), zoomPrefix: "all-recent-playlists") { _ in EmptyView() }
         case .favorites:
             songPage(listening.favorites.compactMap(libraryVM.song(withID:)), waves: SongCollectionPage.navy)
         case .rediscover:
