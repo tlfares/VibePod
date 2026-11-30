@@ -1,0 +1,17 @@
+name = "vibepod"
+main = "src/worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+# The pages are served by the Pages project (pages/); this Worker redirects
+# them there and keeps the API for older builds of the app.
+[vars]
+CANONICAL_ORIGIN = "https://vibepod.pages.dev"
+
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vibepod"
+database_id = "c5a6665f-95ff-4a15-aea1-3c541562084c"

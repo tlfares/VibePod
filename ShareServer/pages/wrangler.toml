@@ -1,0 +1,14 @@
+# The share pages at vibepod.pages.dev: the same Worker code (src/worker.js)
+# runs as the Pages project's _worker.js, on the same database.
+# Deploy with ./pages/deploy.sh from ShareServer/.
+name = "vibepod"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-06-01"
+
+[vars]
+CANONICAL_ORIGIN = "https://vibepod.pages.dev"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vibepod"
+database_id = "c5a6665f-95ff-4a15-aea1-3c541562084c"

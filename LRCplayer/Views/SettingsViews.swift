@@ -202,6 +202,22 @@ final class SettingsPanelController: UINavigationController {
             )
             page.view.backgroundColor = .settingsBackground
             controller = page
+        case .homeSections:
+            let page = PageHostingController(
+                content: AnyView(HomeSectionsSettingsView()),
+                services: services,
+                title: PageTitle(text: "Sections", large: false)
+            )
+            page.view.backgroundColor = .settingsBackground
+            controller = page
+        case .sharedLinks:
+            let page = PageHostingController(
+                content: AnyView(SharedPlaylistsView()),
+                services: services,
+                title: PageTitle(text: "Shared Playlists", large: false)
+            )
+            page.view.backgroundColor = .settingsBackground
+            controller = page
         case .metadata:
             let page = PageHostingController(
                 content: AnyView(MetadataFetchView()),
@@ -238,7 +254,7 @@ extension UIColor {
 }
 
 enum SettingsDestination {
-    case stats, games, exclusive, spotify, ai, transfer, metadata, equalizer, merge, server, history, cloudSync, customize
+    case stats, games, exclusive, spotify, ai, transfer, metadata, equalizer, merge, server, history, cloudSync, customize, homeSections, sharedLinks
 
     /// The tile the page opens from, when it has one.
     var tileColor: Color? {
@@ -261,7 +277,6 @@ struct SettingsView: View {
     @AppStorage(AppTint.storageKey) private var tintRawValue = AppTint.infused.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearanceRawValue = AppAppearance.dark.rawValue
     @AppStorage("playlistsAlwaysOnTop") private var playlistsOnTop = false
-    @AppStorage("showRecentlyPlayedSection") private var showRecentlyPlayed = true
     @AppStorage(HomeSuggestions.rowsKey) private var suggestionRows = HomeSuggestions.defaultRows
     @AppStorage(HomeSuggestions.playlistsKey) private var suggestsPlaylists = true
     @AppStorage(HomeSuggestions.albumsKey) private var suggestsAlbums = true
@@ -390,7 +405,18 @@ struct SettingsView: View {
                 CollapsibleGlassCard(title: "Home", systemImage: "house.fill", expanded: $homeOpen) {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("Playlists First", isOn: $playlistsOnTop)
-                        Toggle("Recently Played", isOn: $showRecentlyPlayed)
+                        Button {
+                            guard SettingsSwipe.allowsTaps else { return }
+                            open(.homeSections)
+                        } label: {
+                            Label("Sections", systemImage: "list.bullet")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.glass)
+                        Text("The order of the carousels on Home, and which ones are shown.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                         Divider().padding(.vertical, 4)
                         Text("Suggestions").font(.subheadline).foregroundStyle(.secondary)
                         Toggle("Playlists", isOn: $suggestsPlaylists)
@@ -471,6 +497,8 @@ struct SettingsView: View {
                         toolRow("Import from Spotify", systemImage: "square.and.arrow.down", destination: .spotify)
                         Divider()
                         toolRow("Import Listening History", systemImage: "clock.arrow.circlepath", destination: .history)
+                        Divider()
+                        toolRow("Manage Shared Playlists", systemImage: "link", destination: .sharedLinks)
                         Divider()
                         toolRow("Library Transfer", systemImage: "arrow.up.arrow.down", destination: .transfer)
                         Divider()

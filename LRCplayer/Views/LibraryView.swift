@@ -54,9 +54,11 @@ struct LibraryView: View {
     @AppStorage(HomeShortcut.trailingKey) private var trailingShortcut = HomeShortcut.trailingDefault
     @AppStorage(HomeShortcut.leading2Key) private var leadingShortcut2 = HomeShortcut.none
     @AppStorage(HomeShortcut.leading3Key) private var leadingShortcut3 = HomeShortcut.none
-    @AppStorage("homeLibrarySortMode") private var homeSortModeRawValue = HomeLibrarySortMode.recentlyAdded.rawValue
     @AppStorage("playlistsAlwaysOnTop") private var playlistsAlwaysOnTop = false
-    @AppStorage("showRecentlyPlayedSection") private var showRecentlyPlayedSection = true
+    @AppStorage(HomeSection.orderKey) private var sectionOrderRaw = ""
+    @AppStorage(HomeSection.hiddenKey) private var hiddenSectionsRaw = ""
+    @State private var listening = HomeListeningShelves.latest
+    @State private var historyVersion = 0
     @AppStorage(HomeSuggestions.hiddenKey) private var hiddenSuggestions = ""
     @AppStorage(HomeSuggestions.rowsKey) private var suggestionRows = HomeSuggestions.defaultRows
     @AppStorage(HomeSuggestions.playlistsKey) private var suggestsPlaylists = true
@@ -73,10 +75,6 @@ struct LibraryView: View {
 
     private var yearInMusicYear: Int? {
         YearInMusic.year(early: yearInMusicEarly && hiddenSettingsUnlocked)
-    }
-
-    private var sortMode: HomeLibrarySortMode {
-        HomeLibrarySortMode(rawValue: homeSortModeRawValue) ?? .recentlyAdded
     }
 
     var body: some View {
@@ -176,10 +174,8 @@ struct LibraryView: View {
                     // Rearranged on the shelf, then back to the Cover Flow.
                     if !isRearrangingPinned {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Pinned")
-                                .font(.title2.bold())
+                            HomeShelfHeader(title: "Pinned")
                                 .frame(minHeight: 34)
-                                .padding(.horizontal, 20)
                             PinnedCoverFlow(items: pinned, width: pageWidth) { isRearrangingPinned = true }
                         }
                     } else {
@@ -187,25 +183,21 @@ struct LibraryView: View {
                     }
                 }
 
-                if showRecentlyPlayedSection {
-                    let recent = recentlyPlayedItems
-                    if !recent.isEmpty {
-                        HomeShelf(title: "Recently Played", items: recent.map(\.item), zoomPrefix: "recent") { item in
-                            if let entry = recent.first(where: { $0.item.id == item.id })?.entry {
-                                Button("Remove from Recently Played", destructiveImage: "minus.circle") {
-                                    recentPlayedStore.remove(entry: entry)
-                                }
-                            }
-                        }
-                    }
+                let hidden = HomeSection.hidden(hiddenSectionsRaw)
+                ForEach(HomeSection.ordered(sectionOrderRaw).filter { !hidden.contains($0) }) { section in
+                    homeSection(section)
                 }
-
-                recentlyAddedGrid
-                    .padding(.horizontal, 20)
             }
             .padding(.top, 4)
             .padding(.bottom, 24)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        }
+        .onAppear(perform: HomeSection.migrateIfNeeded)
+        .onReceive(NotificationCenter.default.publisher(for: ListeningStatsService.historyDidChange)) { _ in
+            historyVersion += 1
+        }
+        .task(id: ListeningShelvesKey(songs: libraryVM.songs.count, artists: libraryVM.artists.count, history: historyVersion)) {
+            await refreshListeningShelves()
         }
         .task(id: yearInMusicYear) {
             let hasPlays = yearInMusicYear.map { !YearInMusic.entries(in: $0).isEmpty } ?? false
@@ -217,110 +209,98 @@ struct LibraryView: View {
         }
     }
 
-    private var recentlyAddedGrid: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(sortMode == .recentlyAdded ? "Recently Added" : "All Albums & Playlists")
-                    .font(.title2.bold())
-                Spacer()
-                Menu {
-                    Picker("Sort By", selection: $homeSortModeRawValue) {
-                        ForEach(HomeLibrarySortMode.allCases, id: \.rawValue) { mode in
-                            Label(mode.title, systemImage: mode.icon).tag(mode.rawValue)
+    @ViewBuilder
+    private func homeSection(_ section: HomeSection) -> some View {
+        switch section {
+        case .recentlyPlayed:
+            let recent = recentlyPlayedItems
+            if !recent.isEmpty {
+                HomeShelf(title: section.title, items: recent.map(\.item), zoomPrefix: "recent", section: section) { item in
+                    if let entry = recent.first(where: { $0.item.id == item.id })?.entry {
+                        Button("Remove from Recently Played", destructiveImage: "minus.circle") {
+                            recentPlayedStore.remove(entry: entry)
                         }
                     }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Sort")
             }
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)], spacing: 22) {
-                ForEach(gridItems) { item in
-                    let zoomID = "grid-\(item.id)"
-                    RouteLink(item.route(zoomSource: zoomID)) {
-                        HomeItemTile(item: item, zoomID: zoomID)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { HomeItemMenu(item: item) }
-                }
+        case .recentlyAdded:
+            let items = recentlyAddedItems
+            if !items.isEmpty {
+                HomeShelf(title: section.title, items: items, zoomPrefix: "added", section: section) { _ in EmptyView() }
+            }
+        case .favorites:
+            let songs = listening.favorites.compactMap(libraryVM.song(withID:))
+            if !songs.isEmpty {
+                HomeSongCarousel(section: section, songs: songs)
+            }
+        case .rediscover:
+            let songs = listening.rediscover.compactMap(libraryVM.song(withID:))
+            if !songs.isEmpty {
+                HomeSongCarousel(section: section, songs: songs)
+            }
+        case .favoriteAlbums:
+            let albums = listening.favoriteAlbums.compactMap(libraryVM.album(withID:)).map(HomeItem.album)
+            if !albums.isEmpty {
+                HomeShelf(title: section.title, items: albums, zoomPrefix: "favorite-albums", section: section) { _ in EmptyView() }
+            }
+        case .rediscoverAlbums:
+            let albums = listening.rediscoverAlbums.compactMap(libraryVM.album(withID:)).map(HomeItem.album)
+            if !albums.isEmpty {
+                HomeShelf(title: section.title, items: albums, zoomPrefix: "rediscover-albums", section: section) { _ in EmptyView() }
+            }
+        case .artists:
+            let artists = homeArtists
+            if !artists.isEmpty {
+                HomeArtistCarousel(artists: artists)
+            }
+        case .autolists:
+            let autolists = libraryVM.playlists.filter(\.isAutolist).map(HomeItem.playlist)
+            if !autolists.isEmpty {
+                HomeShelf(title: section.title, items: autolists, zoomPrefix: "autolist", section: section) { _ in EmptyView() }
             }
         }
+    }
+
+    private struct ListeningShelvesKey: Equatable {
+        let songs: Int
+        let artists: Int
+        let history: Int
+    }
+
+    /// Plays counted off the main thread, a beat after the last change.
+    private func refreshListeningShelves() async {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        let entries = ListeningStatsService.shared.allEntries()
+        let artistSongs = libraryVM.artists.map { ($0.name, $0.songs.map(\.id)) }
+        // A single is its song: already in the songs' carousels.
+        let albumSongs = libraryVM.albums.filter { !$0.isSingle }.map { ($0.id, $0.songs.map(\.id)) }
+        let now = Date()
+        let shelves = await Task.detached(priority: .utility) {
+            HomeListeningShelves.compute(entries: entries, artistSongs: artistSongs, albumSongs: albumSongs, now: now)
+        }.value
+        guard !Task.isCancelled, shelves != listening else { return }
+        HomeListeningShelves.latest = shelves
+        withAnimation(.smooth) { listening = shelves }
     }
 
     // MARK: Data
 
     private var pinnedItems: [HomeItem] {
-        var dated: [(Date, HomeItem)] = []
-        for (key, date) in libraryVM.pinnedAlbums {
-            if let album = libraryVM.album(forPinKey: key) {
-                dated.append((date, .album(album)))
-            }
-        }
-        for (idString, date) in libraryVM.pinnedPlaylists {
-            if let id = UUID(uuidString: idString), let playlist = libraryVM.playlist(withID: id) {
-                dated.append((date, .playlist(playlist)))
-            }
-        }
-        return dated.sorted { $0.0 < $1.0 }.map(\.1)
+        HomeShelfData.pinned(libraryVM)
     }
 
     private var recentlyPlayedItems: [(entry: RecentlyPlayedEntry, item: HomeItem)] {
-        var seen = Set<String>()
-        return recentPlayedStore.entries.compactMap { entry -> (RecentlyPlayedEntry, HomeItem)? in
-            let item: HomeItem?
-            switch entry.kind {
-            case .album:
-                item = libraryVM.album(forPinKey: entry.id).map(HomeItem.album)
-            case .playlist:
-                item = UUID(uuidString: entry.id).flatMap(libraryVM.playlist(withID:)).map(HomeItem.playlist)
-            }
-            guard let item, seen.insert(item.id).inserted else { return nil }
-            return (entry, item)
-        }
+        HomeShelfData.recentlyPlayed(libraryVM, store: recentPlayedStore)
     }
 
-    private var gridItems: [HomeItem] {
-        let albums = libraryVM.albums.map(HomeItem.album)
-        let playlists = libraryVM.playlists.map(HomeItem.playlist)
+    /// Albums and playlists, the latest added first.
+    private var recentlyAddedItems: [HomeItem] {
+        HomeShelfData.recentlyAdded(libraryVM, playlistsOnTop: playlistsAlwaysOnTop)
+    }
 
-        func byDate(_ items: [HomeItem]) -> [HomeItem] {
-            items.sorted { $0.dateAdded > $1.dateAdded }
-        }
-        func byTitle(_ items: [HomeItem]) -> [HomeItem] {
-            items.sorted { $0.title.libraryCompare($1.title) == .orderedAscending }
-        }
-        func byYear(_ items: [HomeItem], ascending: Bool) -> [HomeItem] {
-            items.sorted { lhs, rhs in
-                switch (lhs.year, rhs.year) {
-                case let (l?, r?) where l != r: return ascending ? l < r : l > r
-                case (nil, .some): return false
-                case (.some, nil): return true
-                default: return lhs.title.libraryCompare(rhs.title) == .orderedAscending
-                }
-            }
-        }
-
-        switch sortMode {
-        case .recentlyAdded:
-            return playlistsAlwaysOnTop ? byDate(playlists) + byDate(albums) : byDate(albums + playlists)
-        case .oldestToNewest:
-            return byTitle(playlists) + byYear(albums, ascending: true)
-        case .newestToOldest:
-            return byTitle(playlists) + byYear(albums, ascending: false)
-        case .title:
-            return playlistsAlwaysOnTop ? byTitle(playlists) + byTitle(albums) : byTitle(albums + playlists)
-        case .artist:
-            let sortedAlbums = albums.sorted {
-                let order = $0.subtitle.libraryCompare($1.subtitle)
-                return order == .orderedSame ? $0.title.libraryCompare($1.title) == .orderedAscending : order == .orderedAscending
-            }
-            return byTitle(playlists) + sortedAlbums
-        }
+    private var homeArtists: [Artist] {
+        listening.artists.compactMap(libraryVM.artist(named:))
     }
 
     // MARK: Empty state
@@ -479,7 +459,7 @@ enum HomeShortcut: String, CaseIterable, Identifiable {
         case .autoMix: "circlebadge.2.fill"
         case .musicHaptics: "iphone.radiowaves.left.and.right"
         case .animatedCovers: "play.rectangle.on.rectangle"
-        case .shuffleMode: "shuffle.circle"
+        case .shuffleMode: "shuffle"
         case .privateListening: "eye.slash"
         case .headGestures: "airpods.gen4"
         case .volumeLeveling: "speaker.wave.2.circle"
@@ -590,7 +570,7 @@ struct HomeShortcutButton: View {
             BarIcon(shortcut.title, systemImage: shortcut == .privateListening && isOn == false ? "eye" : shortcut.symbol ?? "", assetName: shortcut.assetName)
                 .overlay {
                     // Struck through while off: the symbol has no slash variant.
-                    if shortcut == .musicHaptics || shortcut == .headGestures || shortcut == .discordStatus, isOn == false {
+                    if shortcut == .musicHaptics || shortcut == .headGestures || shortcut == .discordStatus || shortcut == .shuffleMode, isOn == false {
                         Capsule().frame(width: 2, height: 24).rotationEffect(.degrees(-45))
                     }
                 }
@@ -787,18 +767,21 @@ private struct SuggestionCard: View {
 }
 
 private struct HomeShelf<Menu: View>: View {
-    let title: LocalizedStringKey
+    let title: LocalizedStringResource
     let items: [HomeItem]
     let zoomPrefix: String
     /// Up to this many tiles stacked in each column (filled top to bottom).
     var rows = 1
+    /// The section its title opens in full.
+    var section: HomeSection?
     @ViewBuilder let extraMenu: (HomeItem) -> Menu
 
-    init(title: LocalizedStringKey, items: [HomeItem], zoomPrefix: String, rows: Int = 1, @ViewBuilder extraMenu: @escaping (HomeItem) -> Menu) {
+    init(title: LocalizedStringResource, items: [HomeItem], zoomPrefix: String, rows: Int = 1, section: HomeSection? = nil, @ViewBuilder extraMenu: @escaping (HomeItem) -> Menu) {
         self.title = title
         self.items = items
         self.zoomPrefix = zoomPrefix
         self.rows = rows
+        self.section = section
         self.extraMenu = extraMenu
     }
 
@@ -809,9 +792,7 @@ private struct HomeShelf<Menu: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.title2.bold())
-                .padding(.horizontal, 20)
+            HomeShelfHeader(title: title, seeAll: section.flatMap { items.count > HomeShelfHeader.itemLimit ? .homeSection($0) : nil })
 
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 14) {
@@ -834,7 +815,7 @@ private struct HomeShelf<Menu: View>: View {
     private func tile(_ item: HomeItem) -> some View {
         let zoomID = "\(zoomPrefix)-\(item.id)"
         return RouteLink(item.route(zoomSource: zoomID)) {
-            HomeItemTile(item: item, zoomID: zoomID, width: 156)
+            HomeItemTile(item: item, zoomID: zoomID, width: HomeTileSize.width)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1344,5 +1325,556 @@ private struct FirstImportPromptSheet: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .presentationDetents([.large])
+    }
+}
+
+// MARK: - Home sections
+
+/// The carousels under Pinned, in the order and with the visibility chosen in
+/// Settings.
+enum HomeSection: String, CaseIterable, Identifiable {
+    /// In their default order.
+    case recentlyPlayed, recentlyAdded, autolists, favoriteAlbums, favorites, rediscoverAlbums, rediscover, artists
+
+    static let orderKey = "homeSectionOrder"
+    static let hiddenKey = "homeSectionsHidden"
+    /// The default order was given to everyone once, when the albums'
+    /// carousels came.
+    private static let orderVersionKey = "homeSectionOrderVersion"
+    private static let orderVersion = 2
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .recentlyPlayed: "Recently Played"
+        case .recentlyAdded: "Recently Added"
+        case .favorites: "Favorites of the Moment"
+        case .favoriteAlbums: "Favorite Albums of the Moment"
+        case .rediscover: "Rediscover"
+        case .rediscoverAlbums: "Albums to Rediscover"
+        case .artists: "Artists"
+        case .autolists: "Autolists"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recentlyPlayed: "clock.arrow.circlepath"
+        case .recentlyAdded: "plus.square.on.square"
+        case .favorites: "heart"
+        case .favoriteAlbums: "heart.square"
+        case .rediscover: "arrow.uturn.backward"
+        case .rediscoverAlbums: "arrow.uturn.backward.square"
+        case .artists: "music.microphone"
+        case .autolists: "wand.and.sparkles"
+        }
+    }
+
+    /// The stored order, with sections it doesn't know yet after the one
+    /// they follow by default (the albums after their songs).
+    static func ordered(_ raw: String) -> [HomeSection] {
+        var order = raw.split(separator: ",").compactMap { HomeSection(rawValue: String($0)) }
+        for (index, section) in allCases.enumerated() where !order.contains(section) {
+            if index > 0, let previous = order.firstIndex(of: allCases[index - 1]) {
+                order.insert(section, at: previous + 1)
+            } else {
+                order.append(section)
+            }
+        }
+        return order
+    }
+
+    static func hidden(_ raw: String) -> Set<HomeSection> {
+        Set(raw.split(separator: ",").compactMap { HomeSection(rawValue: String($0)) })
+    }
+
+    static func encode(_ sections: some Sequence<HomeSection>) -> String {
+        sections.map(\.rawValue).joined(separator: ",")
+    }
+
+    /// Recently Played was a single switch before sections could be hidden.
+    static func migrateIfNeeded() {
+        let defaults = UserDefaults.standard
+        if defaults.integer(forKey: orderVersionKey) < orderVersion {
+            defaults.set(orderVersion, forKey: orderVersionKey)
+            defaults.set(encode(allCases), forKey: orderKey)
+        }
+        guard defaults.object(forKey: hiddenKey) == nil else { return }
+        let hidesRecent = defaults.object(forKey: "showRecentlyPlayedSection") as? Bool == false
+        defaults.set(hidesRecent ? HomeSection.recentlyPlayed.rawValue : "", forKey: hiddenKey)
+    }
+}
+
+/// What the listening history puts on Home, worked out off the main thread
+/// and only when plays or the library change.
+struct HomeListeningShelves: Equatable {
+    /// The last worked out, for the carousels' full pages.
+    @MainActor static var latest = HomeListeningShelves()
+
+    /// A songs' carousel's songs.
+    func songIDs(of section: HomeSection) -> [UUID] {
+        switch section {
+        case .favorites: favorites
+        case .rediscover: rediscover
+        default: []
+        }
+    }
+
+    var favorites: [UUID] = []
+    var rediscover: [UUID] = []
+    var favoriteAlbums: [AlbumID] = []
+    var rediscoverAlbums: [AlbumID] = []
+    var artists: [String] = []
+
+    private static let day: TimeInterval = 86_400
+
+    /// `artistSongs` and `albumSongs`: each artist's name and each album
+    /// with the IDs of its songs.
+    static func compute(entries: [ListeningStatsEntry], artistSongs: [(String, [UUID])], albumSongs: [(AlbumID, [UUID])], now: Date) -> HomeListeningShelves {
+        var artistOfSong: [UUID: String] = [:]
+        for (name, ids) in artistSongs {
+            for id in ids { artistOfSong[id] = name }
+        }
+        var albumOfSong: [UUID: AlbumID] = [:]
+        for (album, ids) in albumSongs {
+            for id in ids { albumOfSong[id] = album }
+        }
+
+        let monthAgo = now.addingTimeInterval(-30 * day)
+        let quarterAgo = now.addingTimeInterval(-90 * day)
+        let halfYearAgo = now.addingTimeInterval(-182 * day)
+
+        var recent: [UUID: (count: Int, last: Date)] = [:]
+        var oldCount: [UUID: Int] = [:]
+        var lastPlay: [UUID: Date] = [:]
+        var artistRecent: [String: Int] = [:]
+        var artistAllTime: [String: Int] = [:]
+        var albumRecent: [AlbumID: (count: Int, last: Date)] = [:]
+        var albumOldCount: [AlbumID: Int] = [:]
+        var albumLastPlay: [AlbumID: Date] = [:]
+
+        for entry in entries {
+            let id = entry.songID
+            if let album = albumOfSong[id] {
+                if entry.timestamp >= monthAgo {
+                    let current = albumRecent[album] ?? (0, .distantPast)
+                    albumRecent[album] = (current.count + 1, max(current.last, entry.timestamp))
+                }
+                if entry.timestamp < halfYearAgo { albumOldCount[album, default: 0] += 1 }
+                if entry.timestamp > albumLastPlay[album] ?? .distantPast { albumLastPlay[album] = entry.timestamp }
+            }
+            guard let artist = artistOfSong[id] else { continue }
+            if entry.timestamp >= monthAgo {
+                let current = recent[id] ?? (0, .distantPast)
+                recent[id] = (current.count + 1, max(current.last, entry.timestamp))
+            }
+            if entry.timestamp < halfYearAgo { oldCount[id, default: 0] += 1 }
+            if entry.timestamp > lastPlay[id] ?? .distantPast { lastPlay[id] = entry.timestamp }
+            if entry.timestamp >= quarterAgo { artistRecent[artist, default: 0] += 1 }
+            artistAllTime[artist, default: 0] += 1
+        }
+
+        let favorites = recent
+            .filter { $0.value.count >= 2 }
+            .sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.value.last > $1.value.last }
+            .prefix(40)
+            .map(\.key)
+
+        let rediscover = oldCount
+            .filter { $0.value >= 3 && (lastPlay[$0.key] ?? .distantPast) < quarterAgo }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : (lastPlay[$0.key] ?? .distantPast) > (lastPlay[$1.key] ?? .distantPast) }
+            .prefix(40)
+            .map(\.key)
+
+        // The same for whole albums, which take a few more plays.
+        let favoriteAlbums = albumRecent
+            .filter { $0.value.count >= 3 }
+            .sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.value.last > $1.value.last }
+            .prefix(20)
+            .map(\.key)
+
+        let rediscoverAlbums = albumOldCount
+            .filter { $0.value >= 5 && (albumLastPlay[$0.key] ?? .distantPast) < quarterAgo }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : (albumLastPlay[$0.key] ?? .distantPast) > (albumLastPlay[$1.key] ?? .distantPast) }
+            .prefix(20)
+            .map(\.key)
+
+        // The artists played lately, then the most played ever, then the
+        // ones with the most songs.
+        var artists = artistRecent.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+        var seen = Set(artists)
+        if artists.count < 12 {
+            for name in artistAllTime.sorted(by: { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }).map(\.key) where seen.insert(name).inserted {
+                artists.append(name)
+            }
+        }
+        if artists.count < 12 {
+            for (name, ids) in artistSongs.sorted(by: { $0.1.count > $1.1.count }) where seen.insert(name).inserted {
+                artists.append(name)
+                if artists.count >= 12 { break }
+            }
+        }
+        return HomeListeningShelves(
+            favorites: Array(favorites),
+            rediscover: Array(rediscover),
+            favoriteAlbums: Array(favoriteAlbums),
+            rediscoverAlbums: Array(rediscoverAlbums),
+            artists: Array(artists.prefix(20))
+        )
+    }
+}
+
+/// A titled horizontal carousel, cells snapping to the leading margin.
+private struct HomeCarousel<Content: View>: View {
+    let title: LocalizedStringResource
+    var seeAll: LibraryRoute?
+    var spacing: CGFloat = 12
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HomeShelfHeader(title: title, seeAll: seeAll)
+
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: spacing) {
+                    content()
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+        }
+    }
+}
+
+/// Songs as cards, three to a column, like the suggestions at the top: they
+/// never pass for albums. The next column shows at the edge. A tap plays
+/// the carousel from that song.
+private struct HomeSongCarousel: View {
+    let section: HomeSection
+    let songs: [Song]
+    @EnvironmentObject private var playerVM: PlayerViewModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let rows = 3
+    private static let spacing: CGFloat = 10
+    /// How much of the next column shows, past the margin.
+    private static let peek: CGFloat = 120
+    /// Wider screens fit more columns of about this width.
+    private static let idealWidth: CGFloat = 240
+    private static let side: CGFloat = 56
+
+    private var columns: [[Song]] {
+        stride(from: 0, to: songs.count, by: Self.rows).map { Array(songs[$0..<min($0 + Self.rows, songs.count)]) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // More than three columns of three.
+            HomeShelfHeader(title: section.title, seeAll: songs.count > Self.rows * 3 ? .homeSection(section) : nil)
+
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: Self.spacing) {
+                    ForEach(columns, id: \.first?.id) { column in
+                        VStack(spacing: 8) {
+                            ForEach(column) { song in
+                                card(song)
+                            }
+                        }
+                        .containerRelativeFrame(.horizontal) { length, _ in Self.columnWidth(in: length) }
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+        }
+    }
+
+    /// Whole columns, then the peek.
+    private static func columnWidth(in length: CGFloat) -> CGFloat {
+        let count = max(1, ((length - peek + spacing) / (idealWidth + spacing)).rounded(.down))
+        return (length - peek) / count - spacing
+    }
+
+    private func card(_ song: Song) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button {
+            playerVM.play(song: song, from: songs)
+        } label: {
+            HStack(spacing: 10) {
+                TileArtwork(source: song.artworkSource, cornerRadius: 0, points: Self.side)
+                    .frame(width: Self.side, height: Self.side)
+                    .clipped()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title)
+                        .font(.footnote.weight(.semibold))
+                    Text(song.artist)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+            }
+            .frame(height: Self.side)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
+            .clipShape(shape)
+            .contentShape(shape)
+            .contentShape(.contextMenuPreview, shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .contextMenu { SongContextMenu(song: song) }
+    }
+}
+
+/// The artists, as the cards of Search's Browse Artists.
+private struct HomeArtistCarousel: View {
+    let artists: [Artist]
+
+    var body: some View {
+        HomeCarousel(title: HomeSection.artists.title, seeAll: artists.count > HomeShelfHeader.itemLimit ? .homeSection(.artists) : nil) {
+            ForEach(artists) { artist in
+                RouteLink(.artist(artist.name)) {
+                    ArtistCard(artist: artist)
+                        .frame(width: 168)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// A carousel's title. With more than fits at a glance, a chevron opens
+/// all of it, like Music's.
+private struct HomeShelfHeader: View {
+    /// Albums, playlists or artists past this many get the chevron.
+    static let itemLimit = 6
+
+    let title: LocalizedStringResource
+    var seeAll: LibraryRoute?
+
+    var body: some View {
+        Group {
+            if let seeAll {
+                RouteLink(seeAll) {
+                    HStack(spacing: 5) {
+                        Text(title)
+                        Image(systemName: "chevron.right")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(title)
+            }
+        }
+        .font(.title2.bold())
+        .accessibilityAddTraits(.isHeader)
+        .padding(.horizontal, 20)
+    }
+}
+
+/// What the Home carousels hold, for Home and for their full pages.
+@MainActor
+enum HomeShelfData {
+    static func pinned(_ libraryVM: LibraryViewModel) -> [HomeItem] {
+        var dated: [(Date, HomeItem)] = []
+        for (key, date) in libraryVM.pinnedAlbums {
+            if let album = libraryVM.album(forPinKey: key) {
+                dated.append((date, .album(album)))
+            }
+        }
+        for (idString, date) in libraryVM.pinnedPlaylists {
+            if let id = UUID(uuidString: idString), let playlist = libraryVM.playlist(withID: id) {
+                dated.append((date, .playlist(playlist)))
+            }
+        }
+        return dated.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    static func recentlyPlayed(_ libraryVM: LibraryViewModel, store: RecentPlayedStore) -> [(entry: RecentlyPlayedEntry, item: HomeItem)] {
+        var seen = Set<String>()
+        return store.entries.compactMap { entry -> (RecentlyPlayedEntry, HomeItem)? in
+            let item: HomeItem?
+            switch entry.kind {
+            case .album:
+                item = libraryVM.album(forPinKey: entry.id).map(HomeItem.album)
+            case .playlist:
+                item = UUID(uuidString: entry.id).flatMap(libraryVM.playlist(withID:)).map(HomeItem.playlist)
+            }
+            guard let item, seen.insert(item.id).inserted else { return nil }
+            return (entry, item)
+        }
+    }
+
+    /// Albums and playlists, the latest added first.
+    static func recentlyAdded(_ libraryVM: LibraryViewModel, playlistsOnTop: Bool) -> [HomeItem] {
+        let albums = libraryVM.albums.map(HomeItem.album).sorted { $0.dateAdded > $1.dateAdded }
+        let playlists = libraryVM.playlists.filter { !$0.isAutolist }.map(HomeItem.playlist).sorted { $0.dateAdded > $1.dateAdded }
+        if playlistsOnTop { return Array((playlists + albums).prefix(40)) }
+        return Array((albums + playlists).sorted { $0.dateAdded > $1.dateAdded }.prefix(40))
+    }
+}
+
+/// A Home carousel in full, opened from its title.
+struct HomeSectionPage: View {
+    let section: HomeSection
+    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @EnvironmentObject private var playerVM: PlayerViewModel
+    @ObservedObject private var recentPlayedStore = RecentPlayedStore.shared
+    @AppStorage("playlistsAlwaysOnTop") private var playlistsAlwaysOnTop = false
+    /// As the page opened: playing from it doesn't reorder it underfoot.
+    @State private var listening = HomeListeningShelves.latest
+
+    var body: some View {
+        switch section {
+        case .recentlyPlayed:
+            let recent = HomeShelfData.recentlyPlayed(libraryVM, store: recentPlayedStore)
+            HomeItemGrid(items: recent.map(\.item), zoomPrefix: "all-recent") { item in
+                if let entry = recent.first(where: { $0.item.id == item.id })?.entry {
+                    Button("Remove from Recently Played", destructiveImage: "minus.circle") {
+                        recentPlayedStore.remove(entry: entry)
+                    }
+                }
+            }
+        case .recentlyAdded:
+            HomeItemGrid(items: HomeShelfData.recentlyAdded(libraryVM, playlistsOnTop: playlistsAlwaysOnTop), zoomPrefix: "all-added") { _ in EmptyView() }
+        case .favorites:
+            songPage(listening.favorites.compactMap(libraryVM.song(withID:)), waves: SongCollectionPage.navy)
+        case .rediscover:
+            songPage(listening.rediscover.compactMap(libraryVM.song(withID:)), waves: SongCollectionPage.crimson)
+        case .favoriteAlbums:
+            HomeItemGrid(items: listening.favoriteAlbums.compactMap(libraryVM.album(withID:)).map(HomeItem.album), zoomPrefix: "all-favorite-albums") { _ in EmptyView() }
+        case .rediscoverAlbums:
+            HomeItemGrid(items: listening.rediscoverAlbums.compactMap(libraryVM.album(withID:)).map(HomeItem.album), zoomPrefix: "all-rediscover-albums") { _ in EmptyView() }
+        case .artists:
+            artistGrid(listening.artists.compactMap(libraryVM.artist(named:)))
+        case .autolists:
+            HomeItemGrid(items: libraryVM.playlists.filter(\.isAutolist).map(HomeItem.playlist), zoomPrefix: "all-autolists") { _ in EmptyView() }
+        }
+    }
+
+    /// Laid out like the lyrics lists, on waves of the section's color;
+    /// in the carousel's order unless sorted otherwise.
+    @ViewBuilder
+    private func songPage(_ songs: [Song], waves: SongCollectionPage.WavesColors) -> some View {
+        if songs.isEmpty {
+            ContentUnavailableView("No Songs", systemImage: "music.note")
+        } else {
+            SongCollectionPage(
+                title: String(localized: section.title),
+                songs: songs,
+                waves: waves,
+                collection: .home(section),
+                sortKey: "homeSongSort-\(section.rawValue)",
+                sortChoices: [.ranked] + DetailSongSort.genreChoices
+            )
+        }
+    }
+
+    private func artistGrid(_ artists: [Artist]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)], spacing: 16) {
+                ForEach(artists) { artist in
+                    RouteLink(.artist(artist.name)) {
+                        ArtistCard(artist: artist)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+    }
+}
+
+/// Albums and playlists in a grid: three a row on a phone, more on
+/// wider screens.
+private struct HomeItemGrid<Menu: View>: View {
+    let items: [HomeItem]
+    let zoomPrefix: String
+    @ViewBuilder let extraMenu: (HomeItem) -> Menu
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var columns: [GridItem] {
+        sizeClass == .compact
+            ? Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+            : [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)]
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 18) {
+                ForEach(items) { item in
+                    let zoomID = "\(zoomPrefix)-\(item.id)"
+                    RouteLink(item.route(zoomSource: zoomID)) {
+                        HomeItemTile(item: item, zoomID: zoomID)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        HomeItemMenu(item: item)
+                        extraMenu(item)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+    }
+}
+
+enum HomeTileSize {
+    static let width: CGFloat = 140
+}
+
+/// Home's section order and visibility.
+struct HomeSectionsSettingsView: View {
+    @AppStorage(HomeSection.orderKey) private var orderRaw = ""
+    @AppStorage(HomeSection.hiddenKey) private var hiddenRaw = ""
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(HomeSection.ordered(orderRaw)) { section in
+                    Toggle(isOn: binding(for: section)) {
+                        Label {
+                            Text(section.title)
+                        } icon: {
+                            Image(systemName: section.systemImage)
+                        }
+                    }
+                }
+                .onMove { source, destination in
+                    var order = HomeSection.ordered(orderRaw)
+                    order.move(fromOffsets: source, toOffset: destination)
+                    orderRaw = HomeSection.encode(order)
+                }
+            } footer: {
+                Text("Drag the sections to change their order on Home.")
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: .settingsBackground).ignoresSafeArea())
+        .onAppear(perform: HomeSection.migrateIfNeeded)
+    }
+
+    private func binding(for section: HomeSection) -> Binding<Bool> {
+        Binding {
+            !HomeSection.hidden(hiddenRaw).contains(section)
+        } set: { isShown in
+            var hidden = HomeSection.hidden(hiddenRaw)
+            if isShown { hidden.remove(section) } else { hidden.insert(section) }
+            hiddenRaw = HomeSection.encode(HomeSection.allCases.filter(hidden.contains))
+        }
     }
 }

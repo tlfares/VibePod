@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1B2C3D4E5F60718293A4B03 /* PlaylistShareViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B04 /* PlaylistShareViews.swift */; };
+		A1B2C3D4E5F60718293A4B01 /* PlaylistShareService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B02 /* PlaylistShareService.swift */; };
 		A1C0FFEE00000000000000A6 /* CloudSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE00000000000000A5 /* CloudSyncView.swift */; };
 		A1C0FFEE00000000000000A4 /* CloudSyncDomains.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE00000000000000A3 /* CloudSyncDomains.swift */; };
 		A1C0FFEE00000000000000A2 /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE00000000000000A1 /* CloudSync.swift */; };
@@ -162,6 +164,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A1B2C3D4E5F60718293A4B04 /* PlaylistShareViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistShareViews.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B02 /* PlaylistShareService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistShareService.swift; sourceTree = "<group>"; };
 		A1C0FFEE00000000000000A5 /* CloudSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncView.swift; sourceTree = "<group>"; };
 		A1C0FFEE00000000000000A3 /* CloudSyncDomains.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncDomains.swift; sourceTree = "<group>"; };
 		A1C0FFEE00000000000000A1 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
@@ -308,6 +312,7 @@
 			isa = PBXGroup;
 			children = (
 				DC83B366BE5B945B33215483 /* SettingsViews.swift */,
+				A1B2C3D4E5F60718293A4B04 /* PlaylistShareViews.swift */,
 				E79069776745409B89A1751A /* MusicServerView.swift */,
 				76F4F2ABF09D40169D5A51B1 /* HistoryImportView.swift */,
 				E5AC9B0B0A6A470C8FF3C002 /* AlbumCoverPicker.swift */,
@@ -400,6 +405,7 @@
 			children = (
 				1F90A1E33AD4CE284B5A4B7B /* FileImportService.swift */,
 				A31204BD48221895072D3906 /* LibraryService.swift */,
+				A1B2C3D4E5F60718293A4B02 /* PlaylistShareService.swift */,
 				6CD3E448EC2F4A10BA3734EB /* SubsonicService.swift */,
 				50123CD0968D430194AB855E /* HistoryImport.swift */,
 				0A130C74806F4780A930753F /* HistoryImportParsers.swift */,
@@ -599,6 +605,8 @@
 				E7C41A2B9D3F4E5A8B6C1D21 /* ArtistImageService.swift in Sources */,
 				9F44A968AFF1E760864ED511 /* SettingsViews.swift in Sources */,
 				87B82B46D30C46918C321277 /* MusicServerView.swift in Sources */,
+				A1B2C3D4E5F60718293A4B03 /* PlaylistShareViews.swift in Sources */,
+				A1B2C3D4E5F60718293A4B01 /* PlaylistShareService.swift in Sources */,
 				DB3F58E5571346CB9C21FF2C /* HistoryImportView.swift in Sources */,
 				4FBC6AE69B87435384BDC897 /* AlbumCoverPicker.swift in Sources */,
 				86E5D28E610340178CFE4913 /* ProgramViews.swift in Sources */,

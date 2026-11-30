@@ -527,6 +527,9 @@ final class LibraryService: ObservableObject {
     private var pendingAutolistRefresh: DispatchWorkItem?
 
     private static let defaultAutolistsKey = "defaultAutolistsSeeded"
+    /// Posted with the IDs of the Autolists just made by default: pinned on
+    /// Home and atop Playlists.
+    static let defaultAutolistsSeeded = Notification.Name("defaultAutolistsSeeded")
     /// Fixed IDs: two devices seeding them at once end up with the same
     /// two playlists once synced, not four.
     private static let defaultAutolistIDs = (
@@ -542,6 +545,7 @@ final class LibraryService: ObservableObject {
         defaults.set(true, forKey: Self.defaultAutolistsKey)
         guard !playlists.contains(where: \.isAutolist) else { return }
         let history = AutolistEngine.HistoryCounts()
+        var seeded: [UUID] = []
         for (id, selection) in [(Self.defaultAutolistIDs.mostPlayed, AutolistRules.Selection.mostPlayed), (Self.defaultAutolistIDs.random, .random)]
         where !playlists.contains(where: { $0.id == id }) {
             var rules = AutolistRules()
@@ -551,8 +555,18 @@ final class LibraryService: ObservableObject {
             playlist.songs = AutolistEngine.songIDs(for: rules, in: songs, history: history)
             playlist.autolistUpdatedAt = Date()
             playlists.append(playlist)
+            seeded.append(id)
         }
         saveLibrary()
+        guard !seeded.isEmpty else { return }
+        // Pinned on Home and atop Playlists, Most Played first.
+        var pins = UserDefaults.standard.dictionary(forKey: "pinnedPlaylists") as? [String: Date] ?? [:]
+        let now = Date()
+        for (offset, id) in seeded.enumerated() where pins[id.uuidString] == nil {
+            pins[id.uuidString] = now.addingTimeInterval(TimeInterval(offset))
+        }
+        UserDefaults.standard.set(pins, forKey: "pinnedPlaylists")
+        NotificationCenter.default.post(name: Self.defaultAutolistsSeeded, object: nil)
     }
 
     private static let workoutAutolistKey = "workoutAutolistSeeded"

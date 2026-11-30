@@ -48,6 +48,16 @@ final class LibraryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // The default Autolists, pinned in the order they were made.
+        NotificationCenter.default.publisher(for: LibraryService.defaultAutolistsSeeded)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                // The service wrote the pins (it may seed before this VM exists).
+                guard let self else { return }
+                self.pinnedPlaylists = UserDefaults.standard.dictionary(forKey: "pinnedPlaylists") as? [String: Date] ?? self.pinnedPlaylists
+            }
+            .store(in: &cancellables)
+
         // An artist merged or unmerged: the pages and lists regroup.
         NotificationCenter.default.publisher(for: ArtistMerges.didChange)
             .sink { [weak self] _ in
@@ -93,6 +103,10 @@ final class LibraryViewModel: ObservableObject {
 
     func genre(named name: String) -> Genre? {
         index.genresByName[name]
+    }
+
+    func song(withID id: UUID) -> Song? {
+        libraryService.song(withID: id)
     }
 
     func playlist(withID id: UUID) -> Playlist? {

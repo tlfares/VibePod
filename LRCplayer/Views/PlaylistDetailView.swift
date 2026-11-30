@@ -12,6 +12,7 @@ struct PlaylistDetailView: View {
     @State private var refreshReview: RefreshReviewItem?
     @State private var refreshError: String?
     @State private var isRefreshing = false
+    @State private var isSharing = false
     @State private var filterMode: PlaylistFilterMode
 
     init(playlistID: UUID) {
@@ -49,6 +50,9 @@ struct PlaylistDetailView: View {
                         },
                         onDismiss: { refreshReview = nil }
                     )
+                }
+                .sheet(isPresented: $isSharing) {
+                    PlaylistShareSheet(playlist: playlist, songs: songs)
                 }
                 .alert("Refresh Failed", isPresented: Binding(get: { refreshError != nil }, set: { if !$0 { refreshError = nil } })) {
                     Button("OK", role: .cancel) {}
@@ -118,6 +122,9 @@ struct PlaylistDetailView: View {
                                     libraryVM.addToPlaylist(songs: libraryVM.songs(in: playlist), playlistId: target.id)
                                 }
                             }
+                        }
+                        Button("Share Playlist…", systemImage: "square.and.arrow.up") {
+                            isSharing = true
                         }
                         Button("Covers Snake", systemImage: "square.grid.3x3") {
                             libraryVM.presentCoversSnake(title: playlist.name, songs: libraryVM.songs(in: playlist))
@@ -189,6 +196,9 @@ struct PlaylistDetailView: View {
                 }
             }
             Section {
+                Button("Share Autolist…", systemImage: "square.and.arrow.up") {
+                    isSharing = true
+                }
                 Button("Covers Snake", systemImage: "square.grid.3x3") {
                     libraryVM.presentCoversSnake(title: playlist.name, songs: libraryVM.songs(in: playlist))
                 }
@@ -679,19 +689,12 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard let song = songs[safe: indexPath.row] else { return nil }
+        // Removing from the playlist is in the long-press menu only: a full
+        // swipe to the album must never take the song out.
         let swipe = SongMenuBuilder.swipeLeftAction(for: song, libraryVM: libraryVM, playerVM: playerVM, router: router, context: .list)
-        guard let playlistID = playlist?.id, playlist?.isAutolist == false else {
-            let configuration = UISwipeActionsConfiguration(actions: [swipe].compactMap { $0 })
-            configuration.performsFirstActionWithFullSwipe = true
-            return configuration
-        }
-        let remove = UIContextualAction(style: .destructive, title: String(localized: "Remove")) { [weak self] _, _, completion in
-            self?.libraryVM.removeFromPlaylist(songId: song.id, playlistId: playlistID)
-            completion(true)
-        }
-        remove.image = UIImage(systemName: "minus.circle")
-        // A full swipe still removes; the other action beside it.
-        return UISwipeActionsConfiguration(actions: [remove] + [swipe].compactMap { $0 })
+        let configuration = UISwipeActionsConfiguration(actions: [swipe].compactMap { $0 })
+        configuration.performsFirstActionWithFullSwipe = true
+        return configuration
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {

@@ -593,6 +593,7 @@ struct SpotifyRelease: Identifiable, Hashable, Sendable {
 enum SpotifyCatalog {
     private static let searchArtistsHash = "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"
     private static let discographyHash = "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"
+    private static let searchTracksHash = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
 
     static func searchArtists(_ term: String) async throws -> [SpotifyArtist] {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -614,6 +615,39 @@ enum SpotifyCatalog {
                 .min { abs(($0.width ?? 0) - 320) < abs(($1.width ?? 0) - 320) }?
                 .url.flatMap(URL.init(string:))
             return SpotifyArtist(uri: uri, name: name, imageURL: image, isVerified: artist.onPlatformReputationTrait?.verification?.isVerified ?? false)
+        }
+    }
+
+    /// Tracks for a search, best first. `coverURL` is the ~300 px cover.
+    static func searchTracks(_ term: String, limit: Int = 8) async throws -> [SpotifyTrack] {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let data = try await query("searchTracks", hash: searchTracksHash, variables: [
+            "searchTerm": trimmed,
+            "offset": 0,
+            "limit": limit,
+            "numberOfTopResults": 5,
+            "includeAudiobooks": false,
+            "includePreReleases": false,
+            "includeAuthors": false,
+        ])
+        let response = try JSONDecoder().decode(TrackSearchResponse.self, from: data)
+        return (response.data?.searchV2?.tracksV2?.items ?? []).compactMap { item in
+            guard let track = item.item?.data, let id = track.id, let name = track.name else { return nil }
+            let artists = (track.artists?.items ?? []).compactMap { $0.profile?.name }
+            let cover = track.albumOfTrack?.coverArt?.sources?
+                .min { abs(($0.width ?? 0) - 300) < abs(($1.width ?? 0) - 300) }?
+                .url.flatMap(URL.init(string:))
+            return SpotifyTrack(
+                id: id,
+                uri: track.uri ?? "spotify:track:\(id)",
+                name: name,
+                artist: artists.joined(separator: ", "),
+                album: track.albumOfTrack?.name ?? "",
+                durationMS: track.duration?.totalMilliseconds ?? 0,
+                year: nil,
+                coverURL: cover
+            )
         }
     }
 
@@ -708,6 +742,32 @@ enum SpotifyCatalog {
         struct Avatar: Decodable { let sources: [Source]? }
         struct Reputation: Decodable { let verification: Verification? }
         struct Verification: Decodable { let isVerified: Bool? }
+    }
+
+    private struct TrackSearchResponse: Decodable {
+        let data: DataField?
+        struct DataField: Decodable { let searchV2: Search? }
+        struct Search: Decodable { let tracksV2: Tracks? }
+        struct Tracks: Decodable { let items: [Item]? }
+        struct Item: Decodable { let item: Wrapper? }
+        struct Wrapper: Decodable { let data: Track? }
+        struct Track: Decodable {
+            let id: String?
+            let uri: String?
+            let name: String?
+            let duration: Duration?
+            let artists: Artists?
+            let albumOfTrack: Album?
+        }
+        struct Duration: Decodable { let totalMilliseconds: Int? }
+        struct Artists: Decodable { let items: [Artist]? }
+        struct Artist: Decodable { let profile: Profile? }
+        struct Profile: Decodable { let name: String? }
+        struct Album: Decodable {
+            let name: String?
+            let coverArt: Cover?
+        }
+        struct Cover: Decodable { let sources: [Source]? }
     }
 
     private struct DiscographyResponse: Decodable {

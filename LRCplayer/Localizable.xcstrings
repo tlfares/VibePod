@@ -1914,6 +1914,16 @@
         }
       }
     },
+    "%lld of %lld songs found on Spotify" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trouvés sur Spotify : %1$lld sur %2$lld"
+          }
+        }
+      }
+    },
     "%lld of %lld songs updated" : {
       "localizations" : {
         "en" : {
@@ -3604,6 +3614,46 @@
         }
       }
     },
+    "%lld views" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld view"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld views"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vue"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vues"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld without lyrics" : {
       "localizations" : {
         "fr" : {
@@ -3759,6 +3809,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 s"
+          }
+        }
+      }
+    },
+    "3 to 40 lowercase letters, digits or hyphens." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3 à 40 lettres minuscules, chiffres ou tirets."
+          }
+        }
+      }
+    },
+    "3 to 40 lowercase letters, digits or hyphens. The current address keeps working." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3 à 40 lettres minuscules, chiffres ou tirets. L’adresse actuelle continue de fonctionner."
           }
         }
       }
@@ -4034,6 +4104,16 @@
         }
       }
     },
+    "Active Links" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liens actifs"
+          }
+        }
+      }
+    },
     "Add" : {
       "localizations" : {
         "fr" : {
@@ -4153,6 +4233,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ajouté"
+          }
+        }
+      }
+    },
+    "Address" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adresse"
           }
         }
       }
@@ -4310,6 +4400,16 @@
         }
       }
     },
+    "Albums to Rediscover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Albums à redécouvrir"
+          }
+        }
+      }
+    },
     "All" : {
       "localizations" : {
         "fr" : {
@@ -4321,6 +4421,7 @@
       }
     },
     "All Albums & Playlists" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -4576,6 +4677,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tous"
+          }
+        }
+      }
+    },
+    "Anyone with the link can see the page, even without VibePod. Revoking a link removes its page." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toute personne ayant le lien peut voir la page, même sans VibePod. Révoquer un lien supprime sa page."
           }
         }
       }
@@ -5005,6 +5116,16 @@
         }
       }
     },
+    "Autolists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autolists"
+          }
+        }
+      }
+    },
     "Automatic" : {
       "localizations" : {
         "fr" : {
@@ -5379,7 +5500,6 @@
       "shouldTranslate" : false
     },
     "Change" : {
-      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -5395,6 +5515,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Changer la source…"
+          }
+        }
+      }
+    },
+    "Change Address" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier l’adresse"
+          }
+        }
+      }
+    },
+    "Change Address…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier l’adresse…"
           }
         }
       }
@@ -6008,11 +6148,38 @@
         }
       }
     },
+    "Copied" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copié"
+          }
+        }
+      }
+    },
     "Copier" : {
 
     },
     "Copy" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier"
+          }
+        }
+      }
+    },
+    "Copy Link" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier le lien"
+          }
+        }
+      }
     },
     "Core Training" : {
       "localizations" : {
@@ -6134,6 +6301,16 @@
         }
       }
     },
+    "Couldn’t Share" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partage impossible"
+          }
+        }
+      }
+    },
     "Couldn't Sync Word by Word" : {
       "localizations" : {
         "fr" : {
@@ -6224,6 +6401,16 @@
         }
       }
     },
+    "Create Link" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer le lien"
+          }
+        }
+      }
+    },
     "Create Playlist" : {
       "localizations" : {
         "fr" : {
@@ -6280,6 +6467,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Paroles en cours"
+          }
+        }
+      }
+    },
+    "Current Match" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correspondance actuelle"
           }
         }
       }
@@ -6878,6 +7075,16 @@
         }
       }
     },
+    "Drag the sections to change their order on Home." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser les sections pour changer leur ordre sur l’accueil."
+          }
+        }
+      }
+    },
     "Drawn by the app with the playlist’s name. It follows the name when you rename the playlist." : {
       "localizations" : {
         "fr" : {
@@ -7243,6 +7450,16 @@
         }
       }
     },
+    "Error" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erreur"
+          }
+        }
+      }
+    },
     "error %lld" : {
       "localizations" : {
         "fr" : {
@@ -7572,6 +7789,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Des morceaux rapides et percutants, 120 BPM et plus."
+          }
+        }
+      }
+    },
+    "Favorite Albums of the Moment" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Albums favoris du moment"
+          }
+        }
+      }
+    },
+    "Favorites of the Moment" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favoris du moment"
           }
         }
       }
@@ -8108,6 +8345,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avancer de 10 secondes"
+          }
+        }
+      }
+    },
+    "Found" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trouvés"
           }
         }
       }
@@ -9187,6 +9434,16 @@
         }
       }
     },
+    "Its page will be removed: the link will no longer open." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sa page sera supprimée : le lien ne s’ouvrira plus."
+          }
+        }
+      }
+    },
     "Its plays leave your stats. Your export file isn't changed." : {
       "localizations" : {
         "fr" : {
@@ -9675,6 +9932,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lier un artiste…"
+          }
+        }
+      }
+    },
+    "Link Created" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lien créé"
           }
         }
       }
@@ -10392,6 +10659,16 @@
         }
       }
     },
+    "Manage Shared Playlists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gérer les playlists partagées"
+          }
+        }
+      }
+    },
     "Manual" : {
       "localizations" : {
         "fr" : {
@@ -10448,6 +10725,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trouver les paroles automatiquement"
+          }
+        }
+      }
+    },
+    "Matches" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correspondances"
           }
         }
       }
@@ -11222,6 +11509,26 @@
         }
       }
     },
+    "Name on the Page" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nom affiché"
+          }
+        }
+      }
+    },
+    "Name on the Page…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nom affiché…"
+          }
+        }
+      }
+    },
     "Name the artist from the lyrics." : {
       "localizations" : {
         "fr" : {
@@ -11884,6 +12191,26 @@
         }
       }
     },
+    "No results." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun résultat."
+          }
+        }
+      }
+    },
+    "No Shared Playlists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune playlist partagée"
+          }
+        }
+      }
+    },
     "No song has lyrics yet." : {
       "localizations" : {
         "fr" : {
@@ -11940,6 +12267,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aucun morceau à lire pour l’instant."
+          }
+        }
+      }
+    },
+    "No Spotify Version" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas de version Spotify"
           }
         }
       }
@@ -12137,6 +12474,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Introuvable"
+          }
+        }
+      }
+    },
+    "Not Found" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introuvables"
           }
         }
       }
@@ -12701,6 +13048,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ouvrir Google Cloud Console"
+          }
+        }
+      }
+    },
+    "Open in Safari" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans Safari"
           }
         }
       }
@@ -14211,6 +14568,16 @@
         }
       }
     },
+    "Ranking" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Classement"
+          }
+        }
+      }
+    },
     "Reading song details… %lld of %lld" : {
       "localizations" : {
         "en" : {
@@ -14413,6 +14780,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rouge"
+          }
+        }
+      }
+    },
+    "Rediscover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À redécouvrir"
           }
         }
       }
@@ -14847,12 +15224,42 @@
         }
       }
     },
+    "Review Matches" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifier les correspondances"
+          }
+        }
+      }
+    },
     "Review Merged Artists" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voir les artistes fusionnés"
+          }
+        }
+      }
+    },
+    "Revoke Link" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Révoquer le lien"
+          }
+        }
+      }
+    },
+    "Revoke this link?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Révoquer ce lien ?"
           }
         }
       }
@@ -15091,6 +15498,16 @@
         }
       }
     },
+    "Search Spotify" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher sur Spotify"
+          }
+        }
+      }
+    },
     "Search Your Library" : {
       "localizations" : {
         "fr" : {
@@ -15152,12 +15569,32 @@
         }
       }
     },
+    "Searching on Spotify… %lld of %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche sur Spotify… %1$lld sur %2$lld"
+          }
+        }
+      }
+    },
     "Seconds" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Secondes"
+          }
+        }
+      }
+    },
+    "Sections" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sections"
           }
         }
       }
@@ -15473,6 +15910,26 @@
         }
       }
     },
+    "Share a playlist from its menu to get a link anyone can open." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partagez une playlist depuis son menu pour obtenir un lien que tout le monde peut ouvrir."
+          }
+        }
+      }
+    },
+    "Share Autolist…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager l’autolist…"
+          }
+        }
+      }
+    },
     "Share Lyrics" : {
       "localizations" : {
         "fr" : {
@@ -15493,12 +15950,42 @@
         }
       }
     },
+    "Share Playlist" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager la playlist"
+          }
+        }
+      }
+    },
+    "Share Playlist…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager la playlist…"
+          }
+        }
+      }
+    },
     "Share Song…" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Partager le morceau…"
+          }
+        }
+      }
+    },
+    "Shared Playlists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playlists partagées"
           }
         }
       }
@@ -15621,6 +16108,37 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Top %lld affiché"
+          }
+        }
+      }
+    },
+    "Shown on the page as “Shared by…”." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiché sur la page sous la forme « Partagée par… »."
+          }
+        }
+      }
+    },
+    "Shown on this page only, as “Shared by…”." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiché sur cette page uniquement, sous la forme « Partagée par… »."
+          }
+        }
+      }
+    },
+    "Shown on this page only, as “Shared by…”. Leave it empty to hide it." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiché sur cette page uniquement, sous la forme « Partagée par… ». Laissez vide pour le masquer."
           }
         }
       }
@@ -16001,6 +16519,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Foot"
+          }
+        }
+      }
+    },
+    "Some songs in this playlist aren’t on this device. Update the page from the device that has them." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certains titres de cette playlist ne sont pas sur cet appareil. Mettez la page à jour depuis l’appareil qui les a."
           }
         }
       }
@@ -16532,6 +17060,16 @@
         }
       }
     },
+    "Spotify couldn’t be reached." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spotify est injoignable."
+          }
+        }
+      }
+    },
     "Spotify Playlist" : {
       "localizations" : {
         "fr" : {
@@ -16809,6 +17347,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Écoutez votre propre musique depuis un serveur Navidrome, Gonic, Airsonic ou tout autre serveur compatible Subsonic. Les morceaux sont lus en streaming ; téléchargez ceux que vous voulez hors ligne depuis le menu d'un album, d'une playlist ou d'un morceau."
+          }
+        }
+      }
+    },
+    "Streaming Versions" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versions streaming"
           }
         }
       }
@@ -17472,6 +18020,16 @@
         }
       }
     },
+    "The order of the carousels on Home, and which ones are shown." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’ordre des carrousels de l’accueil, et ceux qui s’affichent."
+          }
+        }
+      }
+    },
     "The outro's lyrics disappear and the next song plays as soon as it starts, as if the song ended there." : {
       "localizations" : {
         "fr" : {
@@ -17488,6 +18046,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les paroles de l'outro restent affichées, mais les jeux ne les demanderont pas."
+          }
+        }
+      }
+    },
+    "The page follows the changes you make to the playlist." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La page suit les modifications que vous apportez à la playlist."
+          }
+        }
+      }
+    },
+    "The page keeps the playlist as it is now." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La page garde la playlist telle qu’elle est maintenant."
+          }
+        }
+      }
+    },
+    "The playlist is no longer in your library: the page keeps its last version." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La playlist n’est plus dans votre bibliothèque : la page garde sa dernière version."
           }
         }
       }
@@ -17528,6 +18116,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Le serveur a répondu avec l'erreur %lld."
+          }
+        }
+      }
+    },
+    "The server couldn’t be reached." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le serveur est injoignable."
           }
         }
       }
@@ -17783,12 +18381,32 @@
         }
       }
     },
+    "These songs are listed on the page without a preview." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces morceaux figurent sur la page sans extrait."
+          }
+        }
+      }
+    },
     "These songs aren't in your library: their plays count under their own name. Tap one to link it." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ces morceaux ne sont pas dans votre bibliothèque : leurs écoutes comptent sous leur propre nom. Touchez-en un pour le relier."
+          }
+        }
+      }
+    },
+    "They let visitors play previews and open the songs on Spotify, Apple Music, Deezer or Tidal." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elles permettent aux visiteurs d’écouter des extraits et d’ouvrir les morceaux sur Spotify, Apple Music, Deezer ou Tidal."
           }
         }
       }
@@ -17803,12 +18421,32 @@
         }
       }
     },
+    "This address can’t be used." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette adresse ne peut pas être utilisée."
+          }
+        }
+      }
+    },
     "This address doesn't answer like a Subsonic server." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cette adresse ne répond pas comme un serveur Subsonic."
+          }
+        }
+      }
+    },
+    "This address is already taken." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette adresse est déjà prise."
           }
         }
       }
@@ -17863,6 +18501,16 @@
         }
       }
     },
+    "This link no longer exists." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce lien n’existe plus."
+          }
+        }
+      }
+    },
     "This Mistral key can't use the model it needs." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -17880,6 +18528,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ce mois-ci"
+          }
+        }
+      }
+    },
+    "This playlist is no longer in your library." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette playlist n’est plus dans votre bibliothèque."
+          }
+        }
+      }
+    },
+    "This playlist is too large to be shared." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette playlist est trop longue pour être partagée."
           }
         }
       }
@@ -18152,6 +18820,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les recherches YouTube du jour sont épuisées. Réessayez demain, ou ajoutez une clé de secours dans Réglages › Extras › Vidéos YouTube."
+          }
+        }
+      }
+    },
+    "Too many links created recently. Try again later." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop de liens créés récemment. Réessayez plus tard."
           }
         }
       }
@@ -18782,12 +19460,52 @@
         }
       }
     },
+    "Update Automatically" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour automatiquement"
+          }
+        }
+      }
+    },
+    "Update Now" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour"
+          }
+        }
+      }
+    },
+    "Update to Current Version" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour avec la version actuelle"
+          }
+        }
+      }
+    },
     "Updated (%lld)" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mis à jour (%lld)"
+          }
+        }
+      }
+    },
+    "Updates Automatically" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour automatique"
           }
         }
       }
@@ -18804,6 +19522,16 @@
     },
     "Use Apple's Model" : {
 
+    },
+    "Use Automatic Match" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser la correspondance automatique"
+          }
+        }
+      }
     },
     "Use the same Apple Account on each device, then turn this on everywhere." : {
       "localizations" : {
@@ -18827,6 +19555,16 @@
     },
     "Utiliser le modèle d’Apple" : {
 
+    },
+    "Version of %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version du %@"
+          }
+        }
+      }
     },
     "Very Fast" : {
       "localizations" : {
@@ -19919,6 +20657,26 @@
         }
       }
     },
+    "Your Name" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre nom"
+          }
+        }
+      }
+    },
+    "Your name (optional)" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre nom (facultatif)"
+          }
+        }
+      }
+    },
     "Your photo." : {
       "localizations" : {
         "fr" : {
@@ -19935,6 +20693,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tes écoutes dans le temps : favoris du mois, récaps, ce que tu écoutes en boucle, roasts."
+          }
+        }
+      }
+    },
+    "Your Song" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre morceau"
           }
         }
       }

@@ -19,6 +19,8 @@ Local, no account, no ads.
 - **Assistant**: ask by text or voice to play something, build a playlist, set a sleep timer or explain a song
 - **Autolists**: smart playlists, with more rules than Apple Music (period, genres, decades, mood, tempo, workouts, refresh rate…)
 - **Programs**: listening moments built from steps, like a shortcut (“4 times this song, then 3 random songs from that album…”)
+- **Home** built from your listening: favorites of the moment and songs or albums to rediscover, alongside recent plays and additions, in the order you choose
+- **Playlist sharing**: a web page anyone can open, live or frozen, with 30-second previews and links to Spotify, Apple Music, Deezer and YouTube Music
 - **iCloud sync** of lyrics, playlists, stats and settings between your devices
 - **Music servers**: stream from Navidrome or any (Open)Subsonic server, and download songs
 - **Listening history import** from Spotify, Apple Music, Deezer, YouTube Music, Last.fm or ListenBrainz, matched to your library
@@ -41,13 +43,13 @@ Local, no account, no ads.
   - YouTube Data API, for music videos
 
 ## Install
-Join the beta on [TestFlight](https://testflight.apple.com/join/V6ZZX137).
-
-Or grab the .ipa from [Releases](https://github.com/tlfares/VibePod/releases) and sideload it (AltStore, SideStore, Sideloadly…). You can also build it from source with Xcode.
+Join the beta on [TestFlight](https://testflight.apple.com/join/V6ZZX137), or build it from source with Xcode.
 
 The Discord SDK isn't in the repo, because Discord owns its license. To build with it:
 1. Download it from the [Discord Developer Portal](https://discord.com/developers/docs/discord-social-sdk/getting-started).
 2. Put `discord_partner_sdk.xcframework` in `Frameworks/`.
 
+`ShareServer/` holds the Cloudflare Worker and D1 schema behind the shared playlist pages.
+
 ## Disclaimer
-VibePod is not affiliated with Apple, YouTube, Spotify, Mistral, Groq, Speechmatics or Discord.
+VibePod is not affiliated with Apple, YouTube, Spotify, Deezer, Mistral, Groq, Speechmatics or Discord.

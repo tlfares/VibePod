@@ -438,6 +438,7 @@ extension LibraryRoute {
     var hasColoredPage: Bool {
         switch self {
         case .album, .playlist, .artist, .genre, .allSongs, .lyricsSongs: true
+        case .homeSection(.favorites), .homeSection(.rediscover): true
         default: false
         }
     }
@@ -981,6 +982,9 @@ extension LibraryRoute {
         case let .genre(name): PageTitle(text: name, large: true)
         case .allSongs, .lyricsSongs: PageTitle(text: "", large: false)
         case .collectionAlbums: PageTitle(text: "Albums", large: true)
+        // The songs' pages title themselves on their waves.
+        case .homeSection(.favorites), .homeSection(.rediscover): PageTitle(text: "", large: false)
+        case let .homeSection(section): PageTitle(text: section.title, large: true)
         }
     }
 }

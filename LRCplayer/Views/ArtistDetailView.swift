@@ -1337,16 +1337,18 @@ struct SongCollectionPage: View {
     /// The Songs header has reached the top bar: the albums are gone.
     @State private var reachedSongs = false
     @State private var cache = SongCollectionCache()
+    private let sortChoices: [DetailSongSort]
 
     /// `sortKey` keeps each kind of page's song order apart.
-    init(title: String, songs: [Song], photo: UIImage? = nil, artwork: ArtworkSource?, placeholderSymbol: String = "music.note", collection: SongCollection?, sortKey: String) {
+    init(title: String, songs: [Song], photo: UIImage? = nil, artwork: ArtworkSource?, placeholderSymbol: String = "music.note", collection: SongCollection?, sortKey: String, sortChoices: [DetailSongSort] = DetailSongSort.genreChoices) {
         self.title = title
         self.allSongs = songs
         self.photo = photo
         self.artwork = artwork
         self.placeholderSymbol = placeholderSymbol
         self.collection = collection
-        _sortRawValue = AppStorage(wrappedValue: DetailSongSort.title.rawValue, sortKey)
+        self.sortChoices = sortChoices
+        _sortRawValue = AppStorage(wrappedValue: (sortChoices.first ?? .title).rawValue, sortKey)
     }
 
     /// Pages with no face of their own get the playlists' waves, in `palette`.
@@ -1356,12 +1358,16 @@ struct SongCollectionPage: View {
 
     typealias WavesColors = (start: CoverPalette.RGB, end: CoverPalette.RGB, glow: CoverPalette.RGB)
 
-    init(title: String, songs: [Song], waves colors: WavesColors, collection: SongCollection?, sortKey: String) {
-        self.init(title: title, songs: songs, photo: Self.waves(colors), artwork: nil, collection: collection, sortKey: sortKey)
+    init(title: String, songs: [Song], waves colors: WavesColors, collection: SongCollection?, sortKey: String, sortChoices: [DetailSongSort] = DetailSongSort.genreChoices) {
+        self.init(title: title, songs: songs, photo: Self.waves(colors), artwork: nil, collection: collection, sortKey: sortKey, sortChoices: sortChoices)
     }
 
     /// All Songs' wine red.
     static let burgundy: WavesColors = (CoverPalette.RGB(140, 18, 48), CoverPalette.RGB(52, 4, 20), CoverPalette.RGB(220, 80, 110))
+    /// Favorites of the Moment's navy.
+    static let navy: WavesColors = (CoverPalette.RGB(22, 52, 150), CoverPalette.RGB(4, 12, 50), CoverPalette.RGB(90, 140, 245))
+    /// Rediscover's deep red.
+    static let crimson: WavesColors = (CoverPalette.RGB(150, 22, 22), CoverPalette.RGB(48, 4, 6), CoverPalette.RGB(235, 90, 70))
 
     @MainActor private static var wavesImages: [String: UIImage] = [:]
 
@@ -1536,7 +1542,7 @@ struct SongCollectionPage: View {
                     Label("Cover Flow", systemImage: "rectangle.stack")
                 }
             }
-            DetailSongSortSection(sortRawValue: $sortRawValue, followsAlbum: $followsAlbum, choices: DetailSongSort.genreChoices, canFollow: showsCoverFlow)
+            DetailSongSortSection(sortRawValue: $sortRawValue, followsAlbum: $followsAlbum, choices: sortChoices, canFollow: showsCoverFlow)
         } label: {
             BarIcon("More", systemImage: "ellipsis")
                 .foregroundStyle(.white)
@@ -1737,6 +1743,8 @@ enum SongCollection: Hashable {
     case all
     /// The songs whose lyrics are of this kind; nil for those without any.
     case lyrics(LyricsSyncKind?)
+    /// A Home carousel's songs.
+    case home(HomeSection)
 
     /// Nil while the lyrics kinds are still being worked out.
     @MainActor func songs(in libraryVM: LibraryViewModel, index: LyricsSyncIndex) -> [Song]? {
@@ -1750,6 +1758,8 @@ enum SongCollection: Hashable {
         case let .lyrics(kind?):
             guard let kinds = index.kinds else { return nil }
             return libraryVM.songs.filter { kinds[$0.id] == kind }
+        case let .home(section):
+            return HomeListeningShelves.latest.songIDs(of: section).compactMap(libraryVM.song(withID:))
         }
     }
 }
@@ -1809,6 +1819,8 @@ private struct GenreArtistRow: View {
 /// How an artist's or a genre's songs are listed under the albums.
 enum DetailSongSort: String, CaseIterable {
     case album, title, artist, year, mostPlayed, recentlyAdded
+    /// As given (Home's favorites, the most played first).
+    case ranked
 
     static let artistChoices: [DetailSongSort] = [.title, .album, .year, .mostPlayed, .recentlyAdded]
     static let genreChoices: [DetailSongSort] = [.title, .artist, .album, .year, .mostPlayed, .recentlyAdded]
@@ -1821,6 +1833,7 @@ enum DetailSongSort: String, CaseIterable {
         case .year: String(localized: "Release Date")
         case .mostPlayed: String(localized: "Most Played")
         case .recentlyAdded: String(localized: "Recently Added")
+        case .ranked: String(localized: "Ranking")
         }
     }
 
@@ -1856,6 +1869,7 @@ enum DetailSongSort: String, CaseIterable {
             }
         case .mostPlayed: return songs.sorted { $0.playCount != $1.playCount ? $0.playCount > $1.playCount : byTitle($0, $1) }
         case .recentlyAdded: return songs.sorted { $0.addedAt != $1.addedAt ? $0.addedAt > $1.addedAt : byTitle($0, $1) }
+        case .ranked: return songs
         }
     }
 }

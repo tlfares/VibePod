@@ -77,6 +77,18 @@ extension SyncDomain {
     func endApplying() {}
 }
 
+/// Hands the main thread back every few milliseconds, so going through
+/// every song never holds up the screen.
+private struct Pacer {
+    private var since = ContinuousClock.now
+
+    mutating func pause() async {
+        guard ContinuousClock.now - since >= .milliseconds(4) else { return }
+        await Task.yield()
+        since = .now
+    }
+}
+
 // MARK: - Song identity
 
 /// Songs get a random ID on each device, so synced data names them by a
@@ -196,7 +208,6 @@ final class SyncSongKeys {
 
     // MARK: Tokens
 
-    private static let uuidPattern = try! NSRegularExpression(pattern: "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
     private static let tokenPattern = try! NSRegularExpression(pattern: "@@song:([0-9a-f]{32})")
 
     /// Local song IDs → tokens.
@@ -206,7 +217,7 @@ final class SyncSongKeys {
     }
 
     func tokenize(_ text: String) -> String {
-        replace(Self.uuidPattern, in: text) { match in
+        Self.replaceIDs(in: text) { match in
             let id = match.uppercased()
             if let uuid = UUID(uuidString: id) {
                 if let hash = hashByID[uuid] { return Self.tokenPrefix + hash }
@@ -236,6 +247,47 @@ final class SyncSongKeys {
         }
         if added { save() }
         return result
+    }
+
+    /// Each ID in the text (in either case) that `transform` turns into
+    /// something else. Read byte by byte: a regular expression took a long
+    /// time on playlists, whose cover comes along.
+    nonisolated static func replaceIDs(in text: String, with transform: (String) -> String?) -> String {
+        let bytes = Array(text.utf8)
+        let length = 36
+        guard bytes.count >= length else { return text }
+        var result: [UInt8] = []
+        var copied = 0
+        var index = 0
+        while index + length <= bytes.count {
+            guard isID(bytes, at: index) else {
+                index += 1
+                continue
+            }
+            if let replacement = transform(String(decoding: bytes[index..<index + length], as: UTF8.self)) {
+                if result.isEmpty { result.reserveCapacity(bytes.count) }
+                result.append(contentsOf: bytes[copied..<index])
+                result.append(contentsOf: replacement.utf8)
+                copied = index + length
+            }
+            index += length
+        }
+        guard copied > 0 else { return text }
+        result.append(contentsOf: bytes[copied...])
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    /// 8-4-4-4-12 hexadecimal digits.
+    private nonisolated static func isID(_ bytes: [UInt8], at start: Int) -> Bool {
+        let dash: UInt8 = 0x2D
+        guard bytes[start + 8] == dash, bytes[start + 13] == dash, bytes[start + 18] == dash, bytes[start + 23] == dash else { return false }
+        for offset in 0..<36 where offset != 8 && offset != 13 && offset != 18 && offset != 23 {
+            switch bytes[start + offset] {
+            case 0x30...0x39, 0x41...0x46, 0x61...0x66: continue
+            default: return false
+            }
+        }
+        return true
     }
 
     private func replace(_ pattern: NSRegularExpression, in text: String, group: Int = 0, with transform: (String) -> String?) -> String {
@@ -704,13 +756,14 @@ final class CloudSync: ObservableObject {
     }
 
     private func firstContact() async {
+        var pacer = Pacer()
         let names = entries.filter { $0.key != Self.registryName && !$0.value.applied }.map(\.key).sorted()
         var touched = Set<String>()
-        for (offset, name) in names.enumerated() {
+        for name in names {
             guard let domain = domain(for: name) else { continue }
             if touched.insert(domain.prefix).inserted { domain.beginApplying() }
             reconcile(name, incoming: nil)
-            if offset % 10 == 9 { await Task.yield() }
+            await pacer.pause()
         }
         for prefix in touched { domains[prefix]?.endApplying() }
     }
@@ -767,16 +820,17 @@ final class CloudSync: ObservableObject {
         }
         isScanning = true
         defer { isScanning = false }
+        var pacer = Pacer()
         if let library {
             let resolved = keys.refresh(songs: library.songs)
             if !resolved.isEmpty { resolvePlaceholders(resolved) }
         }
         if prefixes?.contains("song") != true, !songIDs.isEmpty, let domain = domains["song"] {
             domain.beginApplying()
-            for (offset, id) in songIDs.enumerated() {
+            for id in songIDs {
                 guard let hash = keys.hash(for: id) else { continue }
                 reconcile("song.\(hash)", incoming: nil)
-                if offset % 10 == 9 { await Task.yield() }
+                await pacer.pause()
             }
             domain.endApplying()
         }
@@ -785,9 +839,9 @@ final class CloudSync: ObservableObject {
             guard let domain = domains[prefix] else { continue }
             let names = domain.localDocuments()
             domain.beginApplying()
-            for (offset, name) in names.enumerated() {
+            for name in names {
                 reconcile(name, incoming: nil)
-                if offset % 10 == 9 { await Task.yield() }
+                await pacer.pause()
             }
             // Deleted here.
             if domain.propagatesDeletion {

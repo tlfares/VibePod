@@ -30,3 +30,7 @@ Frameworks/discord_partner_sdk.xcframework/
 *.moved-aside
 *.swp
 *.tmp
+
+# Cloudflare
+ShareServer/pages/dist/
+.wrangler/

@@ -147,6 +147,8 @@ struct LibraryDestinationView: View {
             LyricsSongsView(kind: kind)
         case let .collectionAlbums(collection):
             CollectionAlbumsView(collection: collection)
+        case let .homeSection(section):
+            HomeSectionPage(section: section)
         }
     }
 }

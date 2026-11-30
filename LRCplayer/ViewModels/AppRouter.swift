@@ -71,6 +71,8 @@ enum LibraryRoute: Hashable {
     case lyricsSongs(LyricsSyncKind?)
     /// The albums of a genre, of all songs or of a lyrics list.
     case collectionAlbums(SongCollection)
+    /// A Home carousel in full.
+    case homeSection(HomeSection)
 
     var zoomSourceID: String? {
         switch self {

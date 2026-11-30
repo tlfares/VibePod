@@ -291,6 +291,7 @@ struct ContentView: View {
             router.assistant = mode
         }
         .task { SiriIndex.shared.start() }
+        .task { PlaylistShareService.shared.start(libraryVM: libraryVM) }
 
         // Folding or unfolding an iPhone Duo moves the app to the other
         // screen, which may turn sideways (or no longer may).

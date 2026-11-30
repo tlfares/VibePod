@@ -121,7 +121,7 @@ final class SongsSyncDomain: SyncDomain {
         if song.lrcFilePath != nil {
             // Lyrics again: an older deletion no longer stands.
             LyricsRemovals.remove(id)
-            if let url = library.resolvedLyricsURL(for: song), let text = readText(url) {
+            if let text = lyricsText(for: song, in: library) {
                 let generated = LyricsGenerator.isGenerated(storedPath: song.lrcFilePath)
                 snapshot.sections["lyrics"] = SyncValue.encode(Lyrics(text: text, generated: generated))
             } else {
@@ -159,11 +159,30 @@ final class SongsSyncDomain: SyncDomain {
     /// looks at every song.
     private var lyricsCache: [String: (date: Date, text: String)] = [:]
 
-    private func readText(_ url: URL) -> String? {
-        let path = url.path
-        let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    /// The song's lyrics: where they're stored first, and only if they
+    /// aren't there, the search for a file that moved (a check per place
+    /// added up over every song).
+    private func lyricsText(for song: Song, in library: LibraryService) -> String? {
+        guard let stored = song.lrcFilePath, !stored.isEmpty else { return nil }
+        if documentsPath == nil { documentsPath = library.documentsDirectory.path }
+        let direct = stored.hasPrefix("/") ? stored : "\(documentsPath ?? "")/\(stored)"
+        if let text = readText(atPath: direct) { return text }
+        guard let url = library.resolvedLyricsURL(for: song), url.path != direct else { return nil }
+        return readText(atPath: url.path)
+    }
+
+    /// Asked of the system once.
+    private var documentsPath: String?
+
+    private func readText(atPath path: String) -> String? {
+        // One system call: asking FileManager for the date took longer
+        // than reading the file.
+        var info = stat()
+        let date = stat(path, &info) == 0
+            ? Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            : nil
         if let date, let cached = lyricsCache[path], cached.date == date { return cached.text }
-        guard let text = Self.readText(url) else { return nil }
+        guard let text = Self.readText(URL(fileURLWithPath: path)) else { return nil }
         if let date { lyricsCache[path] = (date, text) }
         return text
     }
@@ -597,7 +616,7 @@ final class SettingsSyncDomain: SyncDomain {
         "appTintColor", "appAppearance", "enabledOptionalTabs",
         "albumsLayout", "albumsGridColumns", "albumsSortMode",
         "playlistsLayout", "playlistsGridColumns", "playlistsSortMode",
-        "homeLibrarySortMode", "playlistsAlwaysOnTop", "showRecentlyPlayedSection",
+        "homeLibrarySortMode", "playlistsAlwaysOnTop", "showRecentlyPlayedSection", "homeSectionOrder", "homeSectionsHidden",
         "homeSuggestionRows", "homeSuggestsPlaylists", "homeSuggestsAlbums", "homeSuggestsArtists", "homeSuggestionsHidden",
         "homeLeadingShortcut", "homeLeadingShortcut2", "homeLeadingShortcut3", "homeTrailingShortcut",
         "searchGenreOrder", "searchArtistOrder", "artistCoverFlow", "artistSongSort2", "detailSongsFollowAlbum",
@@ -621,6 +640,7 @@ final class SettingsSyncDomain: SyncDomain {
         "artistsWithSeparateSingles", "statsHiddenItems", "replayedLines",
         "artistPhotoSources", "artistCoverAlbums", "motionArtworkHiddenAlbums",
         "autoMatchArtists", "aiSyncedOriginalLyrics",
+        "sharedPlaylistLinks", "sharedPlaylistOwner",
         // Games
         "whatSongBestScore", "coversSnakeBestScore", "guessLyricsBestScore",
         "whatSongDuration", "whatSongDifficulty", "whoSingsDifficulty", "musicTilesDifficulty",
