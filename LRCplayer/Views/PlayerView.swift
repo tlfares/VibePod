@@ -11,13 +11,25 @@ struct PlayerView: View {
     @ObservedObject var libraryVM: LibraryViewModel
     /// False when the presenting card draws the backdrop itself.
     var drawsBackground = true
-    @EnvironmentObject private var router: AppRouter
     /// Handed on to the iPad layout's parts, hosted on their own.
     @Environment(\.appServicesStorage) private var servicesStorage
+    /// Only its actions are used (going to the artist, the album, the
+    /// lyrics importer): observed, every push, pop or tab switch re-ran the
+    /// whole player, closed or not.
+    @Environment(\.appServices) private var services
+    private var router: AppRouter { services.router }
     @State private var showQueueSheet = false
+    @Namespace private var controlsSpace
+    @AppStorage(MusicVideoCompactControls.key) private var compactControls = MusicVideoCompactControls.fallback.rawValue
     @State private var scrubbingTime: TimeInterval?
     @State private var playlistPickerSong: Song?
     @State private var lyricsSurfaceReady = false
+    /// The seek bar's height: the controls' other rows are fixed (see
+    /// `controlsHeight`).
+    @State private var seekHeight: CGFloat = 0
+    /// Read by the lyrics' header row, which is hosted on its own: it
+    /// follows without the lyrics page being rebuilt.
+    @StateObject private var foldState = ControlsFoldState()
     /// The iPad layout's parts, measured: title row, and the rest.
     @State private var tallInfoHeight: CGFloat = 56
     @State private var tallPlaybackHeight: CGFloat = 270
@@ -25,6 +37,7 @@ struct PlayerView: View {
     @State private var topOnTheRight = PlayerView.isTopOnTheRight
     /// The iPad's wide layout: the cover stays in sight beside the lyrics.
     @State private var isWideLayout = false
+    @State private var isShortLandscapeLayout = false
     @AppStorage(NowPlayingArtworkStyle.storageKey) private var fullScreenArtworkSetting = false
     @AppStorage("hiddenSettingsUnlocked") private var hiddenSettingsUnlocked = false
     /// A hidden feature: off for anyone without hidden settings showing.
@@ -33,6 +46,11 @@ struct PlayerView: View {
     @ObservedObject private var motion = MotionArtworkState.shared
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
     @State private var videoPickerSong: Song?
+    /// Sideways beside the lyrics, the song swiped to from a video: its
+    /// cover stays the square it came in as (as tall as the video) until
+    /// its own video takes its place, or it settles to a cover's size.
+    @State private var sidewaysLanding: SidewaysLanding?
+    @State private var sidewaysSettle: Task<Void, Never>?
     private let transitionAnchors = PlayerModeTransitionAnchors.nowPlaying
     /// Where the short landscape player's cover flies from and to.
     @StateObject private var flightAnchors = PlayerModeTransitionAnchors()
@@ -65,12 +83,17 @@ struct PlayerView: View {
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
             topOnTheRight = Self.isTopOnTheRight
             isWideLayout = !Self.isShortLandscape(size) && (Self.isSideBySide(size) || Self.isTallRegular(size))
+            isShortLandscapeLayout = Self.isShortLandscape(size)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-            // The interface turns a moment after the device does.
+            // The interface turns a moment after the device does (and may
+            // not turn at all: locked, or face up).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 topOnTheRight = Self.isTopOnTheRight
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Self.interfaceWillTurn)) { _ in
+            topOnTheRight = Self.isTopOnTheRight
         }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(false)
@@ -104,6 +127,7 @@ struct PlayerView: View {
             motion.isPlaying = playing
         }
         .onChange(of: isWideLayout) { updateVideoPlace() }
+        .onChange(of: isShortLandscapeLayout) { updateVideoPlace() }
         .onChange(of: playerVM.showLyrics, initial: true) { _, shows in
             updateVideoPlace()
             motion.isDimmed = shows
@@ -135,69 +159,148 @@ struct PlayerView: View {
         size.width > size.height * 1.15 && size.height < 500
     }
 
-    /// The cover or the lyrics on the left, the title and controls on the
-    /// right, both in the screen's whole height.
+    /// The cover (or the music video) on the phone's top half, the title
+    /// and controls on the other. With the lyrics, the cover stays where it
+    /// is with the title under it, and the lyrics take the other half over
+    /// the same controls, folded into one row.
     private func shortLandscapeLayout(in geometry: GeometryProxy) -> some View {
         let insets = Self.deviceInsets
         let top = topSafePadding(from: geometry) + 20
         let bottom = max(16, insets.bottom + 4)
         let controlsWidth = min(max(geometry.size.width * 0.42, 320), 420)
-        let artworkSize = max(140, geometry.size.height - top - bottom - 40)
         let showsLyrics = playerVM.showLyrics
         // The cover stays on the phone's top half whichever way it turns:
         // with the top to the right, the sides swap.
         let mirrored = topOnTheRight
+        let hasVideo = playerVM.currentSong.map { musicVideo.shownSongID == $0.id } ?? false
+        let cover = landscapeCoverMetrics(in: geometry, top: top, bottom: bottom, controlsWidth: controlsWidth, video: hasVideo)
+        // Swiped to from a video, its own not there yet: still the square
+        // it came in as, where the video was.
+        let landed = showsLyrics && !hasVideo ? sidewaysLanding.flatMap { $0.to == playerVM.currentSong?.id ? $0 : nil } : nil
+        let shown = landed.map { CGSize(width: $0.side, height: $0.side) } ?? (showsLyrics ? cover.withLyrics : cover.alone)
+        // Drawn once at its largest, then only scaled: the cover shrinks
+        // for the lyrics with the same spring as for a pause.
+        let fit = shown.width / max(1, cover.rendered.width)
+        let anchor = CGSize(width: shown.width * artworkScale, height: shown.height * artworkScale)
+        // The cover's half, from the screen's edge to the lyrics' (a little
+        // past it, where it has faded out). Its pages are cut to it: they
+        // come in from the screen's edge, or out from under the lyrics,
+        // never over them; the video keeps to it too.
+        let outer = mirrored ? insets.right : insets.left
+        let half = geometry.size.width - controlsWidth - (mirrored ? insets.left : insets.right)
+        let reach: CGFloat = 8
+        let place = Self.landscapePlace(width: landed?.placeWidth ?? shown.width, half: half, outer: outer)
+        let clip = MusicVideoClip(
+            width: half + reach,
+            shift: ((half + reach) / 2 - place) * (mirrored ? -1 : 1),
+            fade: 24,
+            fadesMaxX: !mirrored
+        )
+        // Beside a video, the next and previous songs' covers are drawn as
+        // they'll be once theirs: a cover's size and place, not the video's.
+        // Beside the lyrics too, they come in as tall as the video, where
+        // it is (as in portrait): the one swiped to stays so a moment.
+        let plain = hasVideo ? landscapeCoverMetrics(in: geometry, top: top, bottom: bottom, controlsWidth: controlsWidth, video: false) : cover
+        let plainShown = showsLyrics ? plain.withLyrics : plain.alone
+        let plainPlace = Self.landscapePlace(width: plainShown.width, half: half, outer: outer)
+        let videoBeside = hasVideo && showsLyrics
+        let landing = videoBeside ? SidewaysLanding(to: nil, side: shown.height, placeWidth: shown.width) : nil
 
         return ZStack(alignment: .top) {
             HStack(spacing: 0) {
-                ZStack {
-                    FullscreenCoverPager(
-                        previousSong: playerVM.previousSongPreview,
-                        currentSong: playerVM.currentSong,
-                        nextSong: playerVM.nextSongPreview,
-                        artworkSize: artworkSize,
-                        artworkScale: artworkScale,
-                        allowsPaging: true,
-                        resetID: 0,
-                        transitionAnchors: transitionAnchors,
-                        onPrevious: { playerVM.previousTrack() },
-                        onNext: { playerVM.next() }
-                    )
-                    .frame(height: artworkSize + 40)
-                    .mask { Rectangle().padding(.vertical, -80) }
-                    .overlay {
-                        NativePlayerTransitionAnchor(role: .large, anchors: transitionAnchors)
-                            .frame(width: coverAnchorSize(artworkSize * artworkScale).width, height: coverAnchorSize(artworkSize * artworkScale).height)
-                            .allowsHitTesting(false)
-                    }
-                    .overlay {
-                        NativePlayerTransitionAnchor(role: .large, anchors: flightAnchors)
-                            .frame(width: coverAnchorSize(artworkSize * artworkScale).width, height: coverAnchorSize(artworkSize * artworkScale).height)
-                            .allowsHitTesting(false)
-                    }
-                    .opacity(showsLyrics ? 0 : 1)
-                    .allowsHitTesting(!showsLyrics)
-
-                    if showsLyrics {
-                        LyricsView(playerVM: playerVM)
-                            .transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(mirrored ? .trailing : .leading, mirrored ? insets.right : insets.left)
-                .environment(\.layoutDirection, .leftToRight)
-
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    songInfoRow(showsArtwork: showsLyrics)
-                        .padding(.bottom, 10)
-                    if !showsLyrics {
-                        NowPlayingLyricPreview(playerVM: playerVM)
+                    // The cover's place. The pages lie over it just far
+                    // enough apart that at rest the neighbours (and their
+                    // shadows) wait off the screen, or behind the lyrics.
+                    Color.clear
+                        .frame(width: shown.width, height: shown.height + 40)
+                        .overlay {
+                            FullscreenCoverPager(
+                                previousSong: playerVM.previousSongPreview,
+                                currentSong: playerVM.currentSong,
+                                nextSong: playerVM.nextSongPreview,
+                                artworkSize: cover.side,
+                                artworkScale: artworkScale * fit,
+                                allowsPaging: true,
+                                resetID: 0,
+                                neighbourArtworkSize: (videoBeside ? shown.height : plainShown.width) / fit,
+                                neighbourShift: videoBeside ? 0 : (place - plainPlace) * (mirrored ? 1 : -1),
+                                videoClip: clip,
+                                transitionAnchors: transitionAnchors,
+                                onPrevious: {
+                                    land(landing, on: playerVM.previousSongPreview)
+                                    playerVM.previousTrack()
+                                },
+                                onNext: {
+                                    land(landing, on: playerVM.nextSongPreview)
+                                    playerVM.next()
+                                }
+                            )
+                            .frame(width: (half + outer + cover.rendered.width) / 2 + Self.landscapeShadowRoom, height: cover.rendered.height + 40)
+                            .mask {
+                                LinearGradient(
+                                    stops: [.init(color: .black, location: 0), .init(color: .black, location: 1 - clip.fade / clip.width), .init(color: .clear, location: 1)],
+                                    startPoint: mirrored ? .trailing : .leading,
+                                    endPoint: mirrored ? .leading : .trailing
+                                )
+                                .frame(width: clip.width)
+                                .padding(.vertical, -80)
+                                .offset(x: clip.shift)
+                            }
+                        }
+                        .overlay {
+                            NativePlayerTransitionAnchor(role: .large, anchors: transitionAnchors)
+                                .frame(width: anchor.width, height: anchor.height)
+                                .allowsHitTesting(false)
+                        }
+
+                    if showsLyrics {
+                        landscapeInfoRow
+                            // As wide as the cover playing: it keeps its
+                            // width when a pause shrinks the cover.
+                            .frame(width: shown.width)
+                            .padding(.top, 2)
+                            .transition(.opacity.combined(with: .offset(y: 12)))
                     }
-                    playbackSection
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Centered on `place`, between this and the controls.
+                .padding(mirrored ? .trailing : .leading, 2 * place - half)
+                .environment(\.layoutDirection, .leftToRight)
+
+                // One set of controls either way: opening the lyrics, they
+                // slide down to the bottom and fold into one row, and the
+                // lyrics take the room they leave.
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                        .frame(maxHeight: showsLyrics ? 0 : .infinity)
+                    ZStack(alignment: .top) {
+                        if showsLyrics {
+                            LyricsView(playerVM: playerVM)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipped()
+                                // The lines keep their 28-point margins in
+                                // portrait; here they spread to the slider's
+                                // ends, or looked squeezed above it.
+                                .padding(.horizontal, -Self.landscapeLyricsSpread)
+                                .transition(.opacity)
+                        } else {
+                            VStack(spacing: 0) {
+                                songInfoRow(showsArtwork: false)
+                                    .padding(.bottom, 10)
+                                NowPlayingLyricPreview(playerVM: playerVM)
+                            }
+                            .padding(.horizontal, 24)
+                            .transition(.opacity.combined(with: .offset(y: -10)))
+                        }
+                    }
+                    playbackSection(compact: showsLyrics)
+                        .padding(.horizontal, showsLyrics ? 4 : 24)
+                    Spacer(minLength: 0)
+                        .frame(maxHeight: showsLyrics ? 0 : .infinity)
+                }
                 .frame(width: controlsWidth)
                 .padding(mirrored ? .leading : .trailing, mirrored ? insets.left : insets.right)
                 .environment(\.layoutDirection, .leftToRight)
@@ -206,16 +309,105 @@ struct PlayerView: View {
             .padding(.top, top)
             .padding(.bottom, bottom)
 
-            // The cover flies between its place and the title's side, like
-            // the portrait player's.
-            CoverFlightOverlay(showsLyrics: showsLyrics, artwork: playerVM.currentSong?.artworkSource, anchors: flightAnchors, covers: transitionAnchors)
-                .allowsHitTesting(false)
-
             grabber
                 .padding(.top, topSafePadding(from: geometry))
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
-        .animation(.smooth(duration: 0.4), value: showsLyrics)
+        .animation(.spring(duration: 0.5, bounce: 0.1), value: showsLyrics)
+    }
+
+    /// How far the cover's shadow reaches sideways (see `PathShadow`): the
+    /// pages lie this much further apart than the cover's far edge from
+    /// the screen's.
+    private static let landscapeShadowRoom: CGFloat = 40
+
+    /// How far the landscape lyrics reach past their column on each side:
+    /// their text then starts and ends where the slider does.
+    private static let landscapeLyricsSpread: CGFloat = 23
+
+    private struct SidewaysLanding: Equatable {
+        /// The song swiped to.
+        let to: UUID?
+        let side: CGFloat
+        /// The width its place is found for: the video's, so it lands
+        /// where the video was.
+        let placeWidth: CGFloat
+    }
+
+    /// A swipe beside a video and the lyrics is landing on `song`: its cover
+    /// stays the square it came in as until its own video comes (as in
+    /// portrait), or folds to a cover's size and place.
+    private func land(_ landing: SidewaysLanding?, on song: Song?) {
+        sidewaysSettle?.cancel()
+        guard let landing, let id = song?.id else {
+            sidewaysLanding = nil
+            return
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            sidewaysLanding = SidewaysLanding(to: id, side: landing.side, placeWidth: landing.placeWidth)
+        }
+        sidewaysSettle = Task { @MainActor in
+            // A beat for the player to ask for the new song's video.
+            try? await Task.sleep(for: .milliseconds(150))
+            var waited = 0.15
+            while !Task.isCancelled, waited < 3,
+                  let wanted = MusicVideoPlayer.shared.wantedSongID, wanted != MusicVideoPlayer.shared.shownSongID {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 0.1
+            }
+            guard !Task.isCancelled, sidewaysLanding?.to == id else { return }
+            if MusicVideoPlayer.shared.shownSongID == id {
+                // Its own video took the square's place.
+                sidewaysLanding = nil
+            } else {
+                withAnimation(.spring(duration: 0.6, bounce: 0.12)) { sidewaysLanding = nil }
+            }
+        }
+    }
+
+    /// Where the middle of a cover (or video) this wide lies, from the
+    /// screen's edge: halfway to the controls, as the eye sees the half,
+    /// as long as it keeps this clear of the safe area (the island). A
+    /// video, wider, stays centered in the safe area.
+    private static func landscapePlace(width: CGFloat, half: CGFloat, outer: CGFloat) -> CGFloat {
+        let island: CGFloat = 20
+        return min((outer + half) / 2, max(half / 2, outer + island + width / 2))
+    }
+
+    /// The cover's (or video's) size drawn, and shown alone and beside the
+    /// lyrics: there, as wide as its half allows, the title row still
+    /// fitting under. A video keeps that one size either way: only the
+    /// title row comes and goes under it.
+    private func landscapeCoverMetrics(in geometry: GeometryProxy, top: CGFloat, bottom: CGFloat, controlsWidth: CGFloat, video hasVideo: Bool)
+        -> (side: CGFloat, rendered: CGSize, alone: CGSize, withLyrics: CGSize) {
+        let insets = Self.deviceInsets
+        let width = geometry.size.width - controlsWidth - insets.left - insets.right - 40
+        let height = geometry.size.height - top - bottom - 76
+        if hasVideo {
+            let aspect = max(0.3, musicVideo.aspect)
+            let side = max(120, min(width, aspect >= 1 ? height * aspect : height))
+            let size = MusicVideoPlayer.videoSize(side: side)
+            return (side, size, size, size)
+        }
+        let alone = max(140, min(width, geometry.size.height - top - bottom - 40))
+        let withLyrics = max(120, min(width, height))
+        let side = max(alone, withLyrics)
+        return (side, CGSize(width: side, height: side), CGSize(width: alone, height: alone), CGSize(width: withLyrics, height: withLyrics))
+    }
+
+    /// Under the cover or video, sideways with the lyrics: the title,
+    /// AirPlay and the menu.
+    private var landscapeInfoRow: some View {
+        HStack(alignment: .center, spacing: 0) {
+            songText(titleFont: .title3.bold(), artistFont: .title3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            AirPlayRoutePicker()
+                .frame(width: 44, height: 44)
+            moreMenu
+                .padding(.leading, 8)
+        }
     }
 
     /// Cover or lyrics above the controls, like Music on iPhone.
@@ -233,41 +425,59 @@ struct PlayerView: View {
                     .padding(.top, topSafePadding(from: geometry))
             }
 
-            NativePlayerModeTransition(
-                showsLyrics: playerVM.showLyrics,
-                contentID: PlayerModeContentID(
-                    songID: playerVM.currentSong?.id,
-                    previousSongID: playerVM.previousSongPreview?.id,
-                    nextSongID: playerVM.nextSongPreview?.id,
-                    isPlaying: playerVM.isPlaying,
+            // The controls lie over the cover and lyrics' place, which
+            // keeps its size: folding them only lowers the lyrics' bottom,
+            // the cover (and a video landing on it) never moves.
+            ZStack(alignment: .bottom) {
+                NativePlayerModeTransition(
                     showsLyrics: playerVM.showLyrics,
-                    lyricsSurfaceReady: lyricsSurfaceReady,
-                    songTitle: playerVM.currentSong?.title,
-                    hasLRC: playerVM.currentSongHasLRC,
-                    viewportSize: viewportSizeForContentID(geometry.size),
-                    bleedsArtwork: bleeds,
-                    hidesCover: hidesCover,
-                    musicVideoRevision: musicVideo.revision
-                ),
-                anchors: transitionAnchors,
-                artwork: playerVM.currentSong?.artworkSource,
-                // The motion artwork behind stands in for the cover; it
-                // still swipes between songs.
-                cover: { coverContent(in: geometry, hidesCover: hidesCover) },
-                lyrics: {
-                    lyricsModeContent(videoWidth: artworkBaseSize(for: geometry))
-                        .padding(.top, bleeds ? max(0, grabberHeight(in: geometry) - Self.deviceInsets.top) : 0)
-                        // Lined up with the title and controls below.
-                        .frame(maxWidth: bleeds ? .infinity : stackedControlsWidth(in: geometry))
-                        .frame(maxWidth: .infinity)
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    contentID: PlayerModeContentID(
+                        songID: playerVM.currentSong?.id,
+                        previousSongID: playerVM.previousSongPreview?.id,
+                        nextSongID: playerVM.nextSongPreview?.id,
+                        isPlaying: playerVM.isPlaying,
+                        showsLyrics: playerVM.showLyrics,
+                        lyricsSurfaceReady: lyricsSurfaceReady,
+                        songTitle: playerVM.currentSong?.title,
+                        hasLRC: playerVM.currentSongHasLRC,
+                        viewportSize: viewportSizeForContentID(geometry.size),
+                        bleedsArtwork: bleeds,
+                        hidesCover: hidesCover,
+                        musicVideoRevision: musicVideo.revision
+                    ),
+                    anchors: transitionAnchors,
+                    artwork: playerVM.currentSong?.artworkSource,
+                    coverBottomInset: controlsHeight,
+                    // The page reaches the folded controls; unfolded, its
+                    // content keeps clear of them (see `ControlsFoldRoom`).
+                    lyricsBottomInset: max(0, controlsHeight - ControlsMetrics.foldGain),
+                    // The motion artwork behind stands in for the cover; it
+                    // still swipes between songs.
+                    cover: { coverContent(in: geometry, hidesCover: hidesCover) },
+                    lyrics: {
+                        lyricsModeContent(videoWidth: artworkBaseSize(for: geometry), pageWidth: geometry.size.width)
+                            .padding(.top, bleeds ? max(0, grabberHeight(in: geometry) - Self.deviceInsets.top) : 0)
+                            // Lined up with the title and controls below.
+                            .frame(maxWidth: bleeds ? .infinity : stackedControlsWidth(in: geometry))
+                            .frame(maxWidth: .infinity)
+                            .modifier(ControlsFoldRoom(state: foldState, gain: ControlsMetrics.foldGain))
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            playbackSection
-                .padding(.horizontal, 28)
-                .frame(maxWidth: bleeds ? .infinity : stackedControlsWidth(in: geometry))
-                .padding(.bottom, bottomPadding)
+                playbackSection(compact: foldsControls)
+                    .padding(.horizontal, 28)
+                    .frame(maxWidth: bleeds ? .infinity : stackedControlsWidth(in: geometry))
+                    .padding(.bottom, bottomPadding)
+            }
+        }
+        .animation(.spring(duration: 0.55, bounce: 0.14), value: foldsControls)
+        .onChange(of: foldsControls, initial: true) { old, folds in
+            // Shown already folded (or not): no fold to watch, and the
+            // lyrics laid out once, not along a spring.
+            var transaction = Transaction()
+            transaction.disablesAnimations = old == folds
+            withTransaction(transaction) { foldState.folds = folds }
         }
         .background {
             // Full-screen, the bottom settles a little darker: under the
@@ -292,7 +502,8 @@ struct PlayerView: View {
     /// With the lyrics open the video moves to the small cover by the
     /// title, except on a wide screen, where the large one stays in sight.
     private func updateVideoPlace() {
-        musicVideo.isSuppressed = playerVM.showLyrics && !isWideLayout
+        // Sideways the video keeps its place beside the lyrics too.
+        musicVideo.isSuppressed = playerVM.showLyrics && !isWideLayout && !isShortLandscapeLayout
     }
 
     /// Full-Screen Artwork on an iPhone, under the lyrics: the cover stays
@@ -589,12 +800,22 @@ struct PlayerView: View {
     }
 
     /// The phone turned with its top to the right (the interface's
-    /// landscape left).
+    /// landscape left). The device's own orientation first: it is already
+    /// the new one while the screen turns, when the interface's isn't yet.
     static var isTopOnTheRight: Bool {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.effectiveGeometry.interfaceOrientation == .landscapeLeft
+        switch UIDevice.current.orientation {
+        case .landscapeRight: return true
+        case .landscapeLeft: return false
+        default:
+            return UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.effectiveGeometry.interfaceOrientation == .landscapeLeft
+        }
     }
+
+    /// Posted by the player's card inside the screen's turn animation,
+    /// just before the new layout is laid out: the sides swap with it.
+    static let interfaceWillTurn = Notification.Name("PlayerViewInterfaceWillTurn")
 
     /// The screen's insets, fixed: the card moves away from the screen's
     /// edges while it closes, and following its live safe area made the
@@ -724,11 +945,11 @@ struct PlayerView: View {
         return max(artworkBaseSize(for: geometry), 480) + 56
     }
 
-    private var lyricsModeContent: some View { lyricsModeContent(videoWidth: nil) }
+    private var lyricsModeContent: some View { lyricsModeContent(videoWidth: nil, pageWidth: 0) }
 
     /// The current song's music video plays (upright player): it keeps its
     /// size and moves up, the title and menu under it, the lyrics below.
-    private func lyricsModeContent(videoWidth: CGFloat?) -> some View {
+    private func lyricsModeContent(videoWidth: CGFloat?, pageWidth: CGFloat) -> some View {
         // Upright (a width given): a tap on the cover brings the video up,
         // a tap on the video sends the cover back to the corner. The header
         // follows the video itself: this page is only rebuilt in one go.
@@ -737,11 +958,16 @@ struct PlayerView: View {
                 LyricsNowPlayingHeader(
                     song: playerVM.currentSong,
                     videoWidth: videoWidth,
+                    pageWidth: pageWidth,
+                    previous: playerVM.previousSongPreview,
+                    next: playerVM.nextSongPreview,
                     artwork: AnyView(NativeCompactPlayerArtwork(artwork: playerVM.currentSong?.artworkSource, anchors: transitionAnchors)),
                     compactText: AnyView(songText(titleFont: .headline, artistFont: .subheadline)),
                     compactMenu: AnyView(moreMenu),
-                    infoRow: AnyView(songInfoRow),
-                    onTap: toggleVideo
+                    infoRow: AnyView(videoInfoRow),
+                    onTap: toggleVideo,
+                    onPrevious: { playerVM.previousTrack() },
+                    onNext: { playerVM.next() }
                 )
                 .padding(.top, 14)
             } else {
@@ -796,6 +1022,18 @@ struct PlayerView: View {
 
     private var songInfoRow: some View { songInfoRow(showsArtwork: false) }
 
+    /// Under the clip, over the lyrics: AirPlay joins the menu while its
+    /// row below is folded away (see `foldsControls`).
+    private var videoInfoRow: some View {
+        HStack(alignment: .center, spacing: 0) {
+            songText(titleFont: .title3.bold(), artistFont: .title3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            FoldedAirPlay(state: foldState)
+            moreMenu
+                .padding(.leading, 12)
+        }
+    }
+
     /// The music video stands in for the cover: flights land on its shape.
     private func coverAnchorSize(_ side: CGFloat) -> CGSize {
         guard let id = playerVM.currentSong?.id, musicVideo.shownSongID == id else { return CGSize(width: side, height: side) }
@@ -845,15 +1083,51 @@ struct PlayerView: View {
         .animation(.easeInOut(duration: 0.2), value: playerVM.currentSong?.id)
     }
 
-    private var playbackSection: some View {
+    private var playbackSection: some View { playbackSection(compact: false) }
+
+    /// With a clip over the lyrics on an upright phone, the controls fold
+    /// into one row so more lines show: Lyrics and Up Next slide in beside
+    /// the transport, AirPlay moves up by the title.
+    /// The controls' height as when unfolded, worked out rather than
+    /// measured: a measure taken while they fold (or under a keyboard)
+    /// left the lyrics' room wrong.
+    private var controlsHeight: CGFloat {
+        guard seekHeight > 0 else { return 0 }
+        return seekHeight + ControlsMetrics.row + ControlsMetrics.rowTop
+            + ControlsMetrics.lowerRow + ControlsMetrics.lowerRowTop + bottomPadding
+    }
+
+    private var foldsControls: Bool {
+        guard playerVM.showLyrics, showsVideoHeader else { return false }
+        let mode = MusicVideoCompactControls(rawValue: compactControls) ?? .fallback
+        return mode.folds(aspect: musicVideo.aspect)
+    }
+
+    /// The controls' rows, unfolded and folded: what folding gives the
+    /// lyrics, and what the cover is kept from (so it never moves).
+    private enum ControlsMetrics {
+        static let row: CGFloat = 80, rowTop: CGFloat = 20
+        static let foldedRow: CGFloat = 64, foldedRowTop: CGFloat = 8
+        static let lowerRow: CGFloat = 44, lowerRowTop: CGFloat = 26
+        static let foldGain = row + rowTop + lowerRow + lowerRowTop - foldedRow - foldedRowTop
+    }
+
+    private func playbackSection(compact: Bool) -> some View {
         VStack(spacing: 0) {
             PlayerSeekSection(
                 playerService: playerVM.playerService,
                 scrubbingTime: $scrubbingTime,
                 onSeek: { playerVM.seek(to: $0) }
             )
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seekHeight = $0 }
 
             HStack(spacing: 0) {
+                if compact {
+                    lyricsToggle
+                        .matchedGeometryEffect(id: "lyrics", in: controlsSpace)
+                        .frame(width: 56)
+                }
+
                 PlaybackControlButton(
                     icon: "backward.fill",
                     fontSize: 30,
@@ -861,6 +1135,7 @@ struct PlayerView: View {
                     action: { playerVM.previous() },
                     longPressAction: { seek(by: -10) }
                 )
+                .scaleEffect(compact ? 0.82 : 1)
                 .frame(maxWidth: .infinity)
 
                 Button {
@@ -874,6 +1149,7 @@ struct PlayerView: View {
                 }
                 .buttonStyle(PlayerIconButtonStyle())
                 .accessibilityLabel(playerVM.isPlaying ? "Pause" : "Play")
+                .scaleEffect(compact ? 0.78 : 1)
                 .frame(maxWidth: .infinity)
 
                 PlaybackControlButton(
@@ -883,29 +1159,56 @@ struct PlayerView: View {
                     action: { playerVM.next() },
                     longPressAction: { seek(by: 10) }
                 )
+                .scaleEffect(compact ? 0.82 : 1)
                 .frame(maxWidth: .infinity)
+
+                if compact {
+                    queueToggle
+                        .matchedGeometryEffect(id: "queue", in: controlsSpace)
+                        .frame(width: 56)
+                }
             }
+            .frame(height: compact ? ControlsMetrics.foldedRow : ControlsMetrics.row)
             .foregroundStyle(.white)
-            .padding(.top, 20)
+            .padding(.top, compact ? ControlsMetrics.foldedRowTop : ControlsMetrics.rowTop)
 
+            if !compact {
+                HStack {
+                    lyricsToggle
+                        .matchedGeometryEffect(id: "lyrics", in: controlsSpace)
+                        .frame(maxWidth: .infinity)
 
-            HStack {
-                playerToggleButton("quote.bubble", activeSymbol: "quote.bubble.fill", isActive: playerVM.showLyrics, label: "Lyrics") {
-                    playerVM.showLyrics.toggle()
-                    if playerVM.showLyrics { lyricsSurfaceReady = true }
+                    AirPlayRoutePicker()
+                        .frame(width: 44, height: 44)
+                        .frame(maxWidth: .infinity)
+
+                    queueToggle
+                        .matchedGeometryEffect(id: "queue", in: controlsSpace)
+                        .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-
-                AirPlayRoutePicker()
-                    .frame(width: 44, height: 44)
-                    .frame(maxWidth: .infinity)
-
-                playerToggleButton("list.bullet", activeSymbol: "list.bullet", isActive: showQueueSheet, label: "Up Next") {
-                    showQueueSheet = true
-                }
-                .frame(maxWidth: .infinity)
+                .frame(height: ControlsMetrics.lowerRow)
+                .padding(.top, ControlsMetrics.lowerRowTop)
             }
-            .padding(.top, 26)
+        }
+    }
+
+    private var lyricsToggle: some View {
+        playerToggleButton("quote.bubble", activeSymbol: "quote.bubble.fill", isActive: playerVM.showLyrics, label: "Lyrics") {
+            // The line under the title grows into the lyrics, and their
+            // current line shrinks back into it as they close.
+            if playerVM.showLyrics {
+                LyricPreviewFlight.shared.armReturn()
+            } else {
+                LyricPreviewFlight.shared.arm()
+            }
+            playerVM.showLyrics.toggle()
+            if playerVM.showLyrics { lyricsSurfaceReady = true }
+        }
+    }
+
+    private var queueToggle: some View {
+        playerToggleButton("list.bullet", activeSymbol: "list.bullet", isActive: showQueueSheet, label: "Up Next") {
+            showQueueSheet = true
         }
     }
 
@@ -1122,6 +1425,44 @@ struct PlayerPlaylistPickerSheet: View {
     }
 }
 
+/// Whether the controls are folded into one row (see `foldsControls`).
+@MainActor
+final class ControlsFoldState: ObservableObject {
+    @Published var folds = false
+}
+
+/// The lyrics' bottom over the controls: it follows them as they fold
+/// and unfold, with their spring, instead of moving in one frame (the
+/// page's own bottom lay outside the animation, and the lines below the
+/// current one were cut off, or popped in, all at once).
+private struct ControlsFoldRoom: ViewModifier {
+    @ObservedObject var state: ControlsFoldState
+    let gain: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.bottom, state.folds ? 0 : gain)
+            .animation(.spring(duration: 0.55, bounce: 0.14), value: state.folds)
+    }
+}
+
+/// AirPlay beside the ··· menu while its row below is folded away.
+private struct FoldedAirPlay: View {
+    @ObservedObject var state: ControlsFoldState
+
+    var body: some View {
+        let folds = state.folds
+        AirPlayRoutePicker()
+            .frame(width: 44, height: 44)
+            .scaleEffect(folds ? 1 : 0.5)
+            .opacity(folds ? 1 : 0)
+            .frame(width: folds ? 50 : 0)
+            .allowsHitTesting(folds)
+            .accessibilityHidden(!folds)
+            .animation(.spring(duration: 0.55, bounce: 0.14), value: folds)
+    }
+}
+
 private struct PlayerModeContentID: Equatable {
     let songID: UUID?
     let previousSongID: UUID?
@@ -1133,7 +1474,7 @@ private struct PlayerModeContentID: Equatable {
     let hasLRC: Bool
     let viewportSize: CGSize
     let bleedsArtwork: Bool
-    let hidesCover: Bool
+    var hidesCover: Bool
     /// A song's music video turned on or off: the ··· menu's rows change.
     var musicVideoRevision = 0
 }
@@ -1274,10 +1615,12 @@ private final class CompactPlayerArtworkView: UIView {
         imageView.clipsToBounds = true
         imageView.tintColor = .secondaryLabel
         addSubview(imageView)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateVideo), name: MusicVideoPlayer.stateDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(videoStateDidChange), name: MusicVideoPlayer.stateDidChange, object: nil)
     }
 
-    @objc private func updateVideo() {
+    @objc private func videoStateDidChange() { updateVideo(animated: true) }
+
+    private func updateVideo(animated: Bool) {
         let shows = MusicVideoPlayer.shared.isShown(for: artwork)
         if shows, videoHost.superview == nil {
             addSubview(videoHost)
@@ -1288,7 +1631,7 @@ private final class CompactPlayerArtworkView: UIView {
         // The cover fades as it takes the video's shape (and back).
         let alpha: CGFloat = shows ? 0 : 1
         if imageView.alpha != alpha {
-            if window != nil {
+            if window != nil, animated {
                 UIView.animate(withDuration: 0.35, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) { self.imageView.alpha = alpha }
             } else {
                 imageView.alpha = alpha
@@ -1314,16 +1657,22 @@ private final class CompactPlayerArtworkView: UIView {
     }
 
     func configure(artwork: ArtworkSource?) {
+        // Another song's cover shows at once: swiped to, it lands where
+        // the video was.
+        let isNewSong = artwork != self.artwork
         self.artwork = artwork
-        updateVideo()
-        if let image = artwork.flatMap({ ArtworkImageCache.shared.imageSync(for: $0, points: 56) }) {
+        updateVideo(animated: !isNewSong)
+        // A larger decode already in memory first: landed, the cover is
+        // as tall as the video.
+        if let image = artwork.flatMap({ ArtworkImageCache.shared.cachedImage(for: $0, points: 200) ?? ArtworkImageCache.shared.imageSync(for: $0, points: 56) }) {
             imageView.image = image
             imageView.contentMode = .scaleAspectFill
             backgroundColor = .clear
         } else {
-            imageView.image = UIImage(systemName: "music.note")
-            imageView.contentMode = .center
-            backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.75)
+            // Like the large cover's: the flight between them doesn't change it.
+            imageView.image = NowPlayingCardController.placeholderCover
+            imageView.contentMode = .scaleAspectFill
+            backgroundColor = .clear
         }
     }
 }
@@ -1395,7 +1744,7 @@ private struct CoverFlightOverlay: UIViewRepresentable {
         guard let source, source.width > 1 else { return }
 
         let image = MusicVideoPlayer.coverImage(for: artwork, points: 400)
-        let flying = SharedArtworkTransitionView(image: image ?? UIImage(systemName: "music.note"), usesPlaceholder: image == nil, isCompact: !showsLyrics, carriesVideo: MusicVideoPlayer.shared.isShown(for: artwork))
+        let flying = SharedArtworkTransitionView(image: image ?? NowPlayingCardController.placeholderCover, isCompact: !showsLyrics, carriesVideo: MusicVideoPlayer.shared.isShown(for: artwork))
         flying.frame = source
         view.addSubview(flying)
         coordinator.flying = flying
@@ -1434,6 +1783,8 @@ private struct NativePlayerModeTransition<Cover: View, Lyrics: View>: UIViewCont
     let contentID: PlayerModeContentID
     let anchors: PlayerModeTransitionAnchors
     let artwork: ArtworkSource?
+    let coverBottomInset: CGFloat
+    let lyricsBottomInset: CGFloat
     let coverBuilder: () -> Cover
     let lyricsBuilder: () -> Lyrics
 
@@ -1442,6 +1793,8 @@ private struct NativePlayerModeTransition<Cover: View, Lyrics: View>: UIViewCont
         contentID: PlayerModeContentID,
         anchors: PlayerModeTransitionAnchors,
         artwork: ArtworkSource?,
+        coverBottomInset: CGFloat = 0,
+        lyricsBottomInset: CGFloat = 0,
         @ViewBuilder cover: @escaping () -> Cover,
         @ViewBuilder lyrics: @escaping () -> Lyrics
     ) {
@@ -1449,6 +1802,8 @@ private struct NativePlayerModeTransition<Cover: View, Lyrics: View>: UIViewCont
         self.contentID = contentID
         self.anchors = anchors
         self.artwork = artwork
+        self.coverBottomInset = coverBottomInset
+        self.lyricsBottomInset = lyricsBottomInset
         self.coverBuilder = cover
         self.lyricsBuilder = lyrics
     }
@@ -1471,6 +1826,7 @@ private struct NativePlayerModeTransition<Cover: View, Lyrics: View>: UIViewCont
             cover: { AnyView(self.coverBuilder()) },
             lyrics: { AnyView(self.lyricsBuilder()) }
         )
+        controller.setBottomInsets(cover: coverBottomInset, lyrics: lyricsBottomInset)
         controller.setLyricsVisible(showsLyrics, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 }
@@ -1497,6 +1853,8 @@ private final class NativePlayerModeTransitionController: UIViewController {
     private var transitionAnimator: UIViewPropertyAnimator?
     private var transitionGeneration = 0
     private weak var transitionArtworkView: SharedArtworkTransitionView?
+    private var coverBottom: NSLayoutConstraint?
+    private var lyricsBottom: NSLayoutConstraint?
 
     init(
         cover: AnyView,
@@ -1511,6 +1869,9 @@ private final class NativePlayerModeTransitionController: UIViewController {
         // (the folded iPhone Duo's status bar) would push it off center.
         coverController.safeAreaRegions = []
         lyricsController = UIHostingController(rootView: lyrics)
+        // The lyrics keep their room under a keyboard ("Correct Line…"'s
+        // alert): making way for it shrank them, and they could stay so.
+        lyricsController.safeAreaRegions = .container
         self.anchors = anchors
         self.contentID = contentID
         artworkSource = artwork
@@ -1526,12 +1887,12 @@ private final class NativePlayerModeTransitionController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        install(coverController)
+        coverBottom = install(coverController)
         veil.isUserInteractionEnabled = false
         veil.contentView.addSubview(veilDim)
         veilDim.backgroundColor = .black
         view.addSubview(veil)
-        install(lyricsController)
+        lyricsBottom = install(lyricsController)
         // Full-screen artwork's blur runs down behind the controls.
         coverController.view.clipsToBounds = !contentID.bleedsArtwork
         let showsLyrics = displayedLyricsState ?? false
@@ -1557,17 +1918,47 @@ private final class NativePlayerModeTransitionController: UIViewController {
 
     func updateContent(contentID: PlayerModeContentID, artwork: ArtworkSource?, cover: () -> AnyView, lyrics: () -> AnyView) {
         guard self.contentID != contentID else { return }
+        let previous = self.contentID
         self.contentID = contentID
         artworkSource = artwork
         coverController.view.clipsToBounds = !contentID.bleedsArtwork
+        // A video shown or hidden changes the ··· menu's rows (and, behind
+        // the lyrics, the hidden cover's): rebuilding both pages right as
+        // the video grows stalled its animation. They wait until it's done.
+        var settled = contentID
+        settled.musicVideoRevision = previous.musicVideoRevision
+        let coverHidden = displayedLyricsState == true && !holdsCover && !previous.bleedsArtwork
+        if coverHidden { settled.hidesCover = previous.hidesCover }
+        if settled == previous {
+            let cover = cover(), lyrics = lyrics()
+            pendingContent?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.pendingContent = nil
+                self?.coverController.rootView = cover
+                self?.lyricsController.rootView = lyrics
+            }
+            pendingContent = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: work)
+            return
+        }
+        pendingContent?.cancel()
+        pendingContent = nil
         coverController.rootView = cover()
         lyricsController.rootView = lyrics()
     }
+
+    private var pendingContent: DispatchWorkItem?
 
     func setLyricsVisible(_ showsLyrics: Bool, animated: Bool) {
         loadViewIfNeeded()
         guard displayedLyricsState != showsLyrics else { return }
         displayedLyricsState = showsLyrics
+        // A rebuild put off (see `updateContent`) lands before the pages move.
+        if let pending = pendingContent {
+            pendingContent = nil
+            pending.perform()
+            pending.cancel()
+        }
 
         if let transitionAnimator {
             transitionAnimator.stopAnimation(false)
@@ -1672,18 +2063,35 @@ private final class NativePlayerModeTransitionController: UIViewController {
         animator.startAnimation()
     }
 
-    private func install(_ child: UIViewController) {
+    /// Room kept for the controls lying over the bottom: the cover's as
+    /// when they're unfolded (it never moves), the lyrics' as they are.
+    func setBottomInsets(cover: CGFloat, lyrics: CGFloat) {
+        loadViewIfNeeded()
+        var changed = false
+        for (constraint, inset) in [(coverBottom, cover), (lyricsBottom, lyrics)] {
+            guard let constraint, constraint.constant != -inset else { continue }
+            constraint.constant = -inset
+            changed = true
+        }
+        if changed { view.setNeedsLayout() }
+    }
+
+    /// Returns the child's bottom constraint.
+    @discardableResult
+    private func install(_ child: UIViewController) -> NSLayoutConstraint {
         addChild(child)
         child.view.backgroundColor = .clear
         child.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(child.view)
+        let bottom = child.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         NSLayoutConstraint.activate([
             child.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             child.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             child.view.topAnchor.constraint(equalTo: view.topAnchor),
-            child.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            bottom
         ])
         child.didMove(toParent: self)
+        return bottom
     }
 
     private func applyState(showsLyrics: Bool) {
@@ -1739,12 +2147,11 @@ private final class NativePlayerModeTransitionController: UIViewController {
             ? (carriesVideo ? MusicVideoPlayer.shared.shownFrame(in: view) : nil) ?? frames.large
             : frames.compact
         let targetFrame = targetRole == .large ? frames.large : frames.compact
-        if carriesVideo { print("VPDBG flight lyrics=\(showsLyrics) src=\(sourceFrame) anchorLarge=\(frames.large) compact=\(frames.compact)") }
 
         transitionArtworkView?.removeFromSuperview()
         let artworkView = SharedArtworkTransitionView(
-            image: artworkImage ?? UIImage(systemName: "music.note"),
-            usesPlaceholder: artworkImage == nil,
+            // Without artwork, drawn like the covers it flies between.
+            image: artworkImage ?? NowPlayingCardController.placeholderCover,
             isCompact: !showsLyrics,
             bleeds: contentID.bleedsArtwork,
             carriesVideo: carriesVideo
@@ -1848,7 +2255,7 @@ private final class SharedArtworkTransitionView: UIView {
     /// The playing music video, carried along in the flight.
     private let videoHost: MusicVideoHostView?
 
-    init(image: UIImage?, usesPlaceholder: Bool, isCompact: Bool, bleeds: Bool = false, carriesVideo: Bool = false) {
+    init(image: UIImage, isCompact: Bool, bleeds: Bool = false, carriesVideo: Bool = false) {
         self.bleeds = bleeds
         videoHost = carriesVideo ? MusicVideoHostView(role: .flight) : nil
         super.init(frame: .zero)
@@ -1856,11 +2263,7 @@ private final class SharedArtworkTransitionView: UIView {
         layer.shadowColor = UIColor.black.cgColor
 
         imageView.image = image
-        imageView.contentMode = usesPlaceholder ? .center : .scaleAspectFill
-        imageView.backgroundColor = usesPlaceholder
-            ? UIColor.secondarySystemBackground.withAlphaComponent(0.92)
-            : .clear
-        imageView.tintColor = .secondaryLabel
+        imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.layer.cornerCurve = .continuous
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1885,6 +2288,19 @@ private final class SharedArtworkTransitionView: UIView {
         imageView.frame = bounds
         videoHost?.frame = bounds
         fadeMask.frame = bounds
+        // Placed (not flying): the shadow's shape at once.
+        if let radius = shadowCornerRadius, UIView.inheritedAnimationDuration == 0, layer.animation(forKey: "shadowPath") == nil {
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+        }
+    }
+
+    /// The shadow's shape is given (a rounded box): drawn from the
+    /// content's own shape, it took an extra pass every frame of the
+    /// flight. The video is drawn over this view, not in it, and needs it;
+    /// the full-screen artwork, which melts away at its foot, keeps its own.
+    private var shadowCornerRadius: CGFloat? {
+        if let videoHost { return videoHost.layer.cornerRadius }
+        return bleeds ? nil : imageView.layer.cornerRadius
     }
 
     /// Called in the flight's animation, right after the new frame.
@@ -1892,14 +2308,29 @@ private final class SharedArtworkTransitionView: UIView {
         // The music video above the lyrics is as large as on the cover page.
         let isCompact = isCompact && bounds.width < 100
         imageView.layer.cornerRadius = isCompact ? 8 : (bleeds ? 0 : 16)
+        videoHost?.layer.cornerRadius = isCompact ? 6 : 12
+        fadeMask.frame = bounds
+        fadeMask.fades = bleeds && !isCompact
+        // The shadow's shape, moved with the flight's spring.
+        if let radius = shadowCornerRadius {
+            let path = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+            if UIView.inheritedAnimationDuration > 0, let old = layer.presentation()?.shadowPath ?? layer.shadowPath {
+                let spring = CASpringAnimation(perceptualDuration: 0.62, bounce: 0.04)
+                spring.keyPath = "shadowPath"
+                spring.fromValue = old
+                spring.toValue = path
+                layer.add(spring, forKey: "shadowPath")
+            }
+            layer.shadowPath = path
+        } else {
+            layer.removeAnimation(forKey: "shadowPath")
+            layer.shadowPath = nil
+        }
         if let videoHost {
-            videoHost.layer.cornerRadius = isCompact ? 6 : 12
             // The video follows the frame within the same animation.
             layoutIfNeeded()
             videoHost.layoutIfNeeded()
         }
-        fadeMask.frame = bounds
-        fadeMask.fades = bleeds && !isCompact
         layer.shadowOpacity = isCompact ? 0.26 : (bleeds ? 0 : 0.32)
         layer.shadowRadius = isCompact ? 12 : 28
         layer.shadowOffset = CGSize(width: 0, height: isCompact ? 7 : 18)
@@ -2017,8 +2448,27 @@ private final class PlayerSeekProgress: ObservableObject {
             .removeDuplicates()
             .assign(to: &$mixGlow)
 
-        playerService.$currentTime
+        // Only while the player is on screen: closed (or the phone locked on
+        // it), its bar was still redrawn four times a second. Shown again,
+        // it starts from the current time at once.
+        let visibility = NowPlayingVisibility.shared
+        visibility.$isVisible
+            .combineLatest(visibility.$isAppShown) { $0 && $1 }
             .removeDuplicates()
+            .map { visible -> AnyPublisher<TimeInterval, Never> in
+                visible ? playerService.$currentTime.eraseToAnyPublisher() : Empty().eraseToAnyPublisher()
+            }
+            .switchToLatest()
+            // Only when what it shows changes: the times are whole seconds,
+            // and the bar moves by a second at least (see the slider).
+            .removeDuplicates { [weak playerService] old, new in
+                let duration = playerService?.duration ?? 0
+                func shown(_ time: TimeInterval) -> (Int, Int) {
+                    let time = max(0, min(time, duration))
+                    return (Int(time), Int(duration - time))
+                }
+                return shown(old) == shown(new)
+            }
             .assign(to: &$currentTime)
 
         playerService.$duration
@@ -2130,9 +2580,11 @@ struct LiquidGlassSeekSlider: UIViewRepresentable {
         slider.onCancel = { [coordinator = context.coordinator] in
             coordinator.parent.onCancel?()
         }
-        slider.maximumValue = Float(max(duration, 1))
-        slider.isEnabled = duration > 0
-        configure(slider)
+        // Colors and style are set once (dynamic colors follow the
+        // appearance): setting the thumb's tint each tick redrew it.
+        let maximum = Float(max(duration, 1))
+        if slider.maximumValue != maximum { slider.maximumValue = maximum }
+        if slider.isEnabled != (duration > 0) { slider.isEnabled = duration > 0 }
 
         guard !slider.isScrubbing else { return }
 
@@ -2249,6 +2701,14 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
     var bleeds = false
     /// How far below the top the full-screen artwork sits.
     var bleedLift: CGFloat = 0
+    /// Sideways beside a video: the next and previous covers drawn this
+    /// large (before the scale), this far aside (on screen), as they'll be
+    /// once theirs.
+    var neighbourArtworkSize: CGFloat?
+    var neighbourShift: CGFloat = 0
+    /// Sideways: the region the pages are cut to, which the video keeps to
+    /// as well.
+    var videoClip: MusicVideoClip?
     let transitionAnchors: PlayerModeTransitionAnchors
     let onPrevious: () -> Void
     let onNext: () -> Void
@@ -2263,6 +2723,8 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             currentSong: currentSong,
             nextSong: nextSong,
             artworkSize: artworkSize,
+            neighbourArtworkSize: neighbourArtworkSize ?? artworkSize,
+            neighbourShift: neighbourShift,
             artworkScale: artworkScale,
             allowsPaging: allowsPaging,
             resetID: resetID,
@@ -2272,6 +2734,12 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             onPrevious: onPrevious,
             onNext: onNext
         )
+        controller.pagerView.videoClip = videoClip
+    }
+
+    /// The pages' view: the video on the current one finds its region here.
+    final class PagerView: UIView, MusicVideoClipping {
+        var videoClip: MusicVideoClip?
     }
 
     final class Controller: UIViewController, UIScrollViewDelegate {
@@ -2296,11 +2764,21 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
         private var lastLayoutWidth: CGFloat = 0
         private var isRecentering = false
         private var renderedArtworkSize: CGFloat = 0
+        private var renderedNeighbourSize: CGFloat = 0
+        private var renderedNeighbourShift: CGFloat = 0
         private var renderedArtworkScale: CGFloat = 1
+        /// The scale the current page is shown at, for its menu's preview.
+        private let shownScale = ShownArtworkScale()
         private var renderedBleeds = false
         private var renderedLift: CGFloat = 0
         private var didApplyInitialArtworkScale = false
         private var lastResetID = 0
+
+        let pagerView = PagerView()
+
+        override func loadView() {
+            view = pagerView
+        }
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -2383,6 +2861,8 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             currentSong: Song?,
             nextSong: Song?,
             artworkSize: CGFloat,
+            neighbourArtworkSize: CGFloat,
+            neighbourShift: CGFloat,
             artworkScale: CGFloat,
             allowsPaging: Bool,
             resetID: Int,
@@ -2397,7 +2877,7 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             // Decode the neighbours' covers ahead of a swipe.
             for song in [previousSong, nextSong].compactMap({ $0 }) {
                 let source = song.artworkSource
-                Task.detached(priority: .utility) { _ = await ArtworkImageCache.shared.image(for: source, points: artworkSize) }
+                Task.detached(priority: .utility) { _ = await ArtworkImageCache.shared.image(for: source, points: neighbourArtworkSize) }
             }
 
             let pages = makePages(previousSong: previousSong, currentSong: currentSong, nextSong: nextSong)
@@ -2405,10 +2885,13 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             let pageCountChanged = pageControllers.count != pages.count
             let pageSignatureChanged = pageSignature != nextPageSignature
             let artworkSizeChanged = abs(renderedArtworkSize - artworkSize) > 0.5
+            let neighbourSizeChanged = abs(renderedNeighbourSize - neighbourArtworkSize) > 0.5
+            let neighbourShiftChanged = abs(renderedNeighbourShift - neighbourShift) > 0.5
             let artworkScaleChanged = abs(renderedArtworkScale - artworkScale) > 0.001
+            let songChanged = currentSongID != currentSong?.id
 
             let sizeChanged = artworkSizeChanged || artworkScaleChanged
-            let needsRebuild = pageCountChanged || pageSignatureChanged || artworkSizeChanged || renderedBleeds != bleeds || abs(renderedLift - bleedLift) > 0.5
+            let needsRebuild = pageCountChanged || pageSignatureChanged || artworkSizeChanged || neighbourSizeChanged || renderedBleeds != bleeds || abs(renderedLift - bleedLift) > 0.5
             let resetChanged = lastResetID != resetID
 
             // Always align the page count before touching pageControllers by index,
@@ -2448,22 +2931,27 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
                     pageControllers[index].rootView = AnyView(
                         FullscreenCoverPage(
                             song: page.song,
-                            artworkSize: artworkSize,
+                            artworkSize: page.kind == .current ? artworkSize : neighbourArtworkSize,
                             bleeds: bleeds,
                             lift: bleedLift,
                             opensLeading: index == 0,
                             opensTrailing: index == pages.count - 1,
-                            anchors: page.kind == .current ? transitionAnchors : nil
+                            anchors: page.kind == .current ? transitionAnchors : nil,
+                            shownScale: shownScale
                         )
                     )
                 }
                 renderedLift = bleedLift
                 renderedArtworkSize = artworkSize
+                renderedNeighbourSize = neighbourArtworkSize
                 renderedBleeds = bleeds
             }
 
-            if sizeChanged {
-                applyArtworkScale(artworkScale)
+            if sizeChanged || neighbourShiftChanged || needsRebuild {
+                renderedNeighbourShift = neighbourShift
+                // A song drawn at another size (a video's, sideways) is
+                // already in place: the page swiped in was drawn as this.
+                applyArtworkScale(artworkScale, animated: artworkScaleChanged && !(songChanged && artworkSizeChanged))
             }
 
             scrollView.isScrollEnabled = allowsPaging && pages.count > 1
@@ -2480,11 +2968,15 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             }
         }
 
-        private func applyArtworkScale(_ scale: CGFloat) {
+        private func applyArtworkScale(_ scale: CGFloat, animated: Bool) {
             let transform = CGAffineTransform(scaleX: scale, y: scale)
-            let shouldAnimate = didApplyInitialArtworkScale && view.window != nil
-            let changes = { [pageControllers] in
-                pageControllers.forEach { $0.view.transform = transform }
+            // Scaled, then moved: the shift is on screen.
+            let aside = CGAffineTransform(translationX: renderedNeighbourShift, y: 0).scaledBy(x: scale, y: scale)
+            let shouldAnimate = animated && didApplyInitialArtworkScale && view.window != nil
+            let changes = { [pageControllers, pageKinds] in
+                for (index, controller) in pageControllers.enumerated() {
+                    controller.view.transform = pageKinds[safe: index] == .current ? transform : aside
+                }
             }
 
             if shouldAnimate {
@@ -2503,6 +2995,7 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
             }
 
             renderedArtworkScale = scale
+            shownScale.value = scale
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -2617,6 +3110,9 @@ struct FullscreenCoverPage: View {
     var opensTrailing = false
     /// The current page's: its sharp artwork hides while a copy flies.
     var anchors: PlayerModeTransitionAnchors?
+    /// The page's scale on screen: drawn at its largest, it's shrunk
+    /// sideways and on the iPad (and for a pause).
+    var shownScale: ShownArtworkScale?
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
 
     /// The song's music video stands in for the cover: the square flattens
@@ -2656,7 +3152,7 @@ struct FullscreenCoverPage: View {
                     guard anchors != nil, let song, MusicVideoFeature.isAvailable else { return }
                     MusicVideoPlayer.shared.toggle(for: song)
                 }
-                .modifier(MusicVideoMenu(song: anchors != nil ? song : nil, width: artworkSize))
+                .modifier(MusicVideoMenu(song: anchors != nil ? song : nil, width: artworkSize, shownScale: shownScale))
                 // Drawn from its shape, not the cover's pixels: a blurred
                 // copy of the cover redrawn every frame stalled the iPad's
                 // large screen (scrolling the lyrics, moving the cover).
@@ -3225,15 +3721,31 @@ struct NowPlayingLyricPreview: View {
     /// Hidden under the lyrics: a still line, without the word-by-word
     /// drawing that runs every frame.
     var isActive = true
+    /// The line being sung, followed here only.
+    @ObservedObject private var lyricLine: LyricLineState
+
+    init(playerVM: PlayerViewModel, isActive: Bool = true) {
+        self.playerVM = playerVM
+        self.isActive = isActive
+        lyricLine = playerVM.lyricLine
+    }
     @AppStorage(Self.storageKey) private var isEnabled = true
+    @ObservedObject private var flight = LyricPreviewFlight.shared
 
     var body: some View {
         if isEnabled, playerVM.currentSongHasLRC, playerVM.currentLyrics?.lines.isEmpty == false {
             Button {
+                LyricPreviewFlight.shared.arm()
                 playerVM.showLyrics = true
             } label: {
                 HStack(spacing: 8) {
                     lineView
+                        // Where the line flies from as the lyrics open.
+                        .background { LyricPreviewAnchor(text: lineText) }
+                        // Its copy flies: gone at once, not faded with the
+                        // rest (the chevron stays with the title).
+                        .opacity(flight.hidesPreview ? 0 : 1)
+                        .animation(nil, value: flight.hidesPreview)
                         .id(lineText)
                         .transition(.opacity)
                     Image(systemName: "chevron.forward")
@@ -3254,7 +3766,7 @@ struct NowPlayingLyricPreview: View {
 
     @ViewBuilder
     private var lineView: some View {
-        let line = playerVM.currentLyricLine
+        let line = lyricLine.line
         if isActive, let line, !line.isInstrumentalGap, let timings = playerVM.currentWordTimings[line.id], !timings.isEmpty {
             WordSyncedPreviewLine(text: line.text, timings: timings, lineEnd: lineEnd(after: line), playerService: playerVM.playerService)
         } else {
@@ -3275,9 +3787,9 @@ struct NowPlayingLyricPreview: View {
     /// Before the first line and through instrumental breaks, the next
     /// line to come.
     private var lineText: String {
-        if let line = playerVM.currentLyricLine, !line.isInstrumentalGap { return line.text }
+        if let line = lyricLine.line, !line.isInstrumentalGap { return line.text }
         let lines = playerVM.currentLyrics?.lines ?? []
-        let now = playerVM.currentLyricLine?.time ?? -.infinity
+        let now = lyricLine.line?.time ?? -.infinity
         return lines.first { $0.time > now && !$0.isInstrumentalGap }?.text ?? ""
     }
 }
@@ -3320,6 +3832,7 @@ final class PreviewLineUIView: UIView {
     /// Where each word starts along the text, in points, and where it ends.
     private var wordStarts: [CGFloat] = []
     private lazy var link = PlaybackDisplayLink { [weak self] in self?.tick() }
+    private var playerVisibility: AnyCancellable?
 
     /// The scroll's lag behind the singing, in seconds.
     private static let scrollSmoothing: TimeInterval = 0.45
@@ -3396,8 +3909,17 @@ final class PreviewLineUIView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateLink()
+    }
+
+    /// Only while it shows: the closed player's window is only hidden, and
+    /// the line kept being drawn every frame there.
+    private func updateLink() {
+        if playerVisibility == nil {
+            playerVisibility = NowPlayingVisibility.watch { [weak self] in self?.updateLink() }
+        }
         link.stop()
-        guard window != nil else { return }
+        guard isOnScreen else { return }
         link.start()
     }
 
@@ -3491,6 +4013,9 @@ private struct TranslateLyricsMenuItem: View {
 private struct MusicVideoMenu: ViewModifier {
     let song: Song?
     let width: CGFloat
+    /// The video's scale on screen, if it's drawn larger and shrunk: the
+    /// preview comes up as large as it looks, not as it's drawn.
+    var shownScale: ShownArtworkScale?
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
 
     private var showsVideo: Bool { song != nil && musicVideo.shownSongID == song?.id }
@@ -3519,7 +4044,7 @@ private struct MusicVideoMenu: ViewModifier {
                 }
             }
         } preview: {
-            preview
+            ScaledMenuPreview(scale: shownScale) { scale in preview(width: width * scale) }
         }
         // The menu's icons in the cover's colors, like the ··· menu.
         .tint(song?.coverMenuTint ?? .white)
@@ -3527,7 +4052,7 @@ private struct MusicVideoMenu: ViewModifier {
 
     /// The video itself, carried into the menu's preview (it keeps
     /// playing there, and on its way back), its still under it.
-    @ViewBuilder private var preview: some View {
+    @ViewBuilder private func preview(width: CGFloat) -> some View {
         if showsVideo, let still = musicVideo.still {
             let size = MusicVideoPlayer.videoSize(side: width)
             Image(uiImage: still)
@@ -3543,30 +4068,77 @@ private struct MusicVideoMenu: ViewModifier {
     }
 }
 
+/// A cover page's scale on screen, read when its menu opens (it changes
+/// with every pause: no redraw for it).
+final class ShownArtworkScale {
+    var value: CGFloat = 1
+}
+
+/// Builds a menu's preview at the scale its view is shown at, read as the
+/// menu opens.
+private struct ScaledMenuPreview<Content: View>: View {
+    let scale: ShownArtworkScale?
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View {
+        content(scale?.value ?? 1)
+    }
+}
+
 /// The upright lyrics' header: the small cover in the corner beside the
 /// title, or the music video up top at the cover's width with the title
 /// under it. One cover morphs between the two with the video's spring.
 private struct LyricsNowPlayingHeader: View {
     let song: Song?
     let videoWidth: CGFloat
+    /// How far a swipe on the video carries a song: the screen's width, so
+    /// the neighbours come in from its edge.
+    let pageWidth: CGFloat
+    let previous: Song?
+    let next: Song?
     let artwork: AnyView
     let compactText: AnyView
     let compactMenu: AnyView
     let infoRow: AnyView
     let onTap: () -> Void
+    let onPrevious: () -> Void
+    let onNext: () -> Void
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
+
+    /// The video's offset while it's swiped.
+    @State private var swipe: CGFloat = 0
+    /// Thrown to a neighbour, until that song plays: from which song, and
+    /// the side its cover lands at.
+    @State private var landing: Landing?
+    /// The song swiped to, without its video: its cover stays where it
+    /// landed (a square as tall as the video) until it folds into its
+    /// corner, or its own video takes its place.
+    @State private var landedSide: CGFloat?
+    @State private var settle: Task<Void, Never>?
+    /// While the screen turns the neighbours, a screen away, swing through
+    /// the corners: out, like the cover pages (see `hidesPages`).
+    @State private var hidesNeighbours = FullscreenCoverPager.Controller.hidesPages
+
+    private struct Landing: Equatable {
+        let from: UUID?
+        let side: CGFloat
+    }
 
     private static let side: CGFloat = 56
     private static let inset: CGFloat = 24
 
     var body: some View {
         let shows = song != nil && musicVideo.shownSongID == song?.id
+        let video = MusicVideoPlayer.videoSize(side: musicVideo.aspect < 1 ? videoWidth * 0.6 : videoWidth)
+        // The song swiped to is here, before the state catches up: drawn
+        // landed from its first frame.
+        let arrived = landing.map { $0.from != song?.id } ?? false
+        let square = arrived ? landing?.side : landedSide
+        let expanded = shows || square != nil
         // An upright clip stays shorter here: the lyrics need the room.
-        let size = shows
-            ? MusicVideoPlayer.videoSize(side: musicVideo.aspect < 1 ? videoWidth * 0.6 : videoWidth)
-            : CGSize(width: Self.side, height: Self.side)
+        let size = shows ? video : square.map { CGSize(width: $0, height: $0) } ?? CGSize(width: Self.side, height: Self.side)
         // Under the video, or level with the small cover.
-        let rowTop = shows ? size.height + 16 : 0
+        let rowTop = expanded ? size.height + 16 : 0
         ZStack(alignment: .topLeading) {
             HStack(spacing: 12) {
                 compactText.frame(maxWidth: .infinity, alignment: .leading)
@@ -3576,28 +4148,194 @@ private struct LyricsNowPlayingHeader: View {
             .padding(.leading, Self.inset + Self.side + 12)
             .padding(.trailing, Self.inset)
             .padding(.top, rowTop)
-            .opacity(shows ? 0 : 1)
-            .allowsHitTesting(!shows)
+            .opacity(expanded ? 0 : 1)
+            .allowsHitTesting(!expanded)
 
             infoRow
                 .padding(.horizontal, 28)
                 .padding(.top, rowTop)
-                .opacity(shows ? 1 : 0)
-                .allowsHitTesting(shows)
+                .opacity(expanded ? 1 : 0)
+                .allowsHitTesting(expanded)
 
             artwork
                 .frame(width: size.width, height: size.height)
-                .contentShape(RoundedRectangle(cornerRadius: shows ? 12 : 6, style: .continuous))
+                // As dark as on the cover page and in flight, where the
+                // place and the video each cast one (the video's own
+                // doesn't show here; the small cover's, below, needs an
+                // image under it to cast one).
+                .background {
+                    ZStack {
+                        PathShadow(cornerRadius: 12, opacity: 0.32, radius: 28, y: 18)
+                        PathShadow(cornerRadius: 12, opacity: 0.32, radius: 28, y: 18)
+                    }
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(false)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: expanded ? 12 : 6, style: .continuous))
                 .onTapGesture(perform: onTap)
                 .allowsHitTesting(MusicVideoFeature.isAvailable)
                 .modifier(MusicVideoMenu(song: song, width: videoWidth))
-                .shadow(color: .black.opacity(shows ? 0.32 : 0.26), radius: shows ? 28 : 12, y: shows ? 18 : 7)
-                .padding(.top, shows ? 0 : 2)
-                .padding(.leading, shows ? 0 : Self.inset)
-                .frame(maxWidth: .infinity, alignment: shows ? .top : .topLeading)
+                .gesture(SidewaysPan(isEnabled: shows && pageWidth > 0, onChange: { drag($0) }, onEnd: { release($0, velocity: $1) }))
+                .shadow(color: .black.opacity(expanded ? 0.32 : 0.26), radius: expanded ? 28 : 12, y: expanded ? 18 : 7)
+                // The songs on either side, a screen away: a swipe brings
+                // one in from the edge, as tall as the video (a cover as
+                // tall as the screen is wide would cover the title).
+                .overlay {
+                    if shows {
+                        ZStack {
+                            neighbour(previous, side: video.height)
+                                .offset(x: -pageWidth)
+                            neighbour(next, side: video.height)
+                                .offset(x: pageWidth)
+                        }
+                        .opacity(hidesNeighbours ? 0 : 1)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .offset(x: arrived ? 0 : swipe)
+                .padding(.top, expanded ? 0 : 2)
+                .padding(.leading, expanded ? 0 : Self.inset)
+                .frame(maxWidth: .infinity, alignment: expanded ? .top : .topLeading)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .animation(.spring(duration: 0.6, bounce: 0.12), value: shows)
+        // Not on a swipe's landing (the video gone, the square there at
+        // once): only when the header opens or folds.
+        .animation(.spring(duration: 0.6, bounce: 0.12), value: expanded)
+        .onChange(of: song?.id) { _, id in
+            guard let landing, landing.from != id else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                landedSide = landing.side
+                self.landing = nil
+                swipe = 0
+            }
+            settleLanding()
+        }
+        .onChange(of: shows) { _, shows in
+            // Its own video came: it takes the square's place.
+            guard shows else { return }
+            settle?.cancel()
+            landedSide = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: FullscreenCoverPager.Controller.neighboursNotification)) { _ in
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { hidesNeighbours = FullscreenCoverPager.Controller.hidesPages }
+        }
+        .onDisappear {
+            settle?.cancel()
+            landedSide = nil
+            landing = nil
+            swipe = 0
+        }
+    }
+
+    @ViewBuilder
+    private func neighbour(_ song: Song?, side: CGFloat) -> some View {
+        if let song {
+            ArtworkImage(source: song.artworkSource, cornerRadius: 12, points: side)
+                .frame(width: side, height: side)
+                .background { PathShadow(cornerRadius: 12, opacity: 0.32, radius: 28, y: 18) }
+        }
+    }
+
+    private func drag(_ translation: CGFloat) {
+        guard landing == nil else { return }
+        settle?.cancel()
+        // No song that way: the video gives a little, then holds.
+        let toward = translation < 0 ? next : previous
+        guard toward == nil else {
+            swipe = translation
+            return
+        }
+        let reach = max(1, pageWidth)
+        swipe = (1 - 1 / (abs(translation) * 0.55 / reach + 1)) * reach * (translation < 0 ? -1 : 1)
+    }
+
+    private func release(_ translation: CGFloat, velocity: CGFloat) {
+        guard landing == nil else { return }
+        let projected = translation + velocity * 0.2
+        let direction = projected < -pageWidth * 0.4 ? 1 : projected > pageWidth * 0.4 ? -1 : 0
+        guard direction != 0, (direction > 0 ? next : previous) != nil else {
+            withAnimation(.spring(duration: 0.45, bounce: 0.18)) { swipe = 0 }
+            return
+        }
+        let target = -CGFloat(direction) * pageWidth
+        let distance = target - swipe
+        // Carried on at the finger's speed.
+        let speed = abs(distance) > 1 ? velocity / distance : 0
+        let side = MusicVideoPlayer.videoSize(side: musicVideo.aspect < 1 ? videoWidth * 0.6 : videoWidth).height
+        let from = song?.id
+        withAnimation(.interpolatingSpring(duration: 0.4, bounce: 0, initialVelocity: max(0, speed)), completionCriteria: .logicallyComplete) {
+            swipe = target
+        } completion: {
+            landing = Landing(from: from, side: side)
+            if direction > 0 { onNext() } else { onPrevious() }
+            // The song never changed (the end of the queue): back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                guard landing?.from == from, song?.id == from else { return }
+                landing = nil
+                withAnimation(.spring(duration: 0.45, bounce: 0.18)) { swipe = 0 }
+            }
+        }
+    }
+
+    /// The landed cover folds into its corner, unless the song's own video
+    /// is on its way: then it waits for it a moment, and takes its shape.
+    private func settleLanding() {
+        settle?.cancel()
+        settle = Task { @MainActor in
+            // A beat for the player to ask for the new song's video.
+            try? await Task.sleep(for: .milliseconds(150))
+            var waited = 0.15
+            while !Task.isCancelled, waited < 3,
+                  let wanted = MusicVideoPlayer.shared.wantedSongID, wanted != MusicVideoPlayer.shared.shownSongID {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 0.1
+            }
+            guard !Task.isCancelled, landedSide != nil else { return }
+            withAnimation(.spring(duration: 0.6, bounce: 0.12)) { landedSide = nil }
+        }
+    }
+}
+
+/// A pan that only starts sideways: an upright drag still pulls the player
+/// down, or scrolls.
+private struct SidewaysPan: UIGestureRecognizerRepresentable {
+    let isEnabled: Bool
+    let onChange: (CGFloat) -> Void
+    /// The translation and velocity on release (none if cancelled).
+    let onEnd: (CGFloat, CGFloat) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let velocity = pan.velocity(in: nil)
+            return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.isEnabled = isEnabled
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        if pan.isEnabled != isEnabled { pan.isEnabled = isEnabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        switch pan.state {
+        case .began, .changed: onChange(pan.translation(in: nil).x)
+        case .ended: onEnd(pan.translation(in: nil).x, pan.velocity(in: nil).x)
+        case .cancelled, .failed: onEnd(0, 0)
+        default: break
+        }
     }
 }
 

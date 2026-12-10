@@ -23,6 +23,8 @@ struct LyricsCardLine: Sendable {
     var end: TimeInterval
     /// One per word, or nil (the line lights as a whole).
     var words: [WordTiming]?
+    /// Shown small under it, like the player's.
+    var translation: String? = nil
 }
 
 /// Draws a story-sized (9:16) lyrics card: the cover with the title and
@@ -50,6 +52,11 @@ final class LyricsCardRenderer: @unchecked Sendable {
         /// Each word's piece (per wrapped row), in the line's own points.
         let pieces: [(rect: CGRect, timing: WordTiming)]
         let line: LyricsCardLine
+        /// Its translation, under it.
+        let translation: (image: CGImage, rect: CGRect)?
+
+        /// The line and its translation.
+        var area: CGRect { translation.map { rect.union($0.rect) } ?? rect }
     }
 
     /// `width`: the output's in pixels (the card's, or a preview's).
@@ -112,13 +119,23 @@ final class LyricsCardRenderer: @unchecked Sendable {
         // The player's bold, as big as fits a story.
         var fontSize: CGFloat = 76 * s
         var layouts: [(NSTextStorage, NSLayoutManager, NSTextContainer, CGSize)] = []
+        // The player's proportions: 18 under 30.
+        var translations: [(NSTextStorage, NSLayoutManager, NSTextContainer, CGSize)?] = []
+        var translationGap: CGFloat { fontSize * 4 / 30 }
+        func height() -> CGFloat {
+            zip(layouts, translations).reduce(0) { total, pair in
+                total + pair.0.3.height + (pair.1.map { translationGap + $0.3.height } ?? 0)
+            } + gap * CGFloat(max(lines.count - 1, 0))
+        }
         while true {
             layouts = lines.map { Self.layout($0.text, font: UIFont.systemFont(ofSize: fontSize, weight: .bold), width: width) }
-            let height = layouts.reduce(0) { $0 + $1.3.height } + gap * CGFloat(max(lines.count - 1, 0))
-            if height <= available || fontSize <= 34 * s { break }
+            translations = lines.map { line in
+                line.translation.map { Self.layout($0, font: UIFont.systemFont(ofSize: fontSize * 18 / 30, weight: .semibold), width: width) }
+            }
+            if height() <= available || fontSize <= 34 * s { break }
             fontSize -= 4 * s
         }
-        let linesHeight = layouts.reduce(0) { $0 + $1.3.height } + gap * CGFloat(max(lines.count - 1, 0))
+        let linesHeight = height()
         let total = headerRect.height + headerGap + linesHeight
         // As tall as the content (never flatter than 2:1), in steps of 16
         // pixels on the full card, as video encoders want.
@@ -132,7 +149,7 @@ final class LyricsCardRenderer: @unchecked Sendable {
 
         let padding: CGFloat = 24 * s
         laidOut = []
-        for (line, layout) in zip(lines, layouts) {
+        for (index, (line, layout)) in zip(lines, layouts).enumerated() {
             let (storage, manager, container, used) = layout
             let imageSize = CGSize(width: width + padding * 2, height: used.height + padding * 2)
             let format = UIGraphicsImageRendererFormat()
@@ -163,10 +180,25 @@ final class LyricsCardRenderer: @unchecked Sendable {
                     start = end
                 }
             }
-            if let cg = image.cgImage {
-                laidOut.append(LaidOutLine(image: cg, rect: CGRect(x: margin - padding, y: y - padding, width: imageSize.width, height: imageSize.height), pieces: pieces, line: line))
+            var translated: (CGImage, CGRect)?
+            var bottom = y + used.height
+            if let (storage, manager, container, size) = translations[index] {
+                let top = bottom + translationGap
+                let translationSize = CGSize(width: width + padding * 2, height: size.height + padding * 2)
+                storage.addAttribute(.foregroundColor, value: isLight ? UIColor.black : UIColor.white, range: NSRange(location: 0, length: storage.length))
+                let glyphs = manager.glyphRange(for: container)
+                let picture = UIGraphicsImageRenderer(size: translationSize, format: format).image { _ in
+                    manager.drawGlyphs(forGlyphRange: glyphs, at: CGPoint(x: padding, y: padding))
+                }
+                if let cg = picture.cgImage {
+                    translated = (cg, CGRect(x: margin - padding, y: top - padding, width: translationSize.width, height: translationSize.height))
+                }
+                bottom = top + size.height
             }
-            y += used.height + gap
+            if let cg = image.cgImage {
+                laidOut.append(LaidOutLine(image: cg, rect: CGRect(x: margin - padding, y: y - padding, width: imageSize.width, height: imageSize.height), pieces: pieces, line: line, translation: translated))
+            }
+            y = bottom + gap
         }
     }
 
@@ -199,6 +231,9 @@ final class LyricsCardRenderer: @unchecked Sendable {
         if backdrop, let header { drawImage(header, in: headerFrame, context: context, alpha: 1) }
 
         for laid in laidOut {
+            if let translation = laid.translation {
+                drawImage(translation.image, in: translation.rect, context: context, alpha: Self.translationAlpha(at: time, line: laid.line))
+            }
             guard let time else {
                 drawImage(laid.image, in: laid.rect, context: context, alpha: 1)
                 continue
@@ -292,6 +327,21 @@ final class LyricsCardRenderer: @unchecked Sendable {
         context.restoreGState()
     }
 
+    /// Like the player's: 62% of its line's, the line lighting up as a
+    /// whole (its words light on their own).
+    private static func translationAlpha(at time: TimeInterval?, line: LyricsCardLine) -> CGFloat {
+        guard let time else { return 0.62 }
+        let alpha: CGFloat
+        if time < line.start {
+            alpha = 0.42
+        } else if time >= line.end {
+            alpha = 1 - 0.7 * ease(min(1, max(0, (time - line.end) / 0.5)))
+        } else {
+            alpha = 0.42 + 0.58 * ease(min(1, (time - line.start) / 0.5))
+        }
+        return alpha * 0.62
+    }
+
     private static func progress(_ time: TimeInterval, _ timing: WordTiming) -> CGFloat {
         guard time > timing.start else { return 0 }
         let length = max(timing.end - timing.start, 0.08)
@@ -320,7 +370,7 @@ final class LyricsCardRenderer: @unchecked Sendable {
 
     /// Each line's spot on the card (top-left points), for redrawing only
     /// the lines that change.
-    var lineRects: [CGRect] { laidOut.map(\.rect) }
+    var lineRects: [CGRect] { laidOut.map(\.area) }
 
     /// Per line, what it shows at `time`: a line whose key is unchanged
     /// needn't be drawn again.
@@ -336,6 +386,8 @@ final class LyricsCardRenderer: @unchecked Sendable {
                 return [2000 + Int(Self.ease(min(1, (time - line.start) / 0.5)) * 255)]
             }
             key.append(3000)
+            // Its translation lights as the line starts, before any word.
+            if laid.translation != nil { key.append(Int(Self.translationAlpha(at: time, line: line) * 255)) }
             for piece in laid.pieces {
                 let progress = Self.progress(time, piece.timing)
                 let held = piece.timing.end - piece.timing.start

@@ -309,6 +309,7 @@ struct AlbumGridView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
@@ -636,7 +637,8 @@ private final class PlaylistTableViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = .pageBackground
+        // The page's glow shows through.
+        tableView.backgroundColor = .clear
         tableView.rowHeight = Self.rowHeight
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .onDrag
@@ -831,7 +833,7 @@ private final class PlaylistTableViewController: UITableViewController {
         .margins(.vertical, 6)
         cell.accessoryType = isRearranging ? .none : .disclosureIndicator
         cell.showsReorderControl = isRearranging && isPinned
-        cell.backgroundColor = .pageBackground
+        cell.backgroundColor = .clear
     }
 
     // MARK: Data source

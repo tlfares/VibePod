@@ -149,6 +149,8 @@ struct LibraryDestinationView: View {
             CollectionAlbumsView(collection: collection)
         case let .homeSection(section):
             HomeSectionPage(section: section)
+        case let .listenBrainz(route):
+            ListenBrainzPage(route: route)
         }
     }
 }
@@ -270,7 +272,7 @@ struct SongRow: View {
             }
             if isCurrent {
                 Image(systemName: playerVM.isPlaying ? "waveform" : "speaker.fill")
-                    .symbolEffect(.variableColor.iterative, isActive: playerVM.isPlaying)
+                    .uncoveredSymbolEffect(.variableColor.iterative, isActive: playerVM.isPlaying)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color(uiColor: pageTint ?? song.coverSheetTint))
             }
@@ -317,7 +319,9 @@ struct SongContextMenu: View {
     var onInfo: (() -> Void)?
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
 
     @Environment(\.pageTint) private var pageTint
 
@@ -641,8 +645,20 @@ struct SongEditorView: View {
     @State private var track: String
     @State private var disc: String
     @State private var showsPhotoPicker = false
-    @State private var newCover: Data?
-    @State private var removesCover = false
+    @State private var coverEdit = CoverEdit.unchanged
+    /// The cover in the song's file, when another is shown (empty: none).
+    @State private var originalCover: Data?
+
+    private enum CoverEdit {
+        case unchanged
+        case picked(Data)
+        case removed
+        case original(Data)
+
+        var isOriginal: Bool {
+            if case .original = self { true } else { false }
+        }
+    }
 
     init(song: Song) {
         self.song = song
@@ -656,7 +672,14 @@ struct SongEditorView: View {
         _disc = State(initialValue: song.discNumber > 0 ? String(song.discNumber) : "")
     }
 
-    private var hasCover: Bool { newCover != nil || (!removesCover && song.artworkData != nil) }
+    private var hasCover: Bool {
+        switch coverEdit {
+        case .unchanged: song.artworkData != nil
+        case .picked: true
+        case .removed: false
+        case .original(let data): !data.isEmpty
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -675,10 +698,14 @@ struct SongEditorView: View {
                     Button(hasCover ? "Choose Another Cover…" : "Choose Cover…", systemImage: "photo.on.rectangle") {
                         showsPhotoPicker = true
                     }
+                    if let originalCover, !coverEdit.isOriginal {
+                        Button("Restore Original Cover", systemImage: "arrow.uturn.backward") {
+                            coverEdit = .original(originalCover)
+                        }
+                    }
                     if hasCover {
                         Button("Remove Cover", destructiveImage: "trash") {
-                            newCover = nil
-                            removesCover = true
+                            coverEdit = .removed
                         }
                     }
                 }
@@ -707,22 +734,29 @@ struct SongEditorView: View {
             .fullScreenCover(isPresented: $showsPhotoPicker) {
                 // The system picker with its own square crop, as Contacts.
                 CroppingPhotoPicker { image in
-                    newCover = Self.squareJPEG(image)
-                    removesCover = false
+                    if let data = Self.squareJPEG(image) { coverEdit = .picked(data) }
                 }
                 .ignoresSafeArea()
             }
+            .task { originalCover = await ArtworkStore.originalCover(of: song) }
         }
     }
 
     @ViewBuilder
     private var cover: some View {
-        if let newCover, let image = UIImage(data: newCover) {
+        if let data = editedCoverData, let image = UIImage(data: data) {
             Image(uiImage: image).resizable().scaledToFill()
-        } else if hasCover {
+        } else if case .unchanged = coverEdit, hasCover {
             ArtworkImage(source: song.artworkSource, points: 160)
         } else {
             Rectangle().fill(.quaternary).overlay { Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.secondary) }
+        }
+    }
+
+    private var editedCoverData: Data? {
+        switch coverEdit {
+        case .picked(let data), .original(let data): data
+        case .unchanged, .removed: nil
         }
     }
 
@@ -739,10 +773,11 @@ struct SongEditorView: View {
         updated.year = Int(year) ?? 0
         updated.trackNumber = Int(track) ?? 0
         updated.discNumber = Int(disc) ?? 0
-        if let newCover {
-            ArtworkStore.replace(newCover, for: song.id)
-        } else if removesCover {
-            ArtworkStore.remove(for: song.id)
+        switch coverEdit {
+        case .unchanged: break
+        case .picked(let data): ArtworkStore.replaceByHand(data, for: [song.id])
+        case .removed: ArtworkStore.replaceByHand(nil, for: [song.id])
+        case .original(let data): ArtworkStore.restore([song.id: data])
         }
         libraryVM.libraryService.updateSong(updated)
         dismiss()
@@ -1049,7 +1084,9 @@ struct SwipeLeftButtons: View {
     var context: SongSwipeAction.Context = .list
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @AppStorage(SongSwipeAction.storageKey) private var raw = SongSwipeAction.goToAlbum.rawValue
 
     var body: some View {

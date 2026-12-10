@@ -219,7 +219,9 @@ struct MacPlayerBar: View {
 
     @EnvironmentObject private var playerVM: PlayerViewModel
     @EnvironmentObject private var libraryVM: LibraryViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @ObservedObject private var morph = NowPlayingMorph.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsQueue = false

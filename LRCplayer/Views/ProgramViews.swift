@@ -176,12 +176,23 @@ struct ProgramsShelf: View {
     }
 
     private func tile(_ program: PlaybackProgram, size: CGSize) -> some View {
-        let isActive = runner.activeID == program.id
-        return ProgramTile(program: program, size: size, isActive: isActive,
-                           step: isActive ? runner.currentStep : nil, stepCount: runner.stepCount,
-                           onPlay: { toggle(program) }, onEdit: { store.edit(program) })
+        let state: ProgramTile.RunState = runner.activeID == program.id ? .playing(step: runner.currentStep, of: runner.stepCount)
+            : runner.paused[program.id].map { .paused(step: $0.step, of: $0.stepCount) } ?? .idle
+        return ProgramTile(program: program, size: size, state: state,
+                           onPlay: { play(program) }, onPause: { pause(program) }, onStop: { stop(program) },
+                           onEdit: { store.edit(program) })
             .contextMenu {
-                Button(isActive ? "Stop" : "Play", systemImage: isActive ? "stop.fill" : "play.fill") { toggle(program) }
+                switch state {
+                case .idle:
+                    Button("Play", systemImage: "play.fill") { play(program) }
+                case .playing:
+                    Button("Pause", systemImage: "pause.fill") { pause(program) }
+                    Button("Stop", systemImage: "xmark") { stop(program) }
+                case .paused:
+                    Button("Resume", systemImage: "play.fill") { play(program) }
+                    Button("Play from the Start", systemImage: "backward.end.fill") { start(program) }
+                    Button("Stop", systemImage: "xmark") { stop(program) }
+                }
                 Button("Edit", systemImage: "slider.horizontal.3") { store.edit(program) }
                 Button("Duplicate", systemImage: "plus.square.on.square") { withAnimation(.smooth) { store.duplicate(program) } }
                 Divider()
@@ -189,12 +200,16 @@ struct ProgramsShelf: View {
             }
     }
 
-    private func toggle(_ program: PlaybackProgram) {
-        if runner.activeID == program.id {
-            runner.end()
-            MusicPlayerService.shared.pause()
+    /// Resumes a paused Program, or starts it.
+    private func play(_ program: PlaybackProgram) {
+        if runner.paused[program.id] != nil, runner.resume(program.id, library: libraryVM) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             return
         }
+        start(program)
+    }
+
+    private func start(_ program: PlaybackProgram) {
         if runner.run(program, library: libraryVM, player: playerVM) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } else {
@@ -202,19 +217,45 @@ struct ProgramsShelf: View {
             emptyRun = program
         }
     }
+
+    private func pause(_ program: PlaybackProgram) {
+        guard runner.activeID == program.id else { return }
+        runner.pause()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// Playing: the music stops. Paused: its progress goes.
+    private func stop(_ program: PlaybackProgram) {
+        if runner.activeID == program.id {
+            runner.end()
+            MusicPlayerService.shared.pause()
+        }
+        runner.forget(program.id)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
 }
 
 private struct ProgramTile: View {
+    enum RunState: Equatable {
+        case idle
+        case playing(step: Int?, of: Int)
+        case paused(step: Int?, of: Int)
+
+        var isRunning: Bool { self != .idle }
+    }
+
     let program: PlaybackProgram
     let size: CGSize
-    let isActive: Bool
-    let step: Int?
-    let stepCount: Int
+    let state: RunState
     let onPlay: () -> Void
+    let onPause: () -> Void
+    let onStop: () -> Void
     let onEdit: () -> Void
 
+    @Namespace private var glass
     private static let cornerRadius: CGFloat = 18
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
+    private var isPlaying: Bool { if case .playing = state { true } else { false } }
 
     var body: some View {
         Button(action: onEdit) {
@@ -230,8 +271,9 @@ private struct ProgramTile: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.82))
                         .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
-                Spacer(minLength: 52)
+                Spacer(minLength: state.isRunning ? 104 : 52)
             }
             .foregroundStyle(.white)
             .padding(.leading, 16)
@@ -245,35 +287,60 @@ private struct ProgramTile: View {
             .clipShape(shape)
             .overlay { GlassRim(cornerRadius: Self.cornerRadius, intensity: 1.5) }
             .overlay {
-                shape.strokeBorder(.white.opacity(isActive ? 0.55 : 0), lineWidth: 2)
+                shape.strokeBorder(.white.opacity(isPlaying ? 0.55 : state.isRunning ? 0.3 : 0), lineWidth: 2)
             }
-            .shadow(color: program.palette.colors.end.color.opacity(isActive ? 0.55 : 0.22), radius: isActive ? 16 : 8, y: 6)
+            .shadow(color: program.palette.colors.end.color.opacity(isPlaying ? 0.55 : 0.22), radius: isPlaying ? 16 : 8, y: 6)
             .contentShape(.contextMenuPreview, shape)
         }
         .buttonStyle(PressScaleStyle())
         .overlay(alignment: .trailing) {
-            Button(action: onPlay) {
-                Image(systemName: isActive ? "stop.fill" : "play.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 40, height: 40)
-                    .contentShape(.circle)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if state.isRunning {
+                        control(isPlaying ? "pause.fill" : "play.fill", id: "pause",
+                                label: isPlaying ? Text("Pause") : Text("Resume"),
+                                action: isPlaying ? onPause : onPlay)
+                    }
+                    control(state.isRunning ? "xmark" : "play.fill", id: "main",
+                            label: state.isRunning ? Text("Stop") : Text("Play \(program.name)"),
+                            action: state.isRunning ? onStop : onPlay)
+                }
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.tint(.white.opacity(0.12)).interactive(), in: .circle)
             .padding(.trailing, 10)
-            .accessibilityLabel(isActive ? Text("Stop") : Text("Play \(program.name)"))
         }
-        .animation(.smooth, value: isActive)
+        .animation(.smooth, value: state)
+    }
+
+    private func control(_ symbol: String, id: String, label: Text, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 40, height: 40)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.tint(.white.opacity(0.12)).interactive(), in: .circle)
+        .glassEffectID(id, in: glass)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder private var subtitle: some View {
-        if isActive, let step {
+        if case .playing(let step?, let stepCount) = state {
             HStack(spacing: 4) {
                 Image(systemName: "waveform")
-                    .symbolEffect(.variableColor.iterative.reversing)
+                    .uncoveredSymbolEffect(.variableColor.iterative.reversing)
                 Text("Step \(step + 1) of \(stepCount)")
+            }
+        } else if case .paused(let step, let stepCount) = state {
+            HStack(spacing: 4) {
+                Image(systemName: "pause.fill")
+                Text("Paused")
+                if let step {
+                    Text(verbatim: "·")
+                    Text("Step \(step + 1) of \(stepCount)")
+                }
             }
         } else {
             HStack(spacing: 4) {
@@ -339,6 +406,11 @@ extension ProgramStep {
         selection = other.selection
     }
 
+    func hasSameSource(as other: ProgramStep) -> Bool {
+        songID == other.songID && album == other.album && name == other.name
+            && playlistID == other.playlistID && decade == other.decade && selection == other.selection
+    }
+
     @MainActor
     func sourceTitle(in library: LibraryViewModel) -> String? {
         switch kind {
@@ -371,6 +443,49 @@ extension ProgramStep {
         default: String(localized: "\(count) times")
         }
     }
+
+    /// Can leave something out: steps with more than one song to pick from.
+    var canLeaveOut: Bool { kind != .song && hasSource }
+
+    /// "except “Intro”", "except 3 songs"…
+    @MainActor
+    func leftOutTitle(in library: LibraryViewModel) -> String? {
+        let items = leftOut
+        guard let first = items.first else { return nil }
+        if items.count == 1 {
+            return String(localized: "except “\(first.name(in: library))”", comment: "Program action: Play all the songs from [Album] [except “Intro”]")
+        }
+        let count = items.count
+        guard items.allSatisfy({ $0.category == first.category }) else {
+            return String(localized: "except \(count) items", comment: "Program action: Play all the songs from [the 1990s] [except 4 items] (songs, albums, artists or genres)")
+        }
+        switch first.category {
+        case .songs: return String(localized: "except \(count) songs", comment: "Program action: Play all the songs from [Album] [except 3 songs]")
+        case .albums: return String(localized: "except \(count) albums", comment: "Program action: Play all the songs by [Artist] [except 2 albums]")
+        case .artists: return String(localized: "except \(count) artists", comment: "Program action: Play all the songs from [Genre] [except 2 artists]")
+        case .genres: return String(localized: "except \(count) genres", comment: "Program action: Play all the songs from [your library] [except 2 genres]")
+        }
+    }
+}
+
+extension ProgramStep.Exclusion {
+    var category: ProgramExclusionPicker.Category {
+        switch self {
+        case .song: .songs
+        case .album: .albums
+        case .artist: .artists
+        case .genre: .genres
+        }
+    }
+
+    @MainActor
+    func name(in library: LibraryViewModel) -> String {
+        switch self {
+        case let .song(id): library.song(withID: id)?.title ?? String(localized: "Not in Library")
+        case let .album(id): library.album(withID: id)?.title ?? id.name
+        case let .artist(name), let .genre(name): name
+        }
+    }
 }
 
 // MARK: - Action card
@@ -380,7 +495,9 @@ private struct ProgramStepCard: View {
     let isFirst: Bool
     let isMissing: Bool
     let sourceTitle: String?
+    let leftOutTitle: String?
     let onChooseSource: () -> Void
+    let onLeaveOut: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
 
@@ -397,6 +514,9 @@ private struct ProgramStepCard: View {
             Menu {
                 if step.kind.needsSource {
                     Button("Change \(step.kind.placeholder)…", systemImage: "arrow.triangle.2.circlepath") { onChooseSource() }
+                }
+                if step.canLeaveOut {
+                    Button("Choose What Plays…", systemImage: "checklist") { onLeaveOut() }
                 }
                 Button("Duplicate", systemImage: "plus.square.on.square") { onDuplicate() }
                 Button("Delete", destructiveImage: "trash") { onDelete() }
@@ -427,6 +547,13 @@ private struct ProgramStepCard: View {
             amountToken
             Text(step.kind.connector)
             sourceToken
+            if let leftOutTitle {
+                Button(action: onLeaveOut) {
+                    ProgramToken(text: leftOutTitle, tint: tint)
+                }
+                .buttonStyle(.borderless)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
             orderToken
             if !isFirst {
                 Menu {
@@ -519,6 +646,7 @@ struct ProgramEditorView: View {
     @State private var showsIcon = false
     @State private var showsDescribe = false
     @State private var sourceStep: StepRef?
+    @State private var leaveOutStep: StepRef?
     @State private var confirmsDelete = false
     @State private var confirmsDiscard = false
     @State private var estimate = ProgramResolver.Plan()
@@ -550,7 +678,9 @@ struct ProgramEditorView: View {
                                         isFirst: program.steps.first?.id == step.id,
                                         isMissing: estimate.missing.contains(step.id),
                                         sourceTitle: step.sourceTitle(in: libraryVM),
+                                        leftOutTitle: step.leftOutTitle(in: libraryVM),
                                         onChooseSource: { sourceStep = StepRef(id: step.id) },
+                                        onLeaveOut: { leaveOutStep = StepRef(id: step.id) },
                                         onDuplicate: { duplicate(step) },
                                         onDelete: { remove(step) })
                     }
@@ -627,7 +757,10 @@ struct ProgramEditorView: View {
                     NavigationStack {
                         ProgramSourcePicker(kind: step.kind) { picked in
                             if let index = program.steps.firstIndex(where: { $0.id == ref.id }) {
-                                withAnimation(.smooth) { program.steps[index].adoptSource(of: picked) }
+                                withAnimation(.smooth) {
+                                    if !program.steps[index].hasSameSource(as: picked) { program.steps[index].leftOut = [] }
+                                    program.steps[index].adoptSource(of: picked)
+                                }
                             }
                             sourceStep = nil
                         }
@@ -637,6 +770,11 @@ struct ProgramEditorView: View {
                             }
                         }
                     }
+                }
+            }
+            .sheet(item: $leaveOutStep) { ref in
+                if let index = program.steps.firstIndex(where: { $0.id == ref.id }) {
+                    ProgramExclusionPicker(step: $program.steps[index])
                 }
             }
             .confirmationDialog("Delete “\(program.name)”?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -1260,6 +1398,253 @@ struct ProgramSourcePicker: View {
             counts[song.year / 10 * 10, default: 0] += 1
         }
         return counts.sorted { $0.key > $1.key }.map { (decade: $0.key, count: $0.value) }
+    }
+}
+
+// MARK: - What plays
+
+/// What a step plays from its source: what's checked plays, what's
+/// unchecked is left out at every run ("this album, except that song").
+struct ProgramExclusionPicker: View {
+    enum Category: Hashable, CaseIterable {
+        case artists, albums, songs, genres
+
+        var title: String {
+            switch self {
+            case .artists: String(localized: "Artists")
+            case .albums: String(localized: "Albums")
+            case .songs: String(localized: "Songs")
+            case .genres: String(localized: "Genres")
+            }
+        }
+    }
+
+    private enum Thumbnail {
+        case artwork(ArtworkSource?)
+        case artist(String, [Song])
+        case genre
+    }
+
+    private struct Item: Identifiable {
+        let exclusion: ProgramStep.Exclusion
+        let title: String
+        let subtitle: String
+        let thumbnail: Thumbnail
+        var id: ProgramStep.Exclusion { exclusion }
+    }
+
+    @Binding var step: ProgramStep
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @State private var category: Category
+    @State private var search = ""
+    @State private var items: [Category: [Item]] = [:]
+    @State private var isLoading = true
+
+    init(step: Binding<ProgramStep>) {
+        _step = step
+        let categories = Self.categories(for: step.wrappedValue.kind)
+        let kind = step.wrappedValue.kind
+        _category = State(initialValue: kind == .album || kind == .artist ? .songs : categories.first ?? .songs)
+    }
+
+    static func categories(for kind: ProgramStep.Kind) -> [Category] {
+        switch kind {
+        case .song: []
+        case .album: [.songs]
+        case .artist: [.albums, .songs]
+        case .genre: [.artists, .albums, .songs]
+        case .playlist, .decade, .selection, .library: [.artists, .albums, .songs, .genres]
+        }
+    }
+
+    private var categories: [Category] { Self.categories(for: step.kind) }
+    private var tint: Color { step.kind.color }
+
+    private var shown: [Item] {
+        let all = items[category] ?? []
+        guard !search.isEmpty else { return all }
+        return all.filter { $0.title.localizedStandardContains(search) || $0.subtitle.localizedStandardContains(search) }
+    }
+
+    /// What's left out, in the order it was, wherever it's listed.
+    private var leftOutItems: [Item] {
+        step.leftOut.map { exclusion in
+            items[exclusion.category]?.first { $0.exclusion == exclusion }
+                ?? Item(exclusion: exclusion, title: exclusion.name(in: libraryVM), subtitle: "", thumbnail: placeholderThumbnail(exclusion))
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if search.isEmpty, !step.leftOut.isEmpty {
+                    Section {
+                        ForEach(leftOutItems) { row($0) }
+                    } header: {
+                        HStack {
+                            Text("Left Out")
+                            Spacer()
+                            Button("Include All") {
+                                withAnimation(.smooth) { step.leftOut = [] }
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .textCase(nil)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                Section {
+                    if isLoading {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .listRowBackground(Color.clear)
+                    } else if shown.isEmpty, !search.isEmpty {
+                        ContentUnavailableView.search(text: search)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(shown) { row($0) }
+                } header: {
+                    if categories.count > 1, search.isEmpty { Text(category.title) }
+                } footer: {
+                    if !isLoading, search.isEmpty {
+                        Text("Unchecked ones are left out every time the program plays.")
+                    }
+                }
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always))
+            .safeAreaBar(edge: .top) {
+                if categories.count > 1 {
+                    GlassSegmentedPicker("Show", options: categories, selection: $category.animation(.smooth), title: \.title)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                }
+            }
+            .navigationTitle("Choose What Plays")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark", role: .confirm) { dismiss() }
+                }
+            }
+            .task {
+                let pool = ProgramResolver.sourceSongs(for: step, library: libraryVM)
+                let built = build(from: pool)
+                withAnimation(.smooth) {
+                    items = built
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    private func row(_ item: Item) -> some View {
+        let plays = !step.leftOut.contains(item.exclusion)
+        return Button {
+            toggle(item.exclusion)
+        } label: {
+            HStack(spacing: 12) {
+                thumbnail(item.thumbnail)
+                    .frame(width: 44, height: 44)
+                    .opacity(plays ? 1 : 0.45)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .foregroundStyle(plays ? .primary : .secondary)
+                        .lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: plays ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(plays ? AnyShapeStyle(tint) : AnyShapeStyle(.tertiary))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(plays ? .isSelected : [])
+    }
+
+    @ViewBuilder private func thumbnail(_ thumbnail: Thumbnail) -> some View {
+        switch thumbnail {
+        case let .artwork(source):
+            ArtworkImage(source: source, cornerRadius: 6, points: 44)
+        case let .artist(name, songs):
+            ArtistAvatarView(artistName: name, songs: songs, size: 44)
+        case .genre:
+            StepIcon(symbol: ProgramStep.Kind.genre.symbol, color: ProgramStep.Kind.genre.color, side: 44)
+        }
+    }
+
+    private func placeholderThumbnail(_ exclusion: ProgramStep.Exclusion) -> Thumbnail {
+        switch exclusion {
+        case .song, .album: .artwork(nil)
+        case let .artist(name): .artist(name, libraryVM.artist(named: name)?.songs ?? [])
+        case .genre: .genre
+        }
+    }
+
+    private func toggle(_ exclusion: ProgramStep.Exclusion) {
+        withAnimation(.smooth) {
+            if let index = step.leftOut.firstIndex(of: exclusion) {
+                step.leftOut.remove(at: index)
+            } else {
+                step.leftOut.append(exclusion)
+            }
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func build(from pool: [Song]) -> [Category: [Item]] {
+        let ids = Set(pool.map(\.id))
+        let inPool: (Song) -> Bool = { ids.contains($0.id) }
+        var result: [Category: [Item]] = [:]
+        for category in categories {
+            switch category {
+            case .songs:
+                let songs = step.kind == .album ? pool : pool.sorted { $0.title.libraryCompare($1.title) == .orderedAscending }
+                result[.songs] = songs.map { song in
+                    // One artist's songs: their album tells them apart.
+                    let detail = step.kind == .artist && !song.album.isEmpty ? song.album : song.artist
+                    return Item(exclusion: .song(song.id), title: song.title, subtitle: detail, thumbnail: .artwork(song.artworkSource))
+                }
+            case .albums:
+                let albums = libraryVM.albums.filter { !$0.isSingle && $0.songs.contains(where: inPool) }
+                let sorted = step.kind == .artist
+                    ? albums.sorted { ($0.year, $0.title) < ($1.year, $1.title) }
+                    : albums.sorted { $0.title.libraryCompare($1.title) == .orderedAscending }
+                result[.albums] = sorted.map { album in
+                    let detail = step.kind == .artist && album.year > 0 ? String(album.year) : album.artist
+                    return Item(exclusion: .album(album.id), title: album.title, subtitle: detail, thumbnail: .artwork(album.artworkSource))
+                }
+            case .artists:
+                result[.artists] = libraryVM.artists
+                    .compactMap { artist -> (Artist, Int)? in
+                        let count = artist.songs.count(where: inPool)
+                        return count > 0 ? (artist, count) : nil
+                    }
+                    .sorted { $0.0.name.libraryCompare($1.0.name) == .orderedAscending }
+                    .map { artist, count in
+                        Item(exclusion: .artist(artist.name), title: artist.name, subtitle: ProgramSourcePicker.songCount(count), thumbnail: .artist(artist.name, artist.songs))
+                    }
+            case .genres:
+                result[.genres] = libraryVM.genres
+                    .compactMap { genre -> (Genre, Int)? in
+                        let count = genre.songs.count(where: inPool)
+                        return count > 0 ? (genre, count) : nil
+                    }
+                    .sorted { $0.0.name.libraryCompare($1.0.name) == .orderedAscending }
+                    .map { genre, count in
+                        Item(exclusion: .genre(genre.name), title: genre.name, subtitle: ProgramSourcePicker.songCount(count), thumbnail: .genre)
+                    }
+            }
+        }
+        return result
     }
 }
 

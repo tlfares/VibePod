@@ -604,6 +604,12 @@ final class AssistantLibrary {
         static let compact = Budget(artists: 35, genres: 15, playlists: 25, top: 5, upNext: 3)
         static let medium = Budget(artists: 70, genres: 25, playlists: 40, top: 6, upNext: 4)
         static let full = Budget(artists: 220, genres: 60, playlists: 100, top: 10, upNext: 8)
+
+        /// Roasts and recaps: the listening stats get the room the queue and
+        /// the playlists would take, as many tops as the full context.
+        var talking: Budget {
+            Budget(artists: max(artists, 80), genres: genres, playlists: min(playlists, 25), top: 10, upNext: min(upNext, 2))
+        }
     }
 
     /// What the model knows without asking: now, the player, the library
@@ -824,8 +830,8 @@ final class AssistantLibrary {
         return subjects.compactMap { subject in
             let normalized = AssistantText.normalize(subject)
             guard !normalized.isEmpty else { return nil }
-            if let line = LyricsTextIndex.shared.quote(for: song, terms: normalized.split(separator: " ").map(String.init)) {
-                return (subject, line)
+            if let quote = LyricsTextIndex.shared.quote(for: song, terms: normalized.split(separator: " ").map(String.init)) {
+                return (subject, quote.text)
             }
             if AssistantText.containsWords(title, normalized) || summary.map({ AssistantText.containsWords($0, normalized) }) == true {
                 return (subject, nil)

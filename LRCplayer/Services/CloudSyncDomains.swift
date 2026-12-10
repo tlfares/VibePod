@@ -138,7 +138,12 @@ final class SongsSyncDomain: SyncDomain {
             // Without lyrics, what hangs on them isn't looked at.
             snapshot.skipped.formUnion(["wordSync", "singers"])
         }
-        if let data = LyricsMarks.rawData(for: id) { snapshot.sections["marks"] = data }
+        if let data = LyricsMarks.rawData(for: id) {
+            snapshot.sections["marks"] = data
+        } else if LyricsMarks.isRemoved(for: id) {
+            // Removed by hand: said so, unlike marks that are just missing.
+            snapshot.sections["marks"] = SyncValue.encode(LyricsMarks())
+        }
         if WordSyncStore.isHidden(for: id) { snapshot.sections["wordSyncHidden"] = SyncValue.encode(true) }
         if let entry = LyricsSummaries.shared.entries[id] { snapshot.sections["summary"] = SyncValue.encode(entry) }
         if var choice = MusicVideoStore.storedChoice(for: id), choice.isOn || choice.videoID != nil {
@@ -613,7 +618,7 @@ final class SettingsSyncDomain: SyncDomain {
 
     private static let names: Set<String> = [
         // Look and library pages
-        "appTintColor", "appAppearance", "enabledOptionalTabs",
+        "appTintColor", "appAppearance", "pageGlow", "enabledOptionalTabs",
         "albumsLayout", "albumsGridColumns", "albumsSortMode",
         "playlistsLayout", "playlistsGridColumns", "playlistsSortMode",
         "homeLibrarySortMode", "showRecentlyPlayedSection", "homeSectionOrder", "homeSectionsHidden",
@@ -622,12 +627,12 @@ final class SettingsSyncDomain: SyncDomain {
         "searchGenreOrder", "searchArtistOrder", "artistCoverFlow", "artistSongSort2", "detailSongsFollowAlbum",
         "allSongsSort", "genreSongSort", "lyricsSongSort", "homeSongSort-favorites", "homeSongSort-rediscover", "songSwipeLeftAction", "lyricsCardBackground",
         // Player and sound
-        "nowPlayingFullScreenArtwork", "showPlayerLyricPreview", "singAlongProgressStyle",
+        "nowPlayingFullScreenArtwork", "showPlayerLyricPreview",
         "autoMix", "autoMixStyle", "autoMixCrossfade", "autoMixVocals",
         "volumeLeveling", "volumeLevelingMaxBoost", "equalizerEnabled", "equalizerGains",
         "musicHapticsEnabled", "musicHapticsApple", "musicHapticsIntensity", "musicHapticsFocus",
         "motionArtworkEnabled", "motionArtworkKeepsPlaying", "motionArtworkClassicUnderLyrics",
-        "musicVideoEnabled", "musicVideoAutoMode",
+        "musicVideoEnabled", "musicVideoAutoMode", "musicVideoCompactControls",
         "lyricsTranslationEnabled", "lyricsTranslationAutomatic", "lyricsTranslationTarget",
         // Features
         "aiFeaturesEnabled", "aiProvider", "generateLyricsWordByWord",
@@ -653,6 +658,21 @@ final class SettingsSyncDomain: SyncDomain {
         names.contains(key) || prefixes.contains { key.hasPrefix($0) }
     }
 
+    /// The synced settings' values as stored, to tell cheaply whether any
+    /// of them changed.
+    static func fingerprint() -> NSDictionary {
+        NSDictionary(dictionary: UserDefaults.standard.dictionaryRepresentation().filter { isSynced($0.key) })
+    }
+
+    /// The only settings ever cleared on purpose (their Reset buttons).
+    /// Any other one arriving deleted was only missing from an older
+    /// version, which doesn't know it: absent isn't deleted.
+    private static let clearable: Set<String> = ["replayedLines", "statsHiddenItems", "homeSuggestionsHidden"]
+
+    func knows(section: String) -> Bool {
+        Self.isSynced(keys.detokenize(section))
+    }
+
     private static func isScore(_ key: String) -> Bool {
         key.contains("BestScore") || key.hasPrefix("musicTilesBest.")
     }
@@ -675,7 +695,7 @@ final class SettingsSyncDomain: SyncDomain {
             let key = keys.detokenize(section)
             guard Self.isSynced(key) else { continue }
             if data == SyncValue.null {
-                defaults.removeObject(forKey: key)
+                if Self.clearable.contains(key) { defaults.removeObject(forKey: key) }
             } else if let value = Self.value(from: keys.detokenize(data)) {
                 defaults.set(value, forKey: key)
             }

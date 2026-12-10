@@ -39,13 +39,15 @@ struct ContentView: View {
         MacApp.isActive || (sizeClass == .regular && iPadNavigation == IPadNavigation.sidebar.rawValue)
     }
 
-    @State private var windowSize: CGSize = .zero
+    /// A large screen (an iPad, an unfolded iPhone Duo) wide enough for the
+    /// wide bar. Kept rather than the window's size: the keyboard changed
+    /// that, and re-ran this whole view on each show and hide.
+    @State private var windowFitsWideBar = false
 
     /// Music's wide player bar instead of the mini player: on the Mac, and
     /// on a large screen (an iPad, an unfolded iPhone Duo) wide enough for it.
     private var usesWideBar: Bool {
-        MacApp.isActive
-            || (LargeScreen.contains(windowSize) && windowSize.width >= MacPlayerBar.minimumWindowWidth)
+        MacApp.isActive || windowFitsWideBar
     }
 
     @State private var tabBarStandsAside = false
@@ -187,7 +189,9 @@ struct ContentView: View {
         .onChange(of: usesWideBar, initial: true) { _, wide in
             FloatingMiniPlayerState.shared.usesWideBar = wide
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
+        .onGeometryChange(for: Bool.self) { proxy in
+            LargeScreen.contains(proxy.size) && proxy.size.width >= MacPlayerBar.minimumWindowWidth
+        } action: { windowFitsWideBar = $0 }
         .onReceive(FloatingMiniPlayerState.shared.$tabBarStandsAside.removeDuplicates()) { tabBarStandsAside = $0 }
         .background {
             NowPlayingHost(playerVM: playerVM, libraryVM: libraryVM, router: router, importService: importService)
@@ -250,6 +254,13 @@ struct ContentView: View {
             set: { libraryVM.songEditor = $0 }
         )) { song in
             SongEditorView(song: song)
+                .environmentObject(libraryVM)
+        }
+        .sheet(item: Binding(
+            get: { chrome.showPlayer ? nil : libraryVM.albumCoverPicker },
+            set: { libraryVM.albumCoverPicker = $0 }
+        )) { album in
+            AlbumCoverPicker(album: album)
                 .environmentObject(libraryVM)
         }
         .alert("Import", isPresented: Binding(
@@ -333,7 +344,7 @@ struct ContentView: View {
     private func tabContent(_ tab: AppTab) -> some View {
         Group {
             if tab == .assistant {
-                AssistantView(mode: .text, isTab: true, bottomInset: playerRoom)
+                AssistantTabPage(bottomInset: playerRoom)
             } else if tab == .settings {
                 SettingsTabPage()
             } else {
@@ -638,7 +649,13 @@ private struct NowPlayingHost: View {
                 .environmentObject(libraryVM)
                 .environmentObject(playerVM)
                 .environmentObject(router)
+                .environment(\.appServicesStorage, AppServices(libraryVM: libraryVM, playerVM: playerVM, router: router, importService: importService))
                 .modifier(StoredAppTint())
+        }
+        // The player's window sleeps while it's closed: the clip follows
+        // the song from here, so the next opening never finds the last one's.
+        .onChange(of: playerVM.currentSong?.id, initial: true) {
+            MusicVideoPlayer.shared.setSong(playerVM.currentSong)
         }
     }
 }

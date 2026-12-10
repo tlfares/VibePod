@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 import UIKit
 
 struct LyricsShareRequest: Identifiable {
@@ -179,6 +180,17 @@ private struct LyricsCardDesigner: View {
     @State private var exporting: Double?
     @State private var errorMessage: String?
     @State private var exportTask: Task<Void, Never>?
+    /// The lines' translations under them, like the player's.
+    @State private var translates = false
+    @AppStorage(LyricsTranslator.enabledKey) private var translationEnabled = false
+    /// The card's own language, the player's by default.
+    @AppStorage("lyricsCardTranslationTarget") private var translationTargetKey = ""
+    @State private var translationLanguages: [Locale.Language] = []
+    @State private var translations: [String: String] = [:]
+    @State private var translationNote: String?
+    @State private var isTranslating = false
+    @State private var translationDownload: TranslationSession.Configuration?
+    @State private var translationTask: Task<Void, Never>?
 
     private static let previewWidth: CGFloat = 270
 
@@ -224,6 +236,10 @@ private struct LyricsCardDesigner: View {
 
                 backgroundPicker
 
+                if translationEnabled {
+                    translationOptions
+                }
+
                 if format == .video {
                     Text(hasWordTimings
                          ? "The lines light word by word, like in the player, over the song."
@@ -243,7 +259,27 @@ private struct LyricsCardDesigner: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: backgroundKey) { buildPreview() }
         .onChange(of: format) { _, _ in previewStart = Date() }
-        .onDisappear { exportTask?.cancel() }
+        .onChange(of: shownTranslations) { _, _ in buildPreview() }
+        .onChange(of: translates) { _, _ in updateTranslations() }
+        .onChange(of: translationTargetKey) { _, _ in updateTranslations() }
+        .translationTask(translationDownload) { session in
+            // Only to download the languages; used for this one batch.
+            nonisolated(unsafe) let session = session
+            let texts = lines.map(\.text)
+            let result = await LyricsTranslator.translateCard(texts, with: session)
+            finishTranslating(result)
+        }
+        .onAppear {
+            // Shared from translated lyrics: translated here too.
+            let translator = LyricsTranslator.shared
+            if translationEnabled, translator.isRequested, !translator.translations.isEmpty, lines.contains(where: { translator.translations[$0.text] != nil }) {
+                translates = true
+            }
+        }
+        .onDisappear {
+            exportTask?.cancel()
+            translationTask?.cancel()
+        }
         .alert("Couldn't Share", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -350,6 +386,150 @@ private struct LyricsCardDesigner: View {
         case .white: String(localized: "White")
         case .palette(let palette): palette.title
         }
+    }
+
+    // MARK: Translation
+
+    /// The language picked here, the player's by default.
+    private var translationTargetID: String {
+        Self.languageID(translationTargetKey.isEmpty ? LyricsTranslator.target : Locale.Language(identifier: translationTargetKey))
+    }
+
+    private var translationTarget: Locale.Language {
+        Locale.Language(identifier: translationTargetID)
+    }
+
+    /// Translation's regional variants read the same: one per language,
+    /// its script only when it isn't the usual one (zh-Hant).
+    private static func languageID(_ language: Locale.Language) -> String {
+        let full = Locale.Language(identifier: language.maximalIdentifier)
+        guard let code = full.languageCode?.identifier else { return language.minimalIdentifier }
+        let usual = Locale.Language(identifier: Locale.Language(identifier: code).maximalIdentifier).script
+        guard let script = full.script, script != usual else { return code }
+        return "\(code)-\(script.identifier)"
+    }
+
+    /// "Français" in the menu, "français" in a sentence.
+    private static func languageName(_ id: String, inSentence: Bool = false) -> String {
+        guard let name = Locale.current.localizedString(forIdentifier: id) else { return id }
+        return inSentence ? name : name.prefix(1).uppercased(with: .current) + name.dropFirst()
+    }
+
+    /// What the card shows: nothing while it's off.
+    private var shownTranslations: [String: String] {
+        translates ? translations : [:]
+    }
+
+    private var translationOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Toggle(isOn: $translates.animation(.smooth)) {
+                Label("Translation", systemImage: "translate")
+            }
+            .padding(.vertical, 12)
+            if translates {
+                Divider()
+                HStack {
+                    Text("Language")
+                    Spacer(minLength: 12)
+                    if isTranslating {
+                        ProgressView()
+                            .controlSize(.small)
+                            .transition(.blurReplace)
+                    }
+                    Menu {
+                        Picker("Language", selection: Binding(
+                            get: { translationTargetID },
+                            set: { translationTargetKey = $0 }
+                        )) {
+                            ForEach(languageChoices, id: \.self) { id in
+                                Text(Self.languageName(id)).tag(id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(Self.languageName(translationTargetID))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(.tint)
+                    }
+                }
+                .padding(.vertical, 12)
+                .transition(.opacity)
+                if let translationNote {
+                    Text(translationNote)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 12)
+                        .transition(.blurReplace)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 20)
+        .animation(.smooth, value: isTranslating)
+        .animation(.smooth, value: translationNote)
+        .task {
+            translationLanguages = await LyricsTranslator.supportedTargets()
+        }
+    }
+
+    /// Translation's languages, the chosen one there even before they load.
+    private var languageChoices: [String] {
+        var ids = Set(translationLanguages.map(Self.languageID))
+        ids.insert(translationTargetID)
+        return ids.sorted { Self.languageName($0).localizedStandardCompare(Self.languageName($1)) == .orderedAscending }
+    }
+
+    private func updateTranslations() {
+        translationTask?.cancel()
+        translationDownload = nil
+        guard translates else {
+            isTranslating = false
+            translationNote = nil
+            return
+        }
+        let texts = lines.map(\.text)
+        let song = (playerVM.currentLyrics?.lines ?? []).filter { !$0.isInstrumentalGap }.map(\.text)
+        let target = translationTarget
+        translations = [:]
+        translationNote = nil
+        isTranslating = true
+        translationTask = Task {
+            let plan = await LyricsTranslator.cardPlan(for: texts, song: song, target: target)
+            guard !Task.isCancelled else { return }
+            switch plan {
+            case .ready(let ready):
+                finishTranslating(ready)
+            case .translate(let source):
+                let result = await LyricsTranslator.translateCard(texts, from: source, to: target)
+                guard !Task.isCancelled else { return }
+                finishTranslating(result)
+            case .download(let configuration):
+                // The system offers the download, then the task translates.
+                translationDownload = configuration
+            case .sameLanguage:
+                isTranslating = false
+                translationNote = String(localized: "These lyrics are already in \(Self.languageName(translationTargetID, inSentence: true)).")
+            case .unsupported:
+                isTranslating = false
+                translationNote = String(localized: "These lyrics can’t be translated into \(Self.languageName(translationTargetID, inSentence: true)).")
+            }
+        }
+    }
+
+    private func finishTranslating(_ result: [String: String]?) {
+        isTranslating = false
+        guard translates else { return }
+        guard let result else {
+            translationNote = String(localized: "Couldn’t translate these lyrics.")
+            return
+        }
+        if result.isEmpty {
+            translationNote = String(localized: "These lyrics are already in \(Self.languageName(translationTargetID, inSentence: true)).")
+        }
+        withAnimation(.smooth) { translations = result }
     }
 
     // MARK: Share
@@ -466,7 +646,7 @@ private struct LyricsCardDesigner: View {
             let next = allLines.first { $0.time > line.time + 0.01 }?.time
             let words = playerVM.currentWordTimings[line.id]
             let end = next ?? (words?.last.map { $0.end + 1 } ?? line.time + 4)
-            return LyricsCardLine(text: line.text, start: line.time, end: end, words: words)
+            return LyricsCardLine(text: line.text, start: line.time, end: end, words: words, translation: shownTranslations[line.text])
         }
     }
 

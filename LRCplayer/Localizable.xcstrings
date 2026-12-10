@@ -4,6 +4,9 @@
     "" : {
       "shouldTranslate" : false
     },
+    "–" : {
+      "shouldTranslate" : false
+    },
     "?" : {
       "shouldTranslate" : false
     },
@@ -66,6 +69,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "« %@ » est illisible (protégé ou dans le cloud)."
+          }
+        }
+      }
+    },
+    "“%@” is in %lld other lines. Replace it with “%@” in all of them?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » figure dans %2$lld autres lignes. Le remplacer par « %3$@ » partout ?"
+          }
+        }
+      }
+    },
+    "“%@” is in one other line. Replace it with “%@” there too?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » figure dans une autre ligne. Le remplacer aussi par « %2$@ » ?"
           }
         }
       }
@@ -486,6 +509,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ kilohertz"
+          }
+        }
+      }
+    },
+    "%@ listeners" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ auditeurs"
           }
         }
       }
@@ -1082,6 +1115,16 @@
         }
       }
     },
+    "%lld %% alike" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld %% d’affinité"
+          }
+        }
+      }
+    },
     "%lld actions" : {
       "localizations" : {
         "fr" : {
@@ -1604,6 +1647,46 @@
         }
       }
     },
+    "%lld echoes" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld echo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld echoes"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld écho"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld échos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld files couldn't be imported." : {
       "localizations" : {
         "en" : {
@@ -1760,6 +1843,17 @@
         }
       }
     },
+    "%lld in all" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld au total"
+          }
+        }
+      }
+    },
     "%lld kbps" : {
       "localizations" : {
         "fr" : {
@@ -1834,6 +1928,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld more to make the top %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Encore %lld pour le top %lld"
           }
         }
       }
@@ -2090,6 +2194,107 @@
         }
       }
     },
+    "%lld plays %@." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%#@plays@ %2$@."
+          },
+          "substitutions" : {
+            "plays" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg play"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg plays"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%#@plays@ %2$@."
+          },
+          "substitutions" : {
+            "plays" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg écoute"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg écoutes"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld plays on ListenBrainz" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld play on ListenBrainz"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld plays on ListenBrainz"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld écoute sur ListenBrainz"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld écoutes sur ListenBrainz"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld plays recorded, on this iPhone only." : {
       "localizations" : {
         "en" : {
@@ -2123,6 +2328,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld écoutes enregistrées, sur cet iPhone uniquement."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld plays waiting to be sent." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld play waiting to be sent."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld plays waiting to be sent."
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld écoute en attente d’envoi."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld écoutes en attente d’envoi."
                 }
               }
             }
@@ -3664,6 +3909,46 @@
         }
       }
     },
+    "%lld words in common" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld word in common"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld words in common"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mot en commun"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mots en commun"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld workouts found." : {
       "localizations" : {
         "fr" : {
@@ -3783,6 +4068,16 @@
         }
       }
     },
+    "1 listener" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 auditeur"
+          }
+        }
+      }
+    },
     "1 song" : {
       "localizations" : {
         "fr" : {
@@ -3829,6 +4124,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "3 à 40 lettres minuscules, chiffres ou tirets. L’adresse actuelle continue de fonctionner."
+          }
+        }
+      }
+    },
+    "4:3 and 16:9" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "4:3 et 16:9"
+          }
+        }
+      }
+    },
+    "4:3 and 16:9 Videos" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vidéos 4:3 et 16:9"
+          }
+        }
+      }
+    },
+    "4:3 Videos" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vidéos 4:3"
           }
         }
       }
@@ -3889,6 +4216,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Une durée"
+          }
+        }
+      }
+    },
+    "A ListenBrainz page in Stats: your listening next to everyone’s, and your plays synced with your account." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une page ListenBrainz dans Stats : vos écoutes face à celles de tous, et synchronisées avec votre compte."
           }
         }
       }
@@ -3969,6 +4307,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Un toucher pour écrire, un appui long pour parler."
+          }
+        }
+      }
+    },
+    "A touch of color at the top of the pages, from the artwork or the accent color." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une touche de couleur en haut des pages, celle de la pochette ou de l’accent."
           }
         }
       }
@@ -4110,6 +4458,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Liens actifs"
+          }
+        }
+      }
+    },
+    "Activity" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activité"
           }
         }
       }
@@ -4451,6 +4810,17 @@
         }
       }
     },
+    "All Shapes" : {
+      "comment" : "Compact controls: for videos of every shape",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toutes"
+          }
+        }
+      }
+    },
     "All songs" : {
       "localizations" : {
         "fr" : {
@@ -4497,6 +4867,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tout"
+          }
+        }
+      }
+    },
+    "All Videos" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toutes les vidéos"
           }
         }
       }
@@ -4548,6 +4929,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Toujours, en le cherchant"
+          }
+        }
+      }
+    },
+    "Among %@’s listeners on ListenBrainz." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parmi les auditeurs de %@ sur ListenBrainz."
+          }
+        }
+      }
+    },
+    "Among this album’s listeners on ListenBrainz." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parmi les auditeurs de cet album sur ListenBrainz."
           }
         }
       }
@@ -4785,6 +5186,16 @@
         }
       }
     },
+    "Arcs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arcs"
+          }
+        }
+      }
+    },
     "Artist" : {
       "localizations" : {
         "fr" : {
@@ -4835,6 +5246,16 @@
         }
       }
     },
+    "Artists %@ plays a lot that you don’t." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des artistes que %@ écoute beaucoup, et pas vous."
+          }
+        }
+      }
+    },
     "Artists Not Found" : {
       "localizations" : {
         "fr" : {
@@ -4851,6 +5272,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les artistes de l’export que votre bibliothèque n’a pas sous ce nom."
+          }
+        }
+      }
+    },
+    "Artists You Share" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Artistes en commun"
           }
         }
       }
@@ -5216,6 +5647,16 @@
         }
       }
     },
+    "Bauhaus" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bauhaus"
+          }
+        }
+      }
+    },
     "Best %lld" : {
       "localizations" : {
         "fr" : {
@@ -5306,6 +5747,16 @@
         }
       }
     },
+    "Bloom" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fleur"
+          }
+        }
+      }
+    },
     "Blue" : {
       "localizations" : {
         "fr" : {
@@ -5356,12 +5807,62 @@
         }
       }
     },
+    "Bring In My Plays" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Récupérer mes écoutes"
+          }
+        }
+      }
+    },
     "Bring your listening history from Spotify, Apple Music, Deezer, YouTube Music, Last.fm or ListenBrainz into your stats. Songs are linked to the ones in your library, and what's uncertain is left for you to check." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ajoutez à vos stats votre historique d’écoute Spotify, Apple Music, Deezer, YouTube Music, Last.fm ou ListenBrainz. Les morceaux sont reliés à ceux de votre bibliothèque, et ce qui est incertain vous est laissé à vérifier."
+          }
+        }
+      }
+    },
+    "Bringing in your plays… %lld read." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Bringing in your plays… %lld read."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Bringing in your plays… %lld read."
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Récupération de vos écoutes… %lld lue."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Récupération de vos écoutes… %lld lues."
+                }
+              }
+            }
           }
         }
       }
@@ -5861,6 +6362,26 @@
         }
       }
     },
+    "Choose What Plays" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir ce qui est joué"
+          }
+        }
+      }
+    },
+    "Choose What Plays…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir ce qui est joué…"
+          }
+        }
+      }
+    },
     "Choose Your Export" : {
       "localizations" : {
         "fr" : {
@@ -6048,6 +6569,27 @@
         }
       }
     },
+    "Compact Controls" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commandes compactes"
+          }
+        }
+      }
+    },
+    "Compact Player with Video and Lyrics" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lecteur compact avec vidéo et paroles"
+          }
+        }
+      }
+    },
     "Confirm" : {
       "localizations" : {
         "fr" : {
@@ -6074,6 +6616,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se connecter"
+          }
+        }
+      }
+    },
+    "Connect Account" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecter un compte"
+          }
+        }
+      }
+    },
+    "Connect your ListenBrainz account to also see the artist’s popular songs and albums." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connectez votre compte ListenBrainz pour voir aussi les morceaux et albums populaires de l’artiste."
+          }
+        }
+      }
+    },
+    "Connect your ListenBrainz account to see this." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connectez votre compte ListenBrainz pour voir ceci."
           }
         }
       }
@@ -6317,6 +6889,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Impossible de synchroniser mot à mot"
+          }
+        }
+      }
+    },
+    "Couldn’t translate these lyrics." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de traduire ces paroles."
           }
         }
       }
@@ -6886,6 +7468,16 @@
         }
       }
     },
+    "Different Artists Only" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Artistes différents uniquement"
+          }
+        }
+      }
+    },
     "Difficulty" : {
       "localizations" : {
         "fr" : {
@@ -6945,6 +7537,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abandonner vos modifications ?"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déconnecter"
+          }
+        }
+      }
+    },
+    "Disconnect ListenBrainz?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déconnecter ListenBrainz ?"
           }
         }
       }
@@ -7192,6 +7804,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mangez les pochettes, grandissez."
+          }
+        }
+      }
+    },
+    "Echoes" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échos"
+          }
+        }
+      }
+    },
+    "Echoes needs the lyrics of at least two songs." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échos a besoin des paroles d’au moins deux morceaux."
           }
         }
       }
@@ -7651,6 +8283,222 @@
         }
       }
     },
+    "except “%@”" : {
+      "comment" : "Program action: Play all the songs from [Album] [except “Intro”]",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sauf « %@ »"
+          }
+        }
+      }
+    },
+    "except %lld albums" : {
+      "comment" : "Program action: Play all the songs by [Artist] [except 2 albums]",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld album"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld albums"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld album"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld albums"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "except %lld artists" : {
+      "comment" : "Program action: Play all the songs from [Genre] [except 2 artists]",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld artist"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld artists"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld artiste"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld artistes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "except %lld genres" : {
+      "comment" : "Program action: Play all the songs from [your library] [except 2 genres]",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld genre"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld genres"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld genre"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld genres"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "except %lld items" : {
+      "comment" : "Program action: Play all the songs from [the 1990s] [except 4 items] (songs, albums, artists or genres)",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld item"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld items"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld élément"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld éléments"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "except %lld songs" : {
+      "comment" : "Program action: Play all the songs from [Album] [except 3 songs]",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld song"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "except %lld songs"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld morceau"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "sauf %lld morceaux"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "except those played before" : {
       "localizations" : {
         "fr" : {
@@ -7929,6 +8777,16 @@
         }
       }
     },
+    "Fewer Words" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins de mots"
+          }
+        }
+      }
+    },
     "File" : {
       "localizations" : {
         "fr" : {
@@ -7965,6 +8823,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compléter genres et années"
+          }
+        }
+      }
+    },
+    "Filter" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtrer"
           }
         }
       }
@@ -8152,6 +9020,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trouve les morceaux de la bibliothèque LRCplayer dont les paroles contiennent certains mots, comme « la chanson qui dit … »."
+          }
+        }
+      }
+    },
+    "Finds videos with YouTube’s own search even when API keys are set." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trouve les clips avec la recherche de YouTube, même si des clés API sont renseignées."
           }
         }
       }
@@ -8386,6 +9264,7 @@
       }
     },
     "Free: in Google Cloud Console, turn on YouTube Data API v3 and create an API key. About 100 songs can be looked up a day; each one is looked up once." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -8852,6 +9731,16 @@
         }
       }
     },
+    "Hides the lines" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masque les paroles"
+          }
+        }
+      }
+    },
     "Highlighted words are sung as is; the others are pieced together from syllables of other words." : {
       "localizations" : {
         "fr" : {
@@ -9243,6 +10132,26 @@
         }
       }
     },
+    "in all" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "au total"
+          }
+        }
+      }
+    },
+    "In Common" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En commun"
+          }
+        }
+      }
+    },
     "in order" : {
       "localizations" : {
         "fr" : {
@@ -9273,6 +10182,16 @@
         }
       }
     },
+    "in VibePod" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dans VibePod"
+          }
+        }
+      }
+    },
     "In Your Library" : {
       "localizations" : {
         "fr" : {
@@ -9289,6 +10208,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inclure"
+          }
+        }
+      }
+    },
+    "Include All" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout inclure"
           }
         }
       }
@@ -9715,6 +10644,17 @@
         }
       }
     },
+    "Last Week" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Semaine dernière"
+          }
+        }
+      }
+    },
     "Later" : {
       "localizations" : {
         "fr" : {
@@ -9886,6 +10826,16 @@
         }
       }
     },
+    "Lined up with the lyrics in the video’s captions" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calé sur les paroles des sous-titres de la vidéo"
+          }
+        }
+      }
+    },
     "Lines" : {
       "localizations" : {
         "fr" : {
@@ -10006,12 +10956,83 @@
         }
       }
     },
+    "ListenBrainz" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ListenBrainz"
+          }
+        }
+      }
+    },
+    "ListenBrainz can’t be reached right now." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ListenBrainz est injoignable pour le moment."
+          }
+        }
+      }
+    },
+    "ListenBrainz hasn’t worked out your stats for this period yet. It does so every day, from the plays it has." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ListenBrainz n’a pas encore calculé vos stats pour cette période. Il le fait chaque jour, à partir des écoutes qu’il a reçues."
+          }
+        }
+      }
+    },
+    "ListenBrainz Integration" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intégration ListenBrainz"
+          }
+        }
+      }
+    },
+    "ListenBrainz is busy. Try again in a moment." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ListenBrainz est occupé. Réessayez dans un instant."
+          }
+        }
+      }
+    },
+    "ListenBrainz refused the token. Connect again with the one in your ListenBrainz settings." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ListenBrainz a refusé le jeton. Reconnectez-vous avec celui de vos réglages ListenBrainz."
+          }
+        }
+      }
+    },
     "listened over %lld workouts" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "écoutés sur %lld entraînements"
+          }
+        }
+      }
+    },
+    "Listeners" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auditeurs"
           }
         }
       }
@@ -10082,12 +11103,34 @@
         }
       }
     },
+    "Listening Twins" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jumeaux d’écoute"
+          }
+        }
+      }
+    },
     "Lists the songs coming up in LRCplayer's queue." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Liste les morceaux à venir dans la file d’attente de LRCplayer."
+          }
+        }
+      }
+    },
+    "Loading" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargement"
           }
         }
       }
@@ -10108,6 +11151,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Appuyez longuement sur un titre pour le retirer ou choisir vous-même un morceau local."
+          }
+        }
+      }
+    },
+    "Looking for echoes…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche des échos…"
           }
         }
       }
@@ -11228,6 +12281,16 @@
         }
       }
     },
+    "Month" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mois"
+          }
+        }
+      }
+    },
     "Mood" : {
       "localizations" : {
         "fr" : {
@@ -11278,12 +12341,42 @@
         }
       }
     },
+    "More plays to join the top %lld of %@’s listeners." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écoutes de plus pour entrer dans le top %1$lld des auditeurs de %2$@."
+          }
+        }
+      }
+    },
+    "More plays to join the top %lld of this album’s listeners." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écoutes de plus pour entrer dans le top %lld des auditeurs de cet album."
+          }
+        }
+      }
+    },
     "More sensitive picks up lighter gestures, but may react to other movements." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plus c'est sensible, plus les gestes légers sont reconnus, mais d'autres mouvements peuvent aussi déclencher une action."
+          }
+        }
+      }
+    },
+    "More Words" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus de mots"
           }
         }
       }
@@ -11637,6 +12730,16 @@
         }
       }
     },
+    "Needs the lyrics of two songs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nécessite les paroles de deux morceaux"
+          }
+        }
+      }
+    },
     "Needs the on-device model: Settings › Exclusive Features › Sing Along" : {
       "localizations" : {
         "fr" : {
@@ -11948,6 +13051,16 @@
         }
       }
     },
+    "No Echoes" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun écho"
+          }
+        }
+      }
+    },
     "No imported plays in this period." : {
       "localizations" : {
         "fr" : {
@@ -12241,6 +13354,16 @@
         }
       }
     },
+    "No songs by different artists share %lld words in a row." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun morceau d’artistes différents n’a %lld mots à la suite en commun."
+          }
+        }
+      }
+    },
     "No songs match right now." : {
       "localizations" : {
         "fr" : {
@@ -12341,6 +13464,36 @@
         }
       }
     },
+    "No. %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nᵒ %lld"
+          }
+        }
+      }
+    },
+    "No. %lld of %@’s %lld albums, by plays worldwide." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nᵒ %1$lld des %3$lld albums de %2$@, en écoutes dans le monde."
+          }
+        }
+      }
+    },
+    "No. %lld of %@’s %lld songs, by plays worldwide." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nᵒ %1$lld des %3$lld morceaux de %2$@, en écoutes dans le monde."
+          }
+        }
+      }
+    },
     "Nod" : {
       "localizations" : {
         "fr" : {
@@ -12422,6 +13575,16 @@
         }
       }
     },
+    "None of your songs share %lld words in a row." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun de vos morceaux n’a %lld mots à la suite en commun."
+          }
+        }
+      }
+    },
     "Nope — %@ by %@" : {
       "localizations" : {
         "en" : {
@@ -12468,6 +13631,16 @@
         }
       }
     },
+    "Not Enough Lyrics" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas assez de paroles"
+          }
+        }
+      }
+    },
     "Not found" : {
       "localizations" : {
         "fr" : {
@@ -12484,6 +13657,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Introuvables"
+          }
+        }
+      }
+    },
+    "Not found on ListenBrainz." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introuvable sur ListenBrainz."
           }
         }
       }
@@ -12524,6 +13707,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Absent d’Apple Music et de Deezer"
+          }
+        }
+      }
+    },
+    "Not on ListenBrainz" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Absent de ListenBrainz"
           }
         }
       }
@@ -12614,6 +13807,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rien n’est exclu."
+          }
+        }
+      }
+    },
+    "Nothing more is sent or brought in. Plays already brought in stay in your stats; you can delete them in Import Listening History." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus rien n’est envoyé ni récupéré. Les écoutes déjà récupérées restent dans vos stats ; vous pouvez les supprimer dans Importer l’historique d’écoute."
           }
         }
       }
@@ -12742,6 +13945,16 @@
         }
       }
     },
+    "Of All Plays" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des écoutes mondiales"
+          }
+        }
+      }
+    },
     "Off" : {
       "localizations" : {
         "fr" : {
@@ -12828,6 +14041,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sur l’appareil, sous chaque ligne"
+          }
+        }
+      }
+    },
+    "on ListenBrainz" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sur ListenBrainz"
           }
         }
       }
@@ -12992,6 +14215,16 @@
         }
       }
     },
+    "Only This Line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette ligne seulement"
+          }
+        }
+      }
+    },
     "Only while the app is open" : {
       "localizations" : {
         "fr" : {
@@ -13052,6 +14285,26 @@
         }
       }
     },
+    "Open in ListenBrainz" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans ListenBrainz"
+          }
+        }
+      }
+    },
+    "Open in MusicBrainz" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans MusicBrainz"
+          }
+        }
+      }
+    },
     "Open in Safari" : {
       "localizations" : {
         "fr" : {
@@ -13072,6 +14325,16 @@
         }
       }
     },
+    "Open ListenBrainz Settings" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir les réglages ListenBrainz"
+          }
+        }
+      }
+    },
     "Open Missing Metadata" : {
       "localizations" : {
         "fr" : {
@@ -13088,6 +14351,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ouvrir la playlist"
+          }
+        }
+      }
+    },
+    "Open Profile" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir le profil"
           }
         }
       }
@@ -13114,11 +14387,22 @@
       }
     },
     "Opening Now Playing looks up the video of every song (each lookup uses about 1% of the key's daily searches)." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ouvrir le lecteur recherche le clip de chaque morceau (chaque recherche utilise environ 1 % du quota quotidien de la clé)."
+          }
+        }
+      }
+    },
+    "Opening Now Playing looks up the video of every song." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir le lecteur recherche le clip de chaque morceau."
           }
         }
       }
@@ -13169,6 +14453,37 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Facultatif : une clé d’un autre projet Google Cloud, utilisée quand la première a épuisé ses recherches du jour."
+          }
+        }
+      }
+    },
+    "Optional: to share your plays and bring in your ListenBrainz history. In Stats, opening an artist, an album or a song shows how it does around the world, with or without an account." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facultatif : pour partager vos écoutes et importer votre historique ListenBrainz. Dans Stats, ouvrir un artiste, un album ou un morceau montre comment il se porte dans le monde, avec ou sans compte."
+          }
+        }
+      }
+    },
+    "Optional: to share your plays and see your ListenBrainz stats. Without an account, nothing is sent; only the names of what you open are looked up on MusicBrainz and ListenBrainz." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facultatif : pour partager vos écoutes et voir vos stats ListenBrainz. Sans compte, rien n’est envoyé ; seuls les noms de ce que vous ouvrez sont recherchés sur MusicBrainz et ListenBrainz."
+          }
+        }
+      }
+    },
+    "Optional: without a key, videos are found with YouTube’s own search. A key uses the official API instead (free in Google Cloud Console, with YouTube Data API v3 turned on: about 100 songs a day, each looked up once); past that, YouTube’s search takes over." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facultatif : sans clé, les clips sont trouvés avec la recherche de YouTube. Une clé utilise plutôt l’API officielle (gratuite dans Google Cloud Console, en activant YouTube Data API v3 : environ 100 morceaux par jour, chacun recherché une seule fois) ; au-delà, la recherche de YouTube prend le relais."
           }
         }
       }
@@ -13293,6 +14608,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aperçu"
+          }
+        }
+      }
+    },
+    "Page Glow" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lueur des pages"
           }
         }
       }
@@ -13562,6 +14887,7 @@
       }
     },
     "Pill" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13822,6 +15148,16 @@
         }
       }
     },
+    "Play from the Start" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lire depuis le début"
+          }
+        }
+      }
+    },
     "Play Genre" : {
       "localizations" : {
         "fr" : {
@@ -13888,6 +15224,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lire le morceau"
+          }
+        }
+      }
+    },
+    "Play the Echo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écouter l’écho"
           }
         }
       }
@@ -14132,6 +15478,16 @@
         }
       }
     },
+    "Plays Each" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Par auditeur"
+          }
+        }
+      }
+    },
     "Plays in a period come from your listening history, which is off: turn it on in Settings › Stats." : {
       "localizations" : {
         "fr" : {
@@ -14168,6 +15524,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lit ou met en pause la piste en cours."
+          }
+        }
+      }
+    },
+    "Plays sent show on your profile, which anyone can see. You can turn either off later, in Settings › Exclusive Features." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les écoutes envoyées apparaissent sur votre profil, visible par tous. Vous pourrez désactiver l’un ou l’autre plus tard, dans Réglages › Extras."
           }
         }
       }
@@ -14228,6 +15594,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pop"
+          }
+        }
+      }
+    },
+    "Popular Albums" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Albums populaires"
+          }
+        }
+      }
+    },
+    "Popular Songs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Morceaux populaires"
           }
         }
       }
@@ -14372,6 +15758,16 @@
         }
       }
     },
+    "Prism" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prisme"
+          }
+        }
+      }
+    },
     "privacy.apple.com › Get a copy of your data › Apple Media Services information." : {
       "localizations" : {
         "fr" : {
@@ -14429,6 +15825,7 @@
       }
     },
     "Progress" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -15064,6 +16461,26 @@
         }
       }
     },
+    "Replace All" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout remplacer"
+          }
+        }
+      }
+    },
+    "Replace Everywhere?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remplacer partout ?"
+          }
+        }
+      }
+    },
     "Replay" : {
       "localizations" : {
         "fr" : {
@@ -15134,6 +16551,16 @@
         }
       }
     },
+    "Restore Original Cover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rétablir la pochette originale"
+          }
+        }
+      }
+    },
     "Results" : {
       "localizations" : {
         "fr" : {
@@ -15160,6 +16587,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reprendre"
+          }
+        }
+      }
+    },
+    "Retro" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rétro"
           }
         }
       }
@@ -15281,6 +16718,7 @@
       "shouldTranslate" : false
     },
     "Ring" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -15599,6 +17037,17 @@
         }
       }
     },
+    "See how your music does around the world with ListenBrainz, the open music database. Open an artist, an album or a song to see its listeners, and where you’d stand among them." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voyez comment votre musique est écoutée dans le monde avec ListenBrainz, la base de données musicale ouverte. Ouvrez un artiste, un album ou un morceau pour voir ses auditeurs, et votre place parmi eux."
+          }
+        }
+      }
+    },
     "See Summaries" : {
       "localizations" : {
         "fr" : {
@@ -15680,6 +17129,46 @@
         }
       }
     },
+    "Send %lld Earlier Plays" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Send %lld Earlier Play"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Send %lld Earlier Plays"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Envoyer %lld écoute antérieure"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Envoyer %lld écoutes antérieures"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Send %lld songs" : {
       "localizations" : {
         "en" : {
@@ -15720,6 +17209,16 @@
         }
       }
     },
+    "Send My Plays" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer mes écoutes"
+          }
+        }
+      }
+    },
     "Send songs, lyrics and stats to your other devices nearby, or keep them in a zip file." : {
       "localizations" : {
         "fr" : {
@@ -15736,6 +17235,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Envoi vers %@"
+          }
+        }
+      }
+    },
+    "Sending…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoi…"
           }
         }
       }
@@ -15771,6 +17280,7 @@
       }
     },
     "Separating Vocals %lld%%" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -15806,6 +17316,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les morceaux du serveur s'enchaînent en fondu une fois téléchargés. En streaming, ils se suivent simplement."
+          }
+        }
+      }
+    },
+    "Set from the chapters in the video’s description" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réglé d’après les chapitres de la description"
+          }
+        }
+      }
+    },
+    "Set from where the music starts in the video’s captions" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réglé d’après le début de la musique dans les sous-titres"
           }
         }
       }
@@ -16010,6 +17540,16 @@
         }
       }
     },
+    "Show All %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout afficher (%lld)"
+          }
+        }
+      }
+    },
     "Show Automatically" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -16037,6 +17577,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Afficher en plein écran"
+          }
+        }
+      }
+    },
+    "Show in Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voir dans la bibliothèque"
+          }
+        }
+      }
+    },
+    "Show Less" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher moins"
           }
         }
       }
@@ -16189,6 +17749,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Affiche chaque année"
+          }
+        }
+      }
+    },
+    "Shows the lines" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiche les paroles"
           }
         }
       }
@@ -17496,6 +19066,16 @@
         }
       }
     },
+    "Sync Now" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synchroniser"
+          }
+        }
+      }
+    },
     "Sync Paused" : {
       "localizations" : {
         "fr" : {
@@ -17980,6 +19560,27 @@
         }
       }
     },
+    "The lines your songs have in common." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les paroles que vos morceaux ont en commun."
+          }
+        }
+      }
+    },
+    "The listeners whose taste is closest to yours." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les auditeurs dont les goûts sont les plus proches des vôtres."
+          }
+        }
+      }
+    },
     "The merged song couldn't be made." : {
       "localizations" : {
         "fr" : {
@@ -18361,6 +19962,26 @@
         }
       }
     },
+    "These lyrics are already in %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces paroles sont déjà en %@."
+          }
+        }
+      }
+    },
+    "These lyrics can’t be translated into %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces paroles ne peuvent pas être traduites en %@."
+          }
+        }
+      }
+    },
     "These plays count for the songs of your library." : {
       "localizations" : {
         "fr" : {
@@ -18451,6 +20072,16 @@
         }
       }
     },
+    "This artist wasn’t found on MusicBrainz, the database ListenBrainz relies on." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet artiste est introuvable sur MusicBrainz, la base de données sur laquelle s’appuie ListenBrainz."
+          }
+        }
+      }
+    },
     "This can take a minute." : {
       "localizations" : {
         "fr" : {
@@ -18518,6 +20149,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cette clé Mistral ne peut pas utiliser le modèle nécessaire."
+          }
+        }
+      }
+    },
+    "this month" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ce mois-ci"
           }
         }
       }
@@ -18643,6 +20284,16 @@
         }
       }
     },
+    "This token isn’t valid. Copy it again from your ListenBrainz settings." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce jeton n’est pas valide. Copiez-le à nouveau depuis vos réglages ListenBrainz."
+          }
+        }
+      }
+    },
     "This video can't be played in VibePod (error %lld). Touch and hold the cover, then Wrong Video?, to pick another." : {
       "localizations" : {
         "fr" : {
@@ -18653,12 +20304,42 @@
         }
       }
     },
+    "This wasn’t found among the artist’s music on ListenBrainz." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introuvable parmi la musique de l’artiste sur ListenBrainz."
+          }
+        }
+      }
+    },
+    "this week" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "cette semaine"
+          }
+        }
+      }
+    },
     "This Week" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cette semaine"
+          }
+        }
+      }
+    },
+    "this year" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "cette année"
           }
         }
       }
@@ -18794,6 +20475,16 @@
         }
       }
     },
+    "To Discover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À découvrir"
+          }
+        }
+      }
+    },
     "To fall asleep: my calmest songs, softly, and stop after 30 minutes with a fade." : {
       "localizations" : {
         "fr" : {
@@ -18870,6 +20561,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Genre favori"
+          }
+        }
+      }
+    },
+    "Top Listeners" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meilleurs auditeurs"
           }
         }
       }
@@ -19108,6 +20809,16 @@
         }
       }
     },
+    "Translation" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traduction"
+          }
+        }
+      }
+    },
     "Treble Booster" : {
       "localizations" : {
         "fr" : {
@@ -19124,6 +20835,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Réducteur d’aigus"
+          }
+        }
+      }
+    },
+    "Trending" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tendances"
           }
         }
       }
@@ -19329,6 +21051,26 @@
         }
       }
     },
+    "Unavailable" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indisponible"
+          }
+        }
+      }
+    },
+    "Unchecked ones are left out every time the program plays." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce qui est décoché est exclu à chaque lecture du programme."
+          }
+        }
+      }
+    },
     "Unknown" : {
       "comment" : "Genre of songs without one",
       "localizations" : {
@@ -19440,6 +21182,26 @@
         }
       }
     },
+    "Up to date. Checked %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À jour. Vérifié %@."
+          }
+        }
+      }
+    },
+    "Up to date. Last sent %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À jour. Dernier envoi %@."
+          }
+        }
+      }
+    },
     "Up-Tempo" : {
       "localizations" : {
         "fr" : {
@@ -19543,6 +21305,16 @@
         }
       }
     },
+    "User Token" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jeton utilisateur"
+          }
+        }
+      }
+    },
     "Username" : {
       "localizations" : {
         "fr" : {
@@ -19562,6 +21334,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Version du %@"
+          }
+        }
+      }
+    },
+    "Versions of a song count once, and so do the lines it repeats." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les versions d’un même morceau ne comptent qu’une fois, tout comme les vers qu’il répète."
           }
         }
       }
@@ -19767,6 +21549,16 @@
         }
       }
     },
+    "Week" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Semaine"
+          }
+        }
+      }
+    },
     "Week of %@" : {
       "localizations" : {
         "fr" : {
@@ -19793,6 +21585,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quelle est la suite ?"
+          }
+        }
+      }
+    },
+    "What everyone on ListenBrainz played most." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce que tout ListenBrainz a le plus écouté."
           }
         }
       }
@@ -19878,6 +21681,16 @@
         }
       }
     },
+    "What you play from now on shows on your public profile." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce que vous écoutez désormais apparaît sur votre profil public."
+          }
+        }
+      }
+    },
     "What you play isn't counted in Stats or play counts." : {
       "localizations" : {
         "fr" : {
@@ -19938,6 +21751,16 @@
         }
       }
     },
+    "When a music video and the lyrics show together, the controls fit on one row under videos of these shapes, leaving more room for the lyrics." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand une vidéo et les paroles sont affichées ensemble, les commandes tiennent sur une ligne sous les vidéos de ces formats, pour laisser plus de place aux paroles."
+          }
+        }
+      }
+    },
     "When It Ends" : {
       "localizations" : {
         "fr" : {
@@ -19986,6 +21809,37 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Où le morceau commence dans la vidéo. Estimé d’après leurs durées ; ajuste-le si l’image est en avance ou en retard."
+          }
+        }
+      }
+    },
+    "Where your %lld plays %@ would put you among %@’s listeners." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Là où vos %1$lld écoutes %2$@ vous placeraient parmi les auditeurs de %3$@."
+          }
+        }
+      }
+    },
+    "Where your %lld plays %@ would put you among this album’s listeners." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Là où vos %1$lld écoutes %2$@ vous placeraient parmi les auditeurs de cet album."
+          }
+        }
+      }
+    },
+    "Where Your Artists Are From" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D’où viennent vos artistes"
           }
         }
       }
@@ -20056,6 +21910,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avec paroles"
+          }
+        }
+      }
+    },
+    "With the lyrics open, the controls fit on one row under these videos, leaving more room for the lyrics." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand les paroles sont affichées, les commandes tiennent sur une ligne sous ces vidéos, pour laisser plus de place aux paroles."
           }
         }
       }
@@ -20171,6 +22036,16 @@
         }
       }
     },
+    "words in common" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mots en commun"
+          }
+        }
+      }
+    },
     "Words synced by AI (Mistral) • BETA" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -20218,6 +22093,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Entraînements"
+          }
+        }
+      }
+    },
+    "Worldwide" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dans le monde"
           }
         }
       }
@@ -20333,6 +22218,26 @@
         }
       }
     },
+    "You" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous"
+          }
+        }
+      }
+    },
+    "You %lld · %@ %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous %1$lld · %2$@ %3$lld"
+          }
+        }
+      }
+    },
     "You can change the folder anytime from the + menu." : {
       "localizations" : {
         "fr" : {
@@ -20399,6 +22304,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Votre %@ en musique"
+          }
+        }
+      }
+    },
+    "Your Account" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre compte"
           }
         }
       }
@@ -20595,6 +22510,26 @@
         }
       }
     },
+    "Your ListenBrainz plays join your stats, like an imported history." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos écoutes ListenBrainz rejoignent vos stats, comme un historique importé."
+          }
+        }
+      }
+    },
+    "Your ListenBrainz plays join your stats, like an imported history. Plays sent from VibePod aren’t counted twice." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos écoutes ListenBrainz rejoignent vos stats, comme un historique importé. Les écoutes envoyées depuis VibePod ne sont pas comptées deux fois."
+          }
+        }
+      }
+    },
     "Your Listening Habits" : {
       "localizations" : {
         "fr" : {
@@ -20687,12 +22622,32 @@
         }
       }
     },
+    "Your Plays" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos écoutes"
+          }
+        }
+      }
+    },
     "Your plays over time: favorites of the month, recaps, what's on repeat, roasts." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tes écoutes dans le temps : favoris du mois, récaps, ce que tu écoutes en boucle, roasts."
+          }
+        }
+      }
+    },
+    "Your profile on ListenBrainz is public: what you play in VibePod would show there." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre profil ListenBrainz est public : ce que vous écoutez dans VibePod y apparaîtrait."
           }
         }
       }
@@ -20757,6 +22712,16 @@
         }
       }
     },
+    "Your user token is in your ListenBrainz settings. It’s kept on this device only." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre jeton utilisateur se trouve dans vos réglages ListenBrainz. Il n’est conservé que sur cet appareil."
+          }
+        }
+      }
+    },
     "Your workouts from Apple Health tell it what you play while you exercise." : {
       "localizations" : {
         "fr" : {
@@ -20813,6 +22778,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "YouTube reçoit trop de recherches. Réessayez dans une minute."
+          }
+        }
+      }
+    },
+    "YouTube Search Without Key" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche YouTube sans clé"
           }
         }
       }

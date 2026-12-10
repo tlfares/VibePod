@@ -35,15 +35,20 @@ final class LibraryService: ObservableObject {
         // Kept synchronous: the player state, the mini player and every screen
         // expect the library to be ready on the first frame. songs.json holds no
         // artwork anymore, so decoding it is cheap.
+        // First: the listening history is read meanwhile, off the main
+        // thread (the Autolists ask for it next turn).
+        ListeningStatsService.shared.applyOnByDefault()
         Self.migrateLegacyDataFiles()
         songs = Self.loadItems(Song.self, from: songsFileName)
         playlists = Self.loadItems(Playlist.self, from: playlistsFileName)
         rebuildSongIndex()
-        ListeningStatsService.shared.applyOnByDefault()
         seedPlayCountsFromHistory()
         // Next turn: Autolists read the imported history, which looks songs up
         // through AppModel.shared, still being built while this runs (a crash).
-        DispatchQueue.main.async { [weak self] in self?.refreshAutolists() }
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshAutolists()
+            ListenBrainzService.startIfEnabled()
+        }
 
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.flushPendingSave() }
@@ -1453,6 +1458,7 @@ final class LibraryService: ObservableObject {
         }
         WordSyncStore.delete(for: song.id)
         LyricsSingerStore.delete(for: song.id)
+        LyricsMarks.clear(for: song.id)
         // An AI sync of unsynced lyrics: back to those.
         let original = generated ? LyricsGenerator.original(for: song.id) : nil
         LyricsGenerator.setOriginal(nil, for: song.id)

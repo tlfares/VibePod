@@ -26,10 +26,12 @@ struct StatsView: View {
     @State private var pageHeights: [Tab: CGFloat] = [:]
     @State private var hidden = StatsHidden.all
 
+    private var tabs: [Tab] { Tab.allCases }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                GlassSegmentedPicker("Stats", options: Tab.allCases, selection: Binding(get: { tab }, set: show), title: \.title, symbol: \.symbol)
+                GlassSegmentedPicker("Stats", options: tabs, selection: Binding(get: { tab }, set: show), title: \.title, symbol: \.symbol)
 
                 pages
             }
@@ -67,7 +69,7 @@ struct StatsView: View {
     /// scroll ends where that page does.
     private var pages: some View {
         ZStack(alignment: .topLeading) {
-            ForEach(Tab.allCases, id: \.self) { page in
+            ForEach(tabs, id: \.self) { page in
                 Group {
                     switch page {
                     case .library: LibraryStatsSection()
@@ -98,7 +100,7 @@ struct StatsView: View {
         }
     }
 
-    private func position(of page: Tab) -> Int { Tab.allCases.firstIndex(of: page) ?? 0 }
+    private func position(of page: Tab) -> Int { tabs.firstIndex(of: page) ?? 0 }
 
     private func show(_ newTab: Tab) {
         withAnimation(StatsMotion.page) { tab = newTab }
@@ -138,8 +140,10 @@ private struct LibraryStatsSection: View {
             if !stats.topArtists.isEmpty {
                 StatsCard("Top Artists", systemImage: "music.microphone", isExpanded: expansion($showsAllArtists, count: stats.topArtists.count)) {
                     RankedList(items: stats.topArtists, isExpanded: showsAllArtists) { rank, artist in
-                        RankedRow(rank: rank, title: artist.name, detail: StatsFormat.songs(artist.songs.count)) {
-                            ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 44)
+                        RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .artist, name: artist.name, artist: "", count: 0), source: .vibePod, range: .allTime))) {
+                            RankedRow(rank: rank, title: artist.name, detail: StatsFormat.songs(artist.songs.count)) {
+                                ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 44)
+                            }
                         }
                     }
                 }
@@ -194,7 +198,7 @@ private struct LibraryStatsSection: View {
 }
 
 /// A name, its share of the library as a bar, and its count.
-private struct ShareRow: View {
+struct ShareRow: View {
     let title: String
     let count: Int
     let total: Int
@@ -911,9 +915,11 @@ private struct ListeningStatsSection: View {
         if !stats.topSongs.isEmpty {
             StatsCard("Top Songs", systemImage: "music.note", isExpanded: expansion($showsAllSongs, count: stats.topSongs.count)) {
                 RankedList(items: stats.topSongs, isExpanded: showsAllSongs) { rank, song in
-                    RankedRow(rank: rank, title: song.title, detail: song.artist, trailing: StatsFormat.plays(song.count)) {
-                        ArtworkImage(source: libraryVM.songs.first { $0.id == song.songID }?.artworkSource, cornerRadius: 6, points: 44)
-                            .frame(width: 44, height: 44)
+                    RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .song, name: song.title, artist: song.artist, count: song.count, songID: song.songID), source: .vibePod, range: range.listenBrainz))) {
+                        RankedRow(rank: rank, title: song.title, detail: song.artist, trailing: StatsFormat.plays(song.count)) {
+                            ArtworkImage(source: libraryVM.songs.first { $0.id == song.songID }?.artworkSource, cornerRadius: 6, points: 44)
+                                .frame(width: 44, height: 44)
+                        }
                     }
                     .hidesFromStats(.song(song.songID), label: song.title)
                 }
@@ -923,9 +929,11 @@ private struct ListeningStatsSection: View {
         if !stats.topAlbums.isEmpty {
             StatsCard("Top Albums", systemImage: "square.stack.fill", isExpanded: expansion($showsAllAlbums, count: stats.topAlbums.count)) {
                 RankedList(items: stats.topAlbums, isExpanded: showsAllAlbums) { rank, album in
-                    RankedRow(rank: rank, title: album.name, detail: album.artist, trailing: StatsFormat.plays(album.count)) {
-                        ArtworkImage(source: albumArtwork(name: album.name, artist: album.artist), cornerRadius: 6, points: 44)
-                            .frame(width: 44, height: 44)
+                    RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .album, name: album.name, artist: album.artist, count: album.count), source: .vibePod, range: range.listenBrainz))) {
+                        RankedRow(rank: rank, title: album.name, detail: album.artist, trailing: StatsFormat.plays(album.count)) {
+                            ArtworkImage(source: albumArtwork(name: album.name, artist: album.artist), cornerRadius: 6, points: 44)
+                                .frame(width: 44, height: 44)
+                        }
                     }
                     .hidesFromStats(.album(album.name, artist: album.artist), label: album.name)
                 }
@@ -935,8 +943,10 @@ private struct ListeningStatsSection: View {
         if !stats.topArtists.isEmpty {
             StatsCard("Top Artists", systemImage: "music.microphone", isExpanded: expansion($showsAllArtists, count: stats.topArtists.count)) {
                 RankedList(items: stats.topArtists, isExpanded: showsAllArtists) { rank, artist in
-                    RankedRow(rank: rank, title: artist.name, detail: StatsFormat.duration(artist.totalTime), trailing: StatsFormat.plays(artist.count)) {
-                        ArtistAvatarView(artistName: artist.name, songs: libraryVM.artist(named: artist.name)?.songs ?? libraryVM.songs.filter { $0.artist == artist.name }, size: 44)
+                    RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .artist, name: artist.name, artist: "", count: artist.count), source: .vibePod, range: range.listenBrainz))) {
+                        RankedRow(rank: rank, title: artist.name, detail: StatsFormat.duration(artist.totalTime), trailing: StatsFormat.plays(artist.count)) {
+                            ArtistAvatarView(artistName: artist.name, songs: libraryVM.artist(named: artist.name)?.songs ?? libraryVM.songs.filter { $0.artist == artist.name }, size: 44)
+                        }
                     }
                     .hidesFromStats(.artist(artist.name), label: artist.name)
                 }
@@ -1134,7 +1144,7 @@ private struct ListeningStatsSection: View {
     }
 }
 
-private extension ListeningStatsTimeRange {
+extension ListeningStatsTimeRange {
     var nothingRecordedNote: String {
         switch self {
         case .week: String(localized: "No listening recorded in the last 7 days. A song counts once it's played for 10 seconds.")
@@ -1153,14 +1163,14 @@ private func expansion(_ binding: Binding<Bool>, count: Int) -> Binding<Bool>? {
     count > StatsList.collapsedCount ? binding : nil
 }
 
-private enum StatsList {
+enum StatsList {
     static let collapsedCount = 5
     static let expandedCount = 10
 }
 
 /// A Settings-style glass card. With `isExpanded`, its header unfolds the
 /// rest of a ranked list, like Settings' cards unfold.
-private struct StatsCard<Content: View>: View {
+struct StatsCard<Content: View>: View {
     let title: LocalizedStringKey
     let systemImage: String
     let isExpanded: Binding<Bool>?
@@ -1226,7 +1236,7 @@ private struct StatsCard<Content: View>: View {
 }
 
 /// A figure and what it counts.
-private struct StatFigure: View {
+struct StatFigure: View {
     let value: String
     let label: LocalizedStringKey
 
@@ -1248,7 +1258,7 @@ private struct StatFigure: View {
 
 /// The first rows of a ranking, separated like a list; all of them when
 /// expanded, the extra rows unfolding below.
-private struct RankedList<Item, Row: View>: View {
+struct RankedList<Item, Row: View>: View {
     let items: [Item]
     let isExpanded: Bool
     @ViewBuilder let row: (Int, Item) -> Row
@@ -1273,7 +1283,7 @@ private struct RankedList<Item, Row: View>: View {
     }
 }
 
-private struct RankedRow<Artwork: View>: View {
+struct RankedRow<Artwork: View>: View {
     let rank: Int
     let title: String
     let detail: String
@@ -1292,7 +1302,8 @@ private struct RankedRow<Artwork: View>: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text("\(rank)")
+            // 0: a row out of the ranking (you, below the top listeners).
+            Text(rank > 0 ? "\(rank)" : "–")
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -1320,7 +1331,7 @@ private struct RankedRow<Artwork: View>: View {
     }
 }
 
-private struct ShareBar: View {
+struct ShareBar: View {
     let fraction: Double
 
     var body: some View {
@@ -1338,7 +1349,7 @@ private struct ShareBar: View {
 }
 
 /// Bars for a distribution, the highest in full tint.
-private struct DistributionChart: View {
+struct DistributionChart: View {
     let bars: [(String, Int)]
     /// The x labels to show (all of them when nil).
     let axisLabels: [String]?
@@ -1483,7 +1494,7 @@ private enum StatsSelection {
 }
 
 /// The callout over a held bar, as in Health.
-private struct StatsCallout: View {
+struct StatsCallout: View {
     let title: String
     let value: String
 
@@ -1861,7 +1872,7 @@ private struct WaveShape: Shape {
 
 // MARK: - Formatting
 
-private enum StatsFormat {
+enum StatsFormat {
     /// "4 hr, 12 min"; days and hours from a day on.
     static func duration(_ seconds: TimeInterval) -> String {
         let whole = Int(max(0, seconds))
@@ -1935,6 +1946,18 @@ struct LyricsSongsView: View {
         }
         .task(id: LyricsSyncIndex.signature(of: libraryVM.songs)) {
             index.refresh(libraryVM.songs)
+        }
+    }
+}
+
+private extension ListeningStatsTimeRange {
+    /// The same period on ListenBrainz's pages.
+    var listenBrainz: ListenBrainzRange {
+        switch self {
+        case .week: .week
+        case .month: .month
+        case .year: .year
+        case .allTime: .allTime
         }
     }
 }

@@ -1,32 +1,10 @@
 import SwiftUI
 
-/// How the separation's progress shows in the lyrics.
-enum SingAlongProgressStyle: String, CaseIterable {
-    case ring, pill
-
-    static let storageKey = "singAlongProgressStyle"
-
-    var title: String {
-        switch self {
-        case .ring: String(localized: "Ring")
-        case .pill: String(localized: "Pill")
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .ring: "circle.dashed"
-        case .pill: "capsule.fill"
-        }
-    }
-}
-
 /// The lyrics' microphone: turns the vocals down, with their level on a
 /// slider above it while it's on.
 struct SingAlongButton: View {
     @ObservedObject private var model = SingAlongModel.shared
     @ObservedObject private var singAlong = SingAlong.shared
-    @AppStorage(SingAlongProgressStyle.storageKey) private var progressStyle = SingAlongProgressStyle.ring
 
     var body: some View {
         if model.isInstalled {
@@ -47,7 +25,7 @@ struct SingAlongButton: View {
                         }
                         .overlay {
                             // Separation under way, from where the song plays.
-                            if progressStyle == .ring, singAlong.isOn, singAlong.progress < 1 {
+                            if singAlong.isOn, singAlong.progress < 1 {
                                 Circle()
                                     .trim(from: 0, to: max(0.02, singAlong.progress))
                                     .stroke(.black.opacity(0.55), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
@@ -116,43 +94,9 @@ private struct VocalLevelSlider: View {
     }
 }
 
-/// The lyrics' top pill while the song is being separated.
-struct SingAlongProgressPill: View {
-    @ObservedObject private var singAlong = SingAlong.shared
-    @AppStorage(SingAlongProgressStyle.storageKey) private var progressStyle = SingAlongProgressStyle.ring
-
-    private var isSeparating: Bool { progressStyle == .pill && singAlong.isOn && singAlong.progress < 1 }
-
-    var body: some View {
-        ZStack {
-            if isSeparating {
-                pill
-            }
-        }
-        .animation(.smooth, value: isSeparating)
-    }
-
-    private var pill: some View {
-            HStack(spacing: 10) {
-                TintedSpinner(color: .white.withAlphaComponent(0.7))
-                Text("Separating Vocals \(Int(singAlong.progress * 100))%")
-                    .font(.system(size: 14, weight: .semibold))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .animation(.smooth, value: singAlong.progress)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
-            .padding(.top, 12)
-            .transition(.blurReplace)
-    }
-}
-
 /// Settings › Exclusive Features: the model, downloaded on request.
 struct SingAlongCard: View {
     @ObservedObject private var model = SingAlongModel.shared
-    @AppStorage(SingAlongProgressStyle.storageKey) private var progressStyle = SingAlongProgressStyle.ring
     @State private var open = false
     @State private var cache = VocalsCache.usage()
     @State private var confirmsClear = false
@@ -196,14 +140,6 @@ struct SingAlongCard: View {
                         Text("Installing...").foregroundStyle(.secondary)
                     }
                 case .installed:
-                    Text("Progress").font(.subheadline).foregroundStyle(.secondary)
-                    GlassSegmentedPicker(
-                        String(localized: "Progress"),
-                        options: SingAlongProgressStyle.allCases,
-                        selection: $progressStyle.animation(.smooth),
-                        title: \.title,
-                        symbol: \.symbol
-                    )
                     Button {
                         withAnimation(.smooth) {
                             model.delete()

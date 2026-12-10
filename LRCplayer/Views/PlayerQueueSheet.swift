@@ -185,6 +185,28 @@ extension Song {
         return Color(hue: hue, saturation: saturation < 0.12 ? saturation : max(saturation, 0.45), brightness: min(max(brightness, 0.42), 0.68))
     }
 
+    /// The pages' glow, in the accent's hue (none for a grey cover: a grey
+    /// wash only dulled the page).
+    var coverGlowTint: Color? {
+        Color.glow(from: Self.accentUIColor(for: artworkSource))
+    }
+
+    /// The one color the app takes from a cover, for the pages' glow and the
+    /// Infused accent alike: the player's main color when it has one; for a
+    /// mostly grey photo, the album page's color, which finds its touch of
+    /// color. Grey when there's none (or no artwork).
+    static func accentUIColor(for source: ArtworkSource?) -> UIColor {
+        guard let source else { return .gray }
+        let player = playerArtworkUIColors(for: source)
+        if player != fallbackArtworkUIColors, let first = player.first {
+            var hue = CGFloat(0), saturation = CGFloat(0), brightness = CGFloat(0), alpha = CGFloat(0)
+            first.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+            if saturation >= 0.12 { return first }
+        }
+        // Black without artwork.
+        return albumBackgroundUIColor(for: source)
+    }
+
     /// The same hue for icons on a menu's dark glass: lighter, and never
     /// neon, so it reads beside white text. Grey covers stay soft white.
     var coverMenuTint: Color? {

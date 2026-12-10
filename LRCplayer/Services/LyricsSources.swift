@@ -955,8 +955,10 @@ final class LyricsAutoMatcher: ObservableObject {
 /// The matcher's button, then its progress.
 struct AutoMatchLyricsButton: View {
     let songs: [Song]
-    @EnvironmentObject private var playerVM: PlayerViewModel
-    @EnvironmentObject private var libraryVM: LibraryViewModel
+    // The app's own models rather than the environment's: the Mac's artists
+    // sheet once opened without them and crashed. Only actions read them.
+    private var playerVM: PlayerViewModel { AppModel.shared.playerVM }
+    private var libraryVM: LibraryViewModel { AppModel.shared.libraryVM }
     @ObservedObject private var matcher = LyricsAutoMatcher.shared
     @State private var showsArtists = false
 
@@ -1051,7 +1053,7 @@ struct AutoMatchLyricsButton: View {
 
 /// Which artists the matcher looks for: none picked is all of them.
 private struct AutoMatchArtistsSheet: View {
-    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @ObservedObject private var libraryVM = AppModel.shared.libraryVM
     @ObservedObject private var matcher = LyricsAutoMatcher.shared
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""

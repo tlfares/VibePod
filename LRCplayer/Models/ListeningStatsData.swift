@@ -91,6 +91,8 @@ final class ListeningStatsService {
     private let fileName = "listening_stats.json"
     private let settingsKey = "listeningStatsEnabled"
     private var cachedData: ListeningStatsData?
+    /// The file, read at launch off the main thread (see `init`).
+    private var prefetched: Prefetch<ListeningStatsData?>?
     /// VibePod's plays with the imported ones, and the imported ones alone,
     /// oldest first. Put together on first use.
     private var combined: (all: [ListeningStatsEntry], imported: [ListeningStatsEntry])?
@@ -141,6 +143,12 @@ final class ListeningStatsService {
     init() {
         encoder.dateEncodingStrategy = .iso8601
         decoder.dateDecodingStrategy = .iso8601
+        // Read now, off the main thread, with the imported histories: the
+        // Autolists and Home ask for them as the app opens, and a long
+        // history took a moment to decode there.
+        let url = fileURL
+        prefetched = Prefetch { Self.read(url) }
+        ImportedHistory.prefetch()
         NotificationCenter.default.addObserver(forName: ImportedHistory.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.combined = nil
@@ -173,6 +181,7 @@ final class ListeningStatsService {
         cachedData = data
         combined?.all.append(entry)
         NotificationCenter.default.post(name: Self.historyDidChange, object: nil)
+        ListenBrainzService.playRecorded()
     }
 
     /// Moves the history of merged duplicates onto the songs they became.
@@ -370,15 +379,22 @@ final class ListeningStatsService {
 
     private func loadOrCreate() -> ListeningStatsData {
         if let cached = cachedData { return cached }
-        if FileManager.default.fileExists(atPath: fileURL.path),
-           let data = try? Data(contentsOf: fileURL),
-           let decoded = try? decoder.decode(ListeningStatsData.self, from: data) {
+        let read = prefetched.map { $0.take() } ?? Self.read(fileURL)
+        prefetched = nil
+        if let decoded = read {
             cachedData = decoded
             return decoded
         }
         let fresh = ListeningStatsData()
         cachedData = fresh
         return fresh
+    }
+
+    nonisolated private static func read(_ url: URL) -> ListeningStatsData? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(ListeningStatsData.self, from: data)
     }
 
     private let saveQueue = DispatchQueue(label: "com.fares.lrc.player.stats-save", qos: .utility)
@@ -604,5 +620,28 @@ enum WorkoutListening {
         case .pilates: String(localized: "Pilates")
         default: String(localized: "Other Workouts")
         }
+    }
+}
+
+/// Something read once, early and off the main thread. The one who needs
+/// it waits for it if it isn't there yet (no longer than reading it there
+/// would have taken), and takes it: nothing is kept here afterwards.
+final class Prefetch<Value: Sendable>: @unchecked Sendable {
+    private let group = DispatchGroup()
+    private var value: Value?
+
+    init(_ read: @escaping @Sendable () -> Value) {
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.value = read()
+            self.group.leave()
+        }
+    }
+
+    /// Once.
+    func take() -> Value {
+        group.wait()
+        defer { value = nil }
+        return value!
     }
 }

@@ -23,8 +23,25 @@ enum YearInMusic {
     }
 
     static func entries(in year: Int) -> [ListeningStatsEntry] {
+        guard let span = span(of: year) else { return [] }
+        return ListeningStatsService.shared.allEntries().filter { span.contains($0.timestamp) }
+    }
+
+    /// Whether the banner has anything to tell. Asked by Home each time it
+    /// shows: from the latest play back, it usually stops at the first
+    /// (the whole history, imported plays included, was sorted through
+    /// the calendar each time).
+    static func hasPlays(in year: Int) -> Bool {
+        guard let span = span(of: year) else { return false }
+        return ListeningStatsService.shared.allEntries().reversed().contains { span.contains($0.timestamp) }
+    }
+
+    /// The year, from its first instant to the next one's, here.
+    private static func span(of year: Int) -> Range<Date>? {
         let calendar = Calendar.current
-        return ListeningStatsService.shared.allEntries().filter { calendar.component(.year, from: $0.timestamp) == year }
+        guard let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
+              let end = calendar.date(byAdding: .year, value: 1, to: start) else { return nil }
+        return start..<end
     }
 }
 
@@ -1385,7 +1402,9 @@ private struct SummaryGradient: View {
 
     var body: some View {
         if animated {
-            TimelineView(.animation) { context in
+            // A drift this slow moves a fraction of a point a frame: 60
+            // frames a second draw it as smoothly as 120.
+            TimelineView(.animation(minimumInterval: 1 / 60)) { context in
                 mesh(at: context.date.timeIntervalSinceReferenceDate)
             }
         } else {

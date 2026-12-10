@@ -19,7 +19,9 @@ enum GameLaunch {
 /// The Games tab: the same menu as in Settings.
 struct GamesTabView: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
 
     var body: some View {
         GamesMenu(songs: libraryVM.songs) { router.launchGame?($0) }
@@ -34,7 +36,10 @@ private struct GamesMenu: UIViewControllerRepresentable {
     let onLaunch: (GameLaunch) -> Void
 
     func makeUIViewController(context: Context) -> LibraryGamesViewController {
-        LibraryGamesViewController(songs: songs, onLaunch: onLaunch)
+        let controller = LibraryGamesViewController(songs: songs, onLaunch: onLaunch)
+        // In a page: its glow shows through.
+        controller.view.backgroundColor = .clear
+        return controller
     }
 
     func updateUIViewController(_ controller: LibraryGamesViewController, context: Context) {}
@@ -207,14 +212,18 @@ final class LibraryGamesViewController: UIViewController {
     }
 
     private func presentPlayground(_ mode: PlaygroundMode) {
-        guard let playable = counts.decodable else { return }
         let songs: [Song]
         switch mode {
         case .aCappella:
+            guard let playable = counts.decodable else { return }
             songs = playable
         case .songVoice:
+            guard let playable = counts.decodable else { return }
             let synced = Set((syncedSongs ?? []).map(\.id))
             songs = playable.filter { synced.contains($0.id) }
+        case .echoes:
+            guard let lyrical = counts.lyrical else { return }
+            songs = lyrical
         }
         let host = UIHostingController(rootView: PlaygroundView(mode: mode, songs: songs, onClose: { [weak self] in
             self?.dismiss(animated: true)
@@ -316,14 +325,18 @@ private struct GamesBoard: View {
             return nil
         case .songVoice:
             return counts.synced?.isEmpty == true ? String(localized: "Needs songs with synced lyrics") : nil
+        case .echoes:
+            return counts.lyrical.map { $0.count < 2 ? String(localized: "Needs the lyrics of two songs") : nil } ?? nil
         }
     }
 
     private func isAvailable(_ mode: PlaygroundMode) -> Bool {
+        if mode == .echoes { return (counts.lyrical?.count ?? 0) >= 2 }
         guard counts.decodable?.isEmpty == false else { return false }
         switch mode {
         case .aCappella: return model.isInstalled
         case .songVoice: return counts.synced?.isEmpty == false
+        case .echoes: return false
         }
     }
 
@@ -424,6 +437,8 @@ private struct GamesBoard: View {
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
+                // The game's own color, like its play button.
+                .tint(game.color)
                 .accessibilityLabel("Choose Songs")
             }
             Button {
@@ -781,7 +796,7 @@ struct GamePauseButton: View {
 // MARK: - Playground
 
 enum PlaygroundMode: CaseIterable, Identifiable {
-    case aCappella, songVoice
+    case aCappella, songVoice, echoes
 
     var id: Self { self }
 
@@ -789,6 +804,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         switch self {
         case .aCappella: String(localized: "A Cappella")
         case .songVoice: String(localized: "Song Voice")
+        case .echoes: String(localized: "Echoes")
         }
     }
 
@@ -796,6 +812,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         switch self {
         case .aCappella: String(localized: "Just the vocals, no music.")
         case .songVoice: String(localized: "Type anything, the singer sings it.")
+        case .echoes: String(localized: "The lines your songs have in common.")
         }
     }
 
@@ -803,6 +820,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         switch self {
         case .aCappella: "music.mic"
         case .songVoice: "text.bubble.fill"
+        case .echoes: EchoesView.symbol
         }
     }
 
@@ -810,6 +828,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         switch self {
         case .aCappella: AppTint.red.color
         case .songVoice: AppTint.yellow.color
+        case .echoes: AppTint.green.color
         }
     }
 }
@@ -838,6 +857,16 @@ struct PlaygroundView: View {
         case .songVoice:
             NavigationStack {
                 SongVoiceView(songs: songs)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(role: .close) { onClose() }
+                        }
+                    }
+            }
+        case .echoes:
+            NavigationStack {
+                EchoesView(songs: songs)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {

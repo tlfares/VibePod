@@ -276,6 +276,8 @@ struct SettingsView: View {
     @AppStorage(IPadNavigation.storageKey) private var iPadNavigation = IPadNavigation.tabBar.rawValue
     @AppStorage(AppTint.storageKey) private var tintRawValue = AppTint.infused.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearanceRawValue = AppAppearance.dark.rawValue
+    @AppStorage(CoverGlow.pagesKey) private var pageGlow = true
+    @AppStorage(MusicVideoCompactControls.key) private var compactControls = MusicVideoCompactControls.fallback.rawValue
     @AppStorage(HomeSuggestions.rowsKey) private var suggestionRows = HomeSuggestions.defaultRows
     @AppStorage(HomeSuggestions.playlistsKey) private var suggestsPlaylists = true
     @AppStorage(HomeSuggestions.albumsKey) private var suggestsAlbums = true
@@ -303,6 +305,7 @@ struct SettingsView: View {
     @State private var hideArtwork = HiddenSettings.hideNowPlayingArtwork
     @State private var alphaFeatures = UserDefaults.standard.bool(forKey: HiddenSettings.alphaFeaturesKey)
     @AppStorage(YearInMusic.earlyKey) private var yearInMusicEarly = false
+    @AppStorage(HiddenSettings.keylessYouTubeKey) private var keylessYouTube = false
 
     var body: some View {
         ScrollView {
@@ -347,6 +350,11 @@ struct SettingsView: View {
                                 .minimumScaleFactor(0.8)
                                 .transition(.opacity)
                         }
+                        Divider().padding(.vertical, 4)
+                        Toggle("Page Glow", isOn: $pageGlow)
+                        Text("A touch of color at the top of the pages, from the artwork or the accent color.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 CollapsibleGlassCard(title: "Playback", systemImage: "play.circle.fill", expanded: $nowPlayingOpen) {
@@ -394,6 +402,20 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         Divider()
                         Toggle("Lyrics Preview", isOn: $showsLyricPreview)
+                        Divider()
+                        Text("Compact Player with Video and Lyrics").font(.subheadline).foregroundStyle(.secondary)
+                        GlassSegmentedPicker(
+                            "Compact Player with Video and Lyrics",
+                            options: MusicVideoCompactControls.allCases,
+                            selection: Binding(
+                                get: { MusicVideoCompactControls(rawValue: compactControls) ?? .fallback },
+                                set: { compactControls = $0.rawValue }
+                            ),
+                            title: \.title,
+                            symbol: \.symbol
+                        )
+                        Text("When a music video and the lyrics show together, the controls fit on one row under videos of these shapes, leaving more room for the lyrics.")
+                            .font(.footnote).foregroundStyle(.secondary)
                         if UIDevice.current.userInterfaceIdiom == .phone {
                             Divider()
                             Toggle("Rotate with iPhone", isOn: $playerRotates)
@@ -539,6 +561,15 @@ struct SettingsView: View {
                                 }
                             }
                             Divider()
+                            Toggle(isOn: $keylessYouTube) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("YouTube Search Without Key")
+                                    Text("Finds videos with YouTube’s own search even when API keys are set.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Divider()
                             Button("Disable Hidden Settings", role: .destructive) {
                                 guard SettingsSwipe.allowsTaps else { return }
                                 HiddenSettings.isUnlocked = false
@@ -662,6 +693,8 @@ enum FeatureTint {
     static let discord = Color(red: 0x58 / 255, green: 0x65 / 255, blue: 0xF2 / 255)
     /// A plain, light blue (not cyan).
     static let headGestures = Color(red: 0x64 / 255, green: 0xA2 / 255, blue: 0xFF / 255)
+    /// ListenBrainz's orange.
+    static let listenBrainz = Color(red: 0xEB / 255, green: 0x74 / 255, blue: 0x3B / 255)
 }
 
 struct ExclusiveFeaturesView: View {
@@ -851,6 +884,7 @@ struct ExclusiveFeaturesView: View {
                 if WorkoutListening.isAvailable {
                     WorkoutsCard()
                 }
+                ListenBrainzIntegrationCard()
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -1442,14 +1476,14 @@ private struct WidgetTapActionRow: View {
     }
 }
 
-/// XMGo's audio mode picker: a glass capsule whose tinted selection slides
-/// between the options. With symbols, each option shows one above its title.
+/// XMGo's audio mode picker, on iOS's own segmented control: its glass
+/// selection lifts into a drop under the finger, like the tab bar's, and
+/// can be dragged to the next option. With symbols, each option shows one
+/// above its title.
 ///
-/// Like iOS's segmented controls, the selection can be dragged: it follows
-/// the finger and settles on the nearest option. The new value is handed
-/// over as the selection starts moving, or once it has settled with
-/// `commitsWhenSettled` (for a change that would hide the slide, like the
-/// style cross-fade).
+/// The new value is handed over as soon as it is picked, or once the
+/// selection has settled with `commitsWhenSettled` (for a change that would
+/// hide the slide, like the style cross-fade).
 struct GlassSegmentedPicker<Value: Hashable>: View {
     let options: [Value]
     @Binding var selection: Value
@@ -1457,21 +1491,6 @@ struct GlassSegmentedPicker<Value: Hashable>: View {
     let symbol: ((Value) -> String)?
     let label: String
     let commitsWhenSettled: Bool
-
-    /// What the capsule shows, ahead of `selection` until it settles.
-    @State private var shown: Value?
-    /// The slide whose end hands its option over (a newer one replaces it).
-    @State private var pendingSlide: UUID?
-    /// The capsule's leading edge while it follows the finger.
-    @State private var dragX: CGFloat?
-    @State private var width: CGFloat = 0
-    /// The selection held under the finger: it lifts, like iOS's glass
-    /// selections do.
-    @State private var isHolding = false
-    @GestureState private var isTouching = false
-
-    private static var inset: CGFloat { 4 }
-    private static var settle: Animation { .spring(response: 0.32, dampingFraction: 0.86) }
 
     /// A literal label, localized.
     init(_ label: LocalizedStringResource, options: [Value], selection: Binding<Value>, title: @escaping (Value) -> String, symbol: ((Value) -> String)? = nil, commitsWhenSettled: Bool = false) {
@@ -1489,125 +1508,162 @@ struct GlassSegmentedPicker<Value: Hashable>: View {
         self.commitsWhenSettled = commitsWhenSettled
     }
 
-    private var current: Value { shown ?? selection }
-    private var segment: CGFloat { options.isEmpty ? 0 : (width - Self.inset * 2) / CGFloat(options.count) }
-
-    private func index(of value: Value) -> Int { options.firstIndex(of: value) ?? 0 }
-
-    private func nearestIndex(toLeadingEdge x: CGFloat) -> Int {
-        guard segment > 0 else { return 0 }
-        return min(max(Int((x / segment).rounded()), 0), options.count - 1)
-    }
-
     var body: some View {
-        let highlighted = dragX.map { nearestIndex(toLeadingEdge: $0) } ?? index(of: current)
-        ZStack(alignment: .leading) {
-            Capsule()
-                .fill(.tint.opacity(isHolding ? 0.22 : 0.30))
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(width: max(segment, 0))
-                .scaleEffect(isHolding ? 1.1 : 1)
-                .offset(x: dragX ?? CGFloat(index(of: current)) * segment)
-            HStack(spacing: 0) {
-                ForEach(Array(options.enumerated()), id: \.element) { offset, option in
-                    VStack(spacing: 5) {
-                        if let symbol {
-                            Image(systemName: symbol(option)).font(.headline)
-                        }
-                        Text(title(option))
-                            .font(symbol == nil ? .subheadline.weight(.semibold) : .caption2.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(offset == highlighted ? .primary : .secondary)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAddTraits(offset == highlighted ? .isSelected : [])
-                    .accessibilityAction { select(option) }
-                }
-            }
-        }
-        .frame(height: symbol == nil ? 40 : 58)
-        .padding(Self.inset)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .contentShape(Capsule())
-        .gesture(drag)
-        // Not interactive: the whole capsule bouncing under the finger
-        // fought the selection's slide (only the selection moves, as in
-        // iOS's segmented controls).
-        .glassEffect(.regular, in: .capsule)
-        .onChange(of: isTouching) { _, touching in
-            // Also on a cancelled touch, which skips `onEnded`.
-            if !touching {
-                SettingsSwipe.isControlTracking = false
-                if isHolding { withAnimation(Self.settle) { isHolding = false } }
-                if dragX != nil { withAnimation(Self.settle) { dragX = nil } }
-            }
-        }
-        .onChange(of: selection) { _, _ in
-            if pendingSlide == nil { shown = nil }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
+        SegmentedControl(
+            options: options,
+            selection: $selection,
+            titles: options.map(title),
+            symbols: symbol.map { options.map($0) },
+            label: label,
+            commitsWhenSettled: commitsWhenSettled
+        )
+        // The capsule's inset (4) around the options.
+        .frame(height: (symbol == nil ? 40 : 58) + 8)
+    }
+}
+
+/// The UIKit control behind `GlassSegmentedPicker`.
+private struct SegmentedControl<Value: Hashable>: UIViewRepresentable {
+    let options: [Value]
+    @Binding var selection: Value
+    let titles: [String]
+    let symbols: [String]?
+    let label: String
+    let commitsWhenSettled: Bool
+
+    /// The drop's landing, before a settled change is handed over.
+    private static var settleDelay: TimeInterval { 0.4 }
+
+    final class Coordinator: NSObject {
+        var segments: [String] = []
+        var pick: (Int) -> Void = { _ in }
+        /// Picked, not handed over yet (`commitsWhenSettled`).
+        var pending: Int?
+
+        @objc func changed(_ control: UISegmentedControl) { pick(control.selectedSegmentIndex) }
     }
 
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isTouching) { _, state, _ in state = true }
-            .onChanged { value in
-                SettingsSwipe.isControlTracking = true
-                let startsOnSelection = Int((value.startLocation.x - Self.inset) / max(segment, 1)) == index(of: current)
-                if startsOnSelection, !isHolding {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { isHolding = true }
-                }
-                // A drag starts on the selection, like iOS's; elsewhere the
-                // touch is a tap on the option it lifts on.
-                let startIndex = Int((value.startLocation.x - Self.inset) / max(segment, 1))
-                guard abs(value.translation.width) > 6, startIndex == index(of: current) || dragX != nil else { return }
-                let start = CGFloat(index(of: current)) * segment
-                let x = min(max(start + value.translation.width, 0), segment * CGFloat(options.count - 1))
-                if dragX == nil {
-                    withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.9)) { dragX = x }
-                } else {
-                    dragX = x
-                }
-            }
-            .onEnded { value in
-                guard SettingsSwipe.allowsTaps else { return }
-                let target: Int
-                if let dragX {
-                    target = nearestIndex(toLeadingEdge: dragX)
-                } else {
-                    target = min(max(Int((value.location.x - Self.inset) / max(segment, 1)), 0), options.count - 1)
-                }
-                select(options[target])
-            }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> TrackingSegmentedControl {
+        let control = TrackingSegmentedControl()
+        control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // The options' colors: the picked one primary, the others secondary
+        // (titles and symbol images alike).
+        var normal: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor.secondaryLabel]
+        var selected: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor.label]
+        if symbols == nil {
+            let font = UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+            normal[.font] = font
+            selected[.font] = font
+        }
+        control.setTitleTextAttributes(normal, for: .normal)
+        control.setTitleTextAttributes(selected, for: .selected)
+        return control
     }
 
-    private func select(_ option: Value) {
-        guard commitsWhenSettled else {
-            pendingSlide = nil
-            withAnimation(Self.settle) {
-                shown = nil
-                dragX = nil
-                isHolding = false
+    func updateUIView(_ control: TrackingSegmentedControl, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.pick = { index in
+            guard options.indices.contains(index) else { return }
+            let option = options[index]
+            guard commitsWhenSettled else {
+                if option != selection { selection = option }
+                return
             }
-            if option != selection { selection = option }
-            return
+            coordinator.pending = index
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) {
+                guard coordinator.pending == index else { return }
+                coordinator.pending = nil
+                if option != selection { selection = option }
+            }
         }
-        let slide = UUID()
-        pendingSlide = option == selection ? nil : slide
-        withAnimation(Self.settle, completionCriteria: .logicallyComplete) {
-            shown = option == selection ? nil : option
-            dragX = nil
-            isHolding = false
-        } completion: {
-            guard pendingSlide == slide else { return }
-            pendingSlide = nil
-            // `shown` stays until `selection` actually changes: the owner
-            // may apply it a moment later.
-            selection = option
+        control.accessibilityLabel = label
+
+        let segments = symbols.map { zip($0, titles).map { $0 + "\u{1F}" + $1 } } ?? titles
+        if coordinator.segments != segments {
+            if control.numberOfSegments != segments.count {
+                control.removeAllSegments()
+                for index in segments.indices { control.insertSegment(withTitle: "", at: index, animated: false) }
+            }
+            for index in segments.indices where coordinator.segments.indices.contains(index) == false || coordinator.segments[index] != segments[index] {
+                if let symbols {
+                    control.setImage(Self.image(symbol: symbols[index], title: titles[index]), forSegmentAt: index)
+                } else {
+                    control.setTitle(titles[index], forSegmentAt: index)
+                }
+            }
+            coordinator.segments = segments
         }
+
+        // A pick on its way stays shown until it's handed over.
+        guard coordinator.pending == nil else { return }
+        let index = options.firstIndex(of: selection) ?? 0
+        guard control.selectedSegmentIndex != index else { return }
+        if context.transaction.animation != nil, !context.transaction.disablesAnimations, control.window != nil {
+            context.animate {
+                control.selectedSegmentIndex = index
+                control.layoutIfNeeded()
+            }
+        } else {
+            control.selectedSegmentIndex = index
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TrackingSegmentedControl, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? uiView.intrinsicContentSize.width, height: proposal.height ?? uiView.intrinsicContentSize.height)
+    }
+
+    /// One option as a single template image: its symbol above its title.
+    private static func image(symbol: String, title: String) -> UIImage {
+        let glyph = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .headline)) ?? UIImage()
+        let font = UIFont.preferredFont(forTextStyle: .caption2).withWeight(.semibold)
+        let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: UIColor.black])
+        let textSize = text.size()
+        let spacing: CGFloat = 5
+        let size = CGSize(width: ceil(max(glyph.size.width, textSize.width)), height: ceil(glyph.size.height + spacing + textSize.height))
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            glyph.withTintColor(.black).draw(at: CGPoint(x: (size.width - glyph.size.width) / 2, y: 0))
+            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: glyph.size.height + spacing))
+        }.withRenderingMode(.alwaysTemplate)
+        image.accessibilityLabel = title
+        return image
+    }
+}
+
+/// Its selection in the accent's color, and its drag keeping the finger from
+/// the settings' swipes.
+private final class TrackingSegmentedControl: UISegmentedControl {
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        selectedSegmentTintColor = tintColor.withAlphaComponent(0.3)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        selectedSegmentTintColor = tintColor.withAlphaComponent(0.3)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        SettingsSwipe.isControlTracking = true
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        SettingsSwipe.isControlTracking = false
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        SettingsSwipe.isControlTracking = false
+    }
+
+    override func removeFromSuperview() {
+        super.removeFromSuperview()
+        SettingsSwipe.isControlTracking = false
     }
 }
 

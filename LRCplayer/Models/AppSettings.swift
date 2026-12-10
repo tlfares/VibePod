@@ -133,7 +133,8 @@ enum AppAppearance: String, CaseIterable, Identifiable {
             let window = note.object as? UIWindow
             MainActor.assumeIsolated {
                 guard let window, !(window is FixedAppearanceWindow) else { return }
-                window.overrideUserInterfaceStyle = current.style
+                let style = current.style
+                if window.overrideUserInterfaceStyle != style { window.overrideUserInterfaceStyle = style }
             }
         }
     }
@@ -210,6 +211,13 @@ enum HiddenSettings {
             UserDefaults.standard.set(newValue, forKey: alphaFeaturesKey)
             NotificationCenter.default.post(name: didChangeNotification, object: nil)
         }
+    }
+
+    /// YouTube searched without the API keys even when they're set (to
+    /// try the direct search).
+    static let keylessYouTubeKey = "keylessYouTubeSearch"
+    static var keylessYouTubeSearch: Bool {
+        isUnlocked && UserDefaults.standard.bool(forKey: keylessYouTubeKey)
     }
 
     /// Why a feature needing the separation model is greyed out.
@@ -333,7 +341,7 @@ final class InfusedTint: ObservableObject {
         let key = source?.cacheKey
         guard key != sourceKey else { return }
         sourceKey = key
-        let tint = Self.tint(from: Song.albumBackgroundUIColor(for: source), hasArtwork: source != nil)
+        let tint = Self.tint(from: Song.accentUIColor(for: source), hasArtwork: source != nil)
         Self.uiColor = tint
         withAnimation(.smooth(duration: 0.8)) { color = Color(uiColor: tint) }
         if AppTint.current == .infused {

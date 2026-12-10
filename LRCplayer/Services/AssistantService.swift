@@ -243,6 +243,7 @@ final class AssistantService: ObservableObject {
         var engineIndex = 0
         let parse = AssistantLibrary(libraryService: libraryService, player: player).parse(text)
         let facts = engines.contains { $0.kind == .onDevice } ? await facts(for: text, parse: parse) : nil
+        let aboutTaste = OnDeviceEngine.isAboutTaste(text)
         var plan: AssistantPlan?
         var lastError: Error?
         // Actions sent along with lookups: run with the final answer.
@@ -256,14 +257,17 @@ final class AssistantService: ObservableObject {
             while engineIndex < engines.count {
                 let engine = engines[engineIndex]
                 let library = AssistantLibrary(libraryService: libraryService, player: player)
+                // The small on-device context has no room to spare.
+                let budget = aboutTaste && engine.kind != .onDevice ? engine.budget.talking : engine.budget
                 let prompt = AssistantPrompt(
-                    context: library.context(budget: engine.budget) + extraContext(),
+                    context: library.context(budget: budget) + extraContext(),
                     history: engine.kind == .onDevice ? Array(history.suffix(3)) : Array(history.suffix(AIProvider.current.assistantHistory)),
                     message: text,
                     lookupResults: lookupResults,
                     isVoice: viaVoice,
                     parse: parse,
-                    facts: facts
+                    facts: facts,
+                    isAboutTaste: aboutTaste
                 )
                 do {
                     plan = try await engine.plan(for: prompt).repaired()

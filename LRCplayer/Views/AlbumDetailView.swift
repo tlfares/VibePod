@@ -46,7 +46,18 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
     private let libraryVM: LibraryViewModel
     private let playerVM: PlayerViewModel
     private let router: AppRouter
-    private let headerView = AlbumDetailHeaderView()
+    /// Never shown while pages open on their artwork: built only if asked.
+    private var compactHeader: AlbumDetailHeaderView?
+    private var headerView: AlbumDetailHeaderView {
+        if let compactHeader { return compactHeader }
+        let header = AlbumDetailHeaderView()
+        header.onPlay = { [weak self] in self?.playAll() }
+        header.onShuffle = { [weak self] in self?.playerVM.toggleShuffle() }
+        header.onArtist = { [weak self] in self?.openArtist() }
+        header.setShuffle(isOn: playerVM.shuffleMode == .on)
+        compactHeader = header
+        return header
+    }
     private let fullScreenHeader = FullScreenArtworkHeaderView()
     private var isFullScreen = CollectionHeaderStyle.isFullScreen
     private var activeHeader: UIView { isFullScreen ? fullScreenHeader : headerView }
@@ -100,27 +111,13 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
         footerLabel.textColor = UIColor.white.withAlphaComponent(0.6)
         footerLabel.numberOfLines = 0
 
-        let play: () -> Void = { [weak self] in
-            guard let self, let songs = self.album?.songs else { return }
-            self.playerVM.play(songs, shuffled: self.playerVM.shuffleMode == .on)
-        }
-        let shuffle: () -> Void = { [weak self] in
-            self?.playerVM.toggleShuffle()
-        }
-        let openArtist: () -> Void = { [weak self] in
-            guard let self, let album = self.album, self.libraryVM.artist(named: album.artist) != nil else { return }
-            self.router.open(.artist(album.artist))
-        }
-        headerView.onPlay = play
-        headerView.onShuffle = shuffle
-        headerView.onArtist = openArtist
-        fullScreenHeader.onPlay = play
-        fullScreenHeader.onShuffle = shuffle
-        fullScreenHeader.onSubtitle = openArtist
+        fullScreenHeader.onPlay = { [weak self] in self?.playAll() }
+        fullScreenHeader.onShuffle = { [weak self] in self?.playerVM.toggleShuffle() }
+        fullScreenHeader.onSubtitle = { [weak self] in self?.openArtist() }
         playerVM.$shuffleMode.removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] mode in
-                self?.headerView.setShuffle(isOn: mode == .on)
+                self?.compactHeader?.setShuffle(isOn: mode == .on)
                 self?.fullScreenHeader.setShuffle(isOn: mode == .on)
             }
             .store(in: &cancellables)
@@ -131,6 +128,16 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
             .receive(on: DispatchQueue.main) // after willSet: the sink reads the model
             .sink { [weak self] _ in self?.refreshVisibleCells() }
             .store(in: &cancellables)
+    }
+
+    private func playAll() {
+        guard let songs = album?.songs else { return }
+        playerVM.play(songs, shuffled: playerVM.shuffleMode == .on)
+    }
+
+    private func openArtist() {
+        guard let album, libraryVM.artist(named: album.artist) != nil else { return }
+        router.open(.artist(album.artist))
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -325,12 +332,13 @@ extension Collection {
     }
 }
 
-final class AlbumDetailHeaderView: UIView {
+final class AlbumDetailHeaderView: UIView, ZoomArtworkProviding {
     var onPlay: (() -> Void)?
     var onShuffle: (() -> Void)?
     var onArtist: (() -> Void)?
 
     private let artworkView = UIImageView()
+    var zoomArtworkView: UIView { artworkView }
     private let artworkShadow = UIView()
     private let titleLabel = UILabel()
     private let artistButton = UIButton(type: .system)
@@ -756,7 +764,7 @@ final class CollectionSplitController<Page: SplitCollectionPage>: UIViewControll
 /// bottom edge mirrored and blurred, melting into the page color; the title
 /// and Play / Shuffle sit on that extension. Pulling down stretches the
 /// artwork.
-final class FullScreenArtworkHeaderView: UIView {
+final class FullScreenArtworkHeaderView: UIView, ZoomArtworkProviding {
     /// In its own column: a scroll over it (the trackpad, a wheel) scrolls
     /// the songs beside it.
     weak var scrollTarget: UIScrollView?
@@ -791,6 +799,7 @@ final class FullScreenArtworkHeaderView: UIView {
 
     private let artworkContainer = UIView()
     private let artworkView = UIImageView()
+    var zoomArtworkView: UIView { artworkView }
     /// On a page wider than tall, the artwork stays whole and square in the
     /// middle; its edges carry on to the sides mirrored and blurred, and the
     /// sharp artwork melts into them.
@@ -1077,7 +1086,10 @@ final class FullScreenArtworkHeaderView: UIView {
         let artworkChanged = artwork?.cacheKey != self.artwork?.cacheKey || self.artwork == nil
         self.artwork = artwork
         self.placeholderSymbol = placeholderSymbol
-        if artworkChanged { loadArtwork() }
+        // Before its first layout the width is unknown: the artwork waits for
+        // it rather than being decoded twice, at a guessed size and then at
+        // the right one.
+        if artworkChanged, loadedWidth > 0 { loadArtwork() }
         titleLabel.text = title
 
         var configuration = subtitleButton.configuration ?? .plain()
@@ -1100,6 +1112,22 @@ final class FullScreenArtworkHeaderView: UIView {
         loadExtension()
     }
 
+    private final class RenderedExtension {
+        let image: UIImage?
+        let backdrop: UIImage?
+        init(image: UIImage?, backdrop: UIImage?) {
+            self.image = image
+            self.backdrop = backdrop
+        }
+    }
+
+    /// The last pages' extensions: small, blurred images.
+    private static let renderedExtensions: NSCache<NSString, RenderedExtension> = {
+        let cache = NSCache<NSString, RenderedExtension>()
+        cache.countLimit = 12
+        return cache
+    }()
+
     /// Builds the extension from the decoded artwork, off the main thread.
     private func loadExtension() {
         extensionTask?.cancel()
@@ -1119,6 +1147,13 @@ final class FullScreenArtworkHeaderView: UIView {
         let overlap = Self.overlap
         let atLeading = sideExtension > 0
         renderedSideMode = atLeading
+        // A page opened again shows it from its first frame.
+        let renderedKey = "\(key)|\(size.width)x\(size.height)|\(pageWidth)|\(artworkHeight)|\(atLeading)|\(points)" as NSString
+        if let rendered = Self.renderedExtensions.object(forKey: renderedKey) {
+            extensionView.image = rendered.image
+            backdropView.image = rendered.backdrop
+            return
+        }
         extensionTask = Task { [weak self] in
             guard let image = await ArtworkImageCache.shared.image(for: artwork, points: points) else { return }
             let (backdrop, rendered) = await Task.detached(priority: .userInitiated) {
@@ -1132,6 +1167,7 @@ final class FullScreenArtworkHeaderView: UIView {
                 }
                 return (backdrop, Self.extensionImage(from: image, backdrop: backdrop, squareAtLeading: atLeading, fitting: size, artworkHeight: artworkHeight, overlap: overlap))
             }.value
+            Self.renderedExtensions.setObject(RenderedExtension(image: rendered, backdrop: backdrop), forKey: renderedKey)
             guard !Task.isCancelled, let self, self.artwork?.cacheKey == key else { return }
             UIView.transition(with: self.extensionView, duration: 0.25, options: .transitionCrossDissolve) {
                 self.extensionView.image = rendered

@@ -3,6 +3,12 @@ import AVFoundation
 import Combine
 import SwiftUI
 
+/// The line being sung (see `PlayerViewModel.lyricLine`).
+@MainActor
+final class LyricLineState: ObservableObject {
+    @Published fileprivate(set) var line: LyricsLine?
+}
+
 @MainActor
 final class PlayerViewModel: ObservableObject {
     let playerService: MusicPlayerService
@@ -25,7 +31,19 @@ final class PlayerViewModel: ObservableObject {
         let id = rawLineIDs[line.id] ?? line.id
         return rawLyrics?.lines.first { $0.id == id }
     }
-    @Published private(set) var currentLyricLine: LyricsLine?
+    /// The line being sung. Kept out of this model's own changes: every
+    /// line re-ran each view observing it (the whole player and the library
+    /// under it) while only the lyrics and their preview show it.
+    let lyricLine = LyricLineState()
+    var currentLyricLine: LyricsLine? {
+        get { lyricLine.line }
+        set { lyricLine.line = newValue }
+    }
+    /// The line being sung right now, even where nothing follows it (the
+    /// player closed): what Siri tells.
+    var lyricLineNow: LyricsLine? {
+        currentLyrics?.line(at: playerService.preciseCurrentTime)
+    }
     @Published private(set) var currentSongHasLRC = false
     /// The current lyrics' AI word by word timings, by line (empty without).
     @Published private(set) var currentWordTimings: [LyricsLine.ID: [WordTiming]] = [:]
@@ -136,6 +154,10 @@ final class PlayerViewModel: ObservableObject {
         // Seeks and coarse ticks re-sync the lyric immediately; the clock below
         // handles the precise line changes in between.
         playerService.$currentTime
+            // Published before it's stored: read right away, a seek still
+            // gave the old time (back to 0:00 at the queue's end, the last
+            // line stayed lit).
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.showPlayer else { return }
                 self.updateCurrentLyric()
@@ -149,11 +171,33 @@ final class PlayerViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // The phone locked on the player: the lines still follow at the
+        // time's pace (back, they're where the song is), not twenty times
+        // a second.
+        NowPlayingVisibility.shared.$isAppShown
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateLyricsClock() }
+            .store(in: &cancellables)
+
+        // Closed, the line isn't followed: it's brought up to date as the
+        // player starts showing, before its first frame (paused, it showed
+        // the line the player was closed on; playing, it changed mid-opening).
+        NowPlayingVisibility.shared.$isVisible
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { [weak self] _ in self?.updateCurrentLyric() }
+            .store(in: &cancellables)
+
         // The current song's lyrics path can change (association, LRCLIB).
         libraryService.$songs
             .sink { [weak self] songs in
                 guard let self, let current = self.currentSong,
                       let updated = songs.first(where: { $0.id == current.id }) else { return }
+                // Any song's change republishes the library: the whole
+                // player only hears of it when this one changed.
+                guard !updated.hasSameContent(as: current) else { return }
                 let lyricsChanged = updated.lrcFilePath != current.lrcFilePath
                 self.currentSong = updated
                 if lyricsChanged {
@@ -184,7 +228,10 @@ final class PlayerViewModel: ObservableObject {
         currentSong = song.flatMap { libraryService.song(withID: $0.id) } ?? song
         loadLyrics(for: currentSong)
         trackedSong = currentSong
-        if isPlaying, currentSong != nil { segmentStart = Date() }
+        if isPlaying, let currentSong {
+            segmentStart = Date()
+            ListenBrainzService.songStarted(currentSong)
+        }
         recordRecentlyPlayedCollection()
     }
 
@@ -194,6 +241,7 @@ final class PlayerViewModel: ObservableObject {
         if isPlaying {
             if trackedSong == nil { trackedSong = currentSong }
             segmentStart = Date()
+            if let currentSong { ListenBrainzService.songStarted(currentSong) }
         } else if let start = segmentStart {
             listenedSeconds += Date().timeIntervalSince(start)
             segmentStart = nil
@@ -291,9 +339,33 @@ final class PlayerViewModel: ObservableObject {
 
     /// Rewrites one line of the current song's LRC file (an AI transcript's
     /// mistake), keeping its timestamps; word timings of that line go.
-    func correctLyricLine(_ line: LyricsLine, to text: String) {
+    @discardableResult
+    func correctLyricLine(_ line: LyricsLine, to text: String, refine: Bool = true) -> LyricsReplacement? {
+        let oldText = (rawLine(for: line) ?? line).text
+        guard applyLineCorrection(line, to: text, refine: refine) else { return nil }
+        // The same mistake elsewhere: offered for all of the other lines.
+        guard let (from, to) = LyricsReplacement.change(from: oldText, to: text), let lines = rawLyrics?.lines else { return nil }
+        let count = lines.filter { LyricsReplacement.ranges(of: from, in: $0.text).isEmpty == false }.count
+        return count > 0 ? LyricsReplacement(old: from, new: to, count: count) : nil
+    }
+
+    /// Puts the correction in every other line with the same words. Word
+    /// timings are carried or spread over each line, without asking Mistral
+    /// again for each.
+    func replaceInLyrics(_ replacement: LyricsReplacement) {
+        var done = 0
+        while done < 500, let lines = rawLyrics?.lines,
+              let line = lines.first(where: { !LyricsReplacement.ranges(of: replacement.old, in: $0.text).isEmpty }) {
+            let text = replacement.applied(to: line.text)
+            guard text != line.text, applyLineCorrection(line, to: text, refine: false) else { return }
+            done += 1
+        }
+    }
+
+    @discardableResult
+    private func applyLineCorrection(_ line: LyricsLine, to text: String, refine: Bool) -> Bool {
         guard let song = currentSong, let url = libraryService.resolvedLyricsURL(for: song),
-              let content = try? String(contentsOf: url, encoding: .utf8) else { return }
+              let content = try? String(contentsOf: url, encoding: .utf8) else { return false }
         // A line cut by a mark: the file's whole line, rewritten as a whole.
         let line = rawLine(for: line) ?? line
         let oldLyrics = rawLyrics
@@ -318,17 +390,19 @@ final class PlayerViewModel: ObservableObject {
             let distance = times.map { min(abs($0 - line.time), abs($0 - (line.time + (rawLyrics?.offset ?? 0)))) }.min() ?? .infinity
             if best == nil || distance < best!.distance { best = (index, distance, prefix) }
         }
-        guard let best else { return }
+        guard let best else { return false }
         rows[best.index] = best.prefix + text
         let updated = rows.joined(separator: "\n")
-        guard (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil else { return }
+        guard (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil else { return false }
+        if let oldLyrics { LyricsMarks.lineCorrected(line, to: text, in: oldLyrics, for: song.id) }
         if !LyricsGenerator.isGenerated(storedPath: song.lrcFilePath) {
             libraryService.writeSourceLyrics(updated, fileName: url.lastPathComponent)
         }
         if let oldLyrics, !oldTimings.isEmpty {
-            carryWordSync(from: oldLyrics, timings: oldTimings, source: oldSource, editing: line, song: song, url: url)
+            carryWordSync(from: oldLyrics, timings: oldTimings, source: oldSource, editing: line, song: song, url: url, refine: refine)
         }
         loadLyrics(for: song)
+        return true
     }
 
     fileprivate func loadLyrics(for song: Song?) {
@@ -414,6 +488,7 @@ final class PlayerViewModel: ObservableObject {
     /// change on the beat rather than up to 250 ms late.
     private func updateLyricsClock() {
         let shouldRun = showPlayer && isPlaying && currentLyrics?.lines.isEmpty == false
+            && NowPlayingVisibility.shared.isAppShown
         guard shouldRun != (lyricsClock != nil) else { return }
         lyricsClock?.invalidate()
         lyricsClock = nil
@@ -457,6 +532,7 @@ final class PlayerViewModel: ObservableObject {
         }
         WordSyncStore.delete(for: song.id)
         LyricsSingerStore.delete(for: song.id)
+        LyricsMarks.clear(for: song.id)
         if candidate.isSynced, let lyrics = LRCParser.parse(url: destination), lyrics.hasTimedLyrics {
             // The parsed lines matched back to the source's by time and text.
             let source = candidate.fileLines
@@ -500,7 +576,7 @@ extension PlayerViewModel {
     /// Keeps word timings through a corrected line: a respelled or similar
     /// word takes its old timing, a few new words fit around the kept ones,
     /// and a line rewritten too much is synced again from its own audio.
-    fileprivate func carryWordSync(from oldLyrics: LRCLyrics, timings: [LyricsLine.ID: [WordTiming]], source: String?, editing line: LyricsLine, song: Song, url: URL) {
+    fileprivate func carryWordSync(from oldLyrics: LRCLyrics, timings: [LyricsLine.ID: [WordTiming]], source: String?, editing line: LyricsLine, song: Song, url: URL, refine: Bool) {
         guard let newLyrics = LRCParser.parse(url: url), newLyrics.lines.count == oldLyrics.lines.count,
               let index = oldLyrics.lines.firstIndex(where: { $0.id == line.id }) else { return }
         var lines = oldLyrics.lines.map { timings[$0.id] ?? [] }
@@ -515,7 +591,7 @@ extension PlayerViewModel {
             }
         }
         try? WordSyncStore.save(lines, for: song.id, lyrics: newLyrics, source: source)
-        if let resync { resyncLine(index, of: song, lyrics: newLyrics, span: resync) }
+        if let resync { resyncLine(index, of: song, lyrics: newLyrics, span: resync, refine: refine) }
     }
 
     nonisolated static func carriedTimings(oldText: String, old: [WordTiming], newText: String) -> [WordTiming]? {
@@ -556,7 +632,7 @@ extension PlayerViewModel {
 
     /// Mistral hears just this line again; without AI, or if it hears
     /// something else, its words are spread over the line's old span.
-    private func resyncLine(_ index: Int, of song: Song, lyrics: LRCLyrics, span: (start: TimeInterval, end: TimeInterval)) {
+    private func resyncLine(_ index: Int, of song: Song, lyrics: LRCLyrics, span: (start: TimeInterval, end: TimeInterval), refine: Bool) {
         let line = lyrics.lines[index]
         let weights = LyricWords.ranges(in: line.text).map { line.text.distance(from: $0.lowerBound, to: $0.upperBound) }
         let fallback = WordSyncGenerator.lineTimings(words: weights, anchors: weights.map { _ in nil }, lineStart: span.start, lineEnd: span.end)
@@ -569,7 +645,7 @@ extension PlayerViewModel {
             try? WordSyncStore.save(lines, for: song.id, lyrics: lyrics, source: WordSyncStore.source(for: song.id))
             if currentSong?.id == song.id { loadLyrics(for: song) }
         }
-        guard AIFeatures.isAvailable, let key = AIFeatures.apiKey else { return store(fallback) }
+        guard refine, AIFeatures.isAvailable, let key = AIFeatures.apiKey else { return store(fallback) }
         store(fallback) // shown right away, refined when Mistral answers
         let offset = lyrics.offset
         let from = max(0, span.start - offset - 1), to = span.end - offset + 1
@@ -657,5 +733,52 @@ enum ReplayedLines {
         var all = all()
         for (line, count) in counts { all[line] = max(all[line] ?? 0, count) }
         UserDefaults.standard.set(all, forKey: key)
+    }
+}
+
+// MARK: - Same correction elsewhere
+
+/// A corrected fragment of a line, found in other lines too.
+struct LyricsReplacement: Equatable {
+    let old: String
+    let new: String
+    /// Other lines with it.
+    let count: Int
+
+    /// The words that changed, whole: "Kramer" → "Cry more".
+    static func change(from old: String, to new: String) -> (String, String)? {
+        let a = old.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let b = new.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        var prefix = 0
+        while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < a.count - prefix, suffix < b.count - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] { suffix += 1 }
+        let from = a[prefix..<(a.count - suffix)].joined(separator: " ")
+        let to = b[prefix..<(b.count - suffix)].joined(separator: " ")
+        // Nothing taken out (only added), or the same words in other case.
+        guard from.contains(where: { $0.isLetter || $0.isNumber }), from.lowercased() != to.lowercased() else { return nil }
+        // Already in the new text: replacing it again would never end.
+        guard ranges(of: from, in: to).isEmpty else { return nil }
+        return (from, to)
+    }
+
+    /// Where the words are in a line, whole and in any case.
+    static func ranges(of words: String, in text: String) -> [Range<String.Index>] {
+        let pattern = #"(?<![\p{L}\p{N}])"# + NSRegularExpression.escapedPattern(for: words) + #"(?![\p{L}\p{N}])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
+    }
+
+    /// The line with each one replaced; a capital first letter stays.
+    func applied(to text: String) -> String {
+        var result = text
+        for range in Self.ranges(of: old, in: text).reversed() {
+            var replacement = new
+            if text[range].first?.isUppercase == true, let first = replacement.first, first.isLowercase {
+                replacement = first.uppercased() + replacement.dropFirst()
+            }
+            result.replaceSubrange(range, with: replacement)
+        }
+        return result
     }
 }

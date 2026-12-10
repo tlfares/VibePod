@@ -73,6 +73,8 @@ enum LibraryRoute: Hashable {
     case collectionAlbums(SongCollection)
     /// A Home carousel in full.
     case homeSection(HomeSection)
+    /// A page of the ListenBrainz stats.
+    case listenBrainz(ListenBrainzRoute)
 
     var zoomSourceID: String? {
         switch self {
@@ -198,6 +200,11 @@ final class AppRouter: ObservableObject {
         } else {
             paths[selectedTab, default: []].append(route)
         }
+    }
+
+    /// Builds `route`'s page ahead of an `open` that's about to come.
+    func prepare(_ route: LibraryRoute) {
+        navigators[selectedTab]?.controller?.prepare(route)
     }
 
     /// Pops the current tab's top page.

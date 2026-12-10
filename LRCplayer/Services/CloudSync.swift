@@ -65,6 +65,9 @@ protocol SyncDomain: AnyObject {
     /// Both sides changed the part: their merge, or nil when the latest
     /// change wins.
     func merge(section: String, local: Data, remote: Data) -> Data?
+    /// False for a part this version doesn't know (a newer one wrote it):
+    /// its snapshot leaves it out, which doesn't mean it was deleted.
+    func knows(section: String) -> Bool
     func beginApplying()
     func endApplying()
 }
@@ -73,6 +76,7 @@ extension SyncDomain {
     var propagatesDeletion: Bool { true }
     func remove(_ name: String) {}
     func merge(section: String, local: Data, remote: Data) -> Data? { nil }
+    func knows(section: String) -> Bool { true }
     func beginApplying() {}
     func endApplying() {}
 }
@@ -427,6 +431,8 @@ final class CloudSync: ObservableObject {
     /// The library as last seen, to tell which songs changed.
     private var seenSongs: [UUID: Song] = [:]
     private var seenSummaries: [UUID: LyricsSummaries.Entry] = [:]
+    /// The synced settings as last seen (`settingsMayHaveChanged`).
+    private var settingsFingerprint: NSDictionary?
     /// Documents as sent, by name, until iCloud confirms them.
     private var sentDocs: [String: SyncDoc] = [:]
     private var scanTimer: Timer?
@@ -619,7 +625,6 @@ final class CloudSync: ObservableObject {
         let watched: [(Notification.Name, String)] = [
             (ListeningStatsService.historyDidChange, "history"),
             (ImportedHistory.didChange, "import"),
-            (UserDefaults.didChangeNotification, "settings"),
             (AIFeatures.didChangeNotification, "secrets"),
             (MusicVideoFeature.didChangeNotification, "secrets"),
         ]
@@ -630,6 +635,12 @@ final class CloudSync: ObservableObject {
                 .sink { [weak self] _ in self?.scheduleScan(prefix) }
                 .store(in: &cancellables)
         }
+        // The playback position is saved every few seconds while a song
+        // plays: only a change to a synced setting is worth a scan.
+        center.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.settingsMayHaveChanged() }
+            .store(in: &cancellables)
         // A song's marks or word timings: that song only.
         for name in [LyricsMarks.didChangeNotification, WordSyncStore.didChangeNotification] {
             center.publisher(for: name)
@@ -772,6 +783,14 @@ final class CloudSync: ObservableObject {
 
     /// Looks again at a whole kind of data (all of it with nil) a few
     /// seconds from now.
+    private func settingsMayHaveChanged() {
+        guard engine != nil, isActive else { return }
+        let fingerprint = SettingsSyncDomain.fingerprint()
+        guard settingsFingerprint?.isEqual(fingerprint) != true else { return }
+        settingsFingerprint = fingerprint
+        scheduleScan("settings")
+    }
+
     func scheduleScan(_ prefix: String?, delay: TimeInterval = 6) {
         guard engine != nil, isActive else { return }
         if let prefix { pendingScan.insert(prefix) } else { pendingScan = Set(domains.keys) }
@@ -922,7 +941,7 @@ final class CloudSync: ObservableObject {
             }
             if !first {
                 for (section, known) in base.sections where snapshot.sections[section] == nil {
-                    if snapshot.skipped.contains(section) || known.data == SyncValue.null {
+                    if snapshot.skipped.contains(section) || known.data == SyncValue.null || !domain.knows(section: section) {
                         mine.sections[section] = known
                     } else {
                         mine.sections[section] = SyncSection(data: SyncValue.null, modified: now, author: deviceID)

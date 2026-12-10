@@ -849,7 +849,7 @@ private struct CoverFlowCollection: UIViewRepresentable {
         private var slideLink: CADisplayLink?
         private var slideStart: (offset: CGFloat, time: CFTimeInterval) = (0, 0)
         private var slideTarget: CGFloat = 0
-        private let slideDuration: CFTimeInterval = 0.24
+        private let slideDuration: CFTimeInterval = 0.2
 
         /// Quicker than `setContentOffset(animated:)`, which also lingered
         /// before telling it had ended, so the page opened late.
@@ -865,10 +865,22 @@ private struct CoverFlowCollection: UIViewRepresentable {
 
         @objc private func stepSlide() {
             guard let view = collectionView else { stopSlide(); return }
+            // Core Animation has the rest; the link only keeps 120 Hz.
+            guard !isSettling else { return }
             let t = min((CACurrentMediaTime() - slideStart.time) / slideDuration, 1)
             let eased = 1 - pow(1 - t, 3)
-            view.contentOffset.x = slideStart.offset + (slideTarget - slideStart.offset) * eased
-            guard t >= 1 else { return }
+            let x = slideStart.offset + (slideTarget - slideStart.offset) * eased
+            if let index = pendingOpen, let entry = entries[safe: index], entry.open == nil,
+               let layout = view.collectionViewLayout as? CoverFlowLayout,
+               abs(slideTarget - x) <= layout.step / 2, abs(slideTarget - x) > 1, t < 1 {
+                settle(view, at: t, from: x, opening: entry, index: index)
+                return
+            }
+            // The ease-out's last frames barely move the covers: it lands
+            // there, and the page opens that much sooner.
+            let landed = t >= 1 || abs(slideTarget - x) < 1
+            view.contentOffset.x = landed ? slideTarget : x
+            guard landed else { return }
             stopSlide()
             guard let index = pendingOpen, index == centered, let entry = entries[safe: index] else { return }
             pendingOpen = nil
@@ -883,15 +895,67 @@ private struct CoverFlowCollection: UIViewRepresentable {
             slideLink = nil
         }
 
+        private var isSettling = false
+
+        /// The slide's last half cover, played by Core Animation while the
+        /// page builds on the main thread. Every cover then moves along one
+        /// straight stretch of its path and none passes another, so
+        /// Core Animation's in-betweens are the ones the layout gives.
+        private func settle(_ view: UICollectionView, at t: CGFloat, from x: CGFloat, opening entry: CoverFlowEntry, index: Int) {
+            isSettling = true
+            let flow = view as? CoverFlowView
+            flow?.isSettling = true
+            UIView.performWithoutAnimation {
+                view.contentOffset.x = x
+                view.layoutIfNeeded()
+            }
+            // The same ease-out, carried on to where the link's slide
+            // stopped (within a point), as one cubic: its curve exactly.
+            let distance = abs(slideTarget - slideStart.offset)
+            let end = 1 - pow(1 / max(distance, 1), 1.0 / 3)
+            let u = (1 - end) / max(1 - t, 0.001)
+            let k = 1 - u
+            let span = 1 - u * u * u
+            let startSlope = 3 * k / span, endSlope = 3 * u * u * k / span
+            let timing = UICubicTimingParameters(
+                controlPoint1: CGPoint(x: 1.0 / 3, y: startSlope / 3),
+                controlPoint2: CGPoint(x: 2.0 / 3, y: 1 - endSlope / 3)
+            )
+            let duration = max((end - t) * slideDuration, 0.04)
+            let animator = UIViewPropertyAnimator(duration: duration, timingParameters: timing)
+            let target = slideTarget
+            animator.addAnimations {
+                view.contentOffset.x = target
+                view.layoutIfNeeded()
+            }
+            animator.addCompletion { [weak self] _ in
+                flow?.isSettling = false
+                guard let self else { return }
+                self.isSettling = false
+                self.stopSlide()
+                view.setNeedsLayout()
+                view.layoutIfNeeded()
+                guard self.pendingOpen == index, self.centered == index else { return }
+                self.pendingOpen = nil
+                self.open(entry)
+            }
+            animator.startAnimation()
+            // Off to the render server before the build holds the main thread.
+            CATransaction.flush()
+            services?.router.prepare(entry.route)
+        }
+
         private func open(_ entry: CoverFlowEntry) {
-            (collectionView as? CoverFlowView)?.noteOpening()
+            let flow = collectionView as? CoverFlowView
+            flow?.noteOpening()
             if let open = entry.open { open() } else { services?.router.open(entry.route) }
+            flow?.followOpening()
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             // A swipe never opens anything.
             pendingOpen = nil
-            stopSlide()
+            if !isSettling { stopSlide() }
         }
 
         func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
@@ -981,6 +1045,10 @@ private final class CoverFlowView: UICollectionView {
     private let glowBand = CAGradientLayer()
     private let glowFade = CAGradientLayer()
     var glows = true { didSet { if glows != oldValue { setNeedsLayout() } } }
+    /// The covers are still landing, moved by Core Animation: the model
+    /// says they're still, so the stand-in would show over a cover not yet
+    /// under it.
+    var isSettling = false
 
     override init(frame: CGRect, collectionViewLayout layout: UICollectionViewLayout) {
         super.init(frame: frame, collectionViewLayout: layout)
@@ -990,6 +1058,17 @@ private final class CoverFlowView: UICollectionView {
         standInHost.isUserInteractionEnabled = false
         standInHost.onChange = { [weak self] in self?.setNeedsLayout() }
         standInHost.onRemove = { [weak self] in self?.isOpening = false }
+        // Opening, UIKit lays a second copy of the growing page here, under
+        // its own, and fades its own in over it; this one came out darker,
+        // and for a tenth of a second the cover dimmed as if pressed. The
+        // cover itself is under it the whole time, so it can go.
+        standInHost.onAdd = { [weak self] view in
+            guard let self, view !== self.standIn, self.isOpening else { return }
+            view.isHidden = true
+        }
+        NotificationCenter.default.addObserver(forName: .zoomWillClose, object: standIn, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteClosing() }
+        }
         standInHost.layer.zPosition = 10_000
         standInHost.addSubview(standIn)
         addSubview(standInHost)
@@ -1013,11 +1092,52 @@ private final class CoverFlowView: UICollectionView {
     /// A page is opening from the stand-in.
     func noteOpening() {
         isOpening = true
-        // A page opened without a zoom never adds anything to wait for.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, !self.standInHost.subviews.contains(where: { $0 !== self.standIn }) else { return }
-            self.isOpening = false
+        // Whatever happened to the zoom, the page is up by then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.isOpening else { return }
+            self.endOpening()
         }
+    }
+
+    /// Ends the opening with the zoom. UIKit keeps its copy here while the
+    /// page is up and flies the page back in it: still hidden, the page
+    /// landed unseen; still opening, the cover showed under its flight.
+    func followOpening() {
+        var responder: UIResponder? = self
+        while let next = responder?.next, !(next is UIViewController) { responder = next }
+        guard let coordinator = (responder?.next as? UIViewController)?.navigationController?.transitionCoordinator else { return }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.endOpening()
+        }
+    }
+
+    /// A page is closing into the stand-in. Swiped back, UIKit lays its
+    /// views around it only once the finger lets go: till then the cover
+    /// showed in its spot under the page coming back to it.
+    private var isClosing = false
+
+    private func noteClosing() {
+        isOpening = false
+        isClosing = true
+        setNeedsLayout()
+        var responder: UIResponder? = self
+        while let next = responder?.next, !(next is UIViewController) { responder = next }
+        let end = { [weak self] in
+            guard let self, self.isClosing else { return }
+            self.isClosing = false
+            self.setNeedsLayout()
+        }
+        if let coordinator = (responder?.next as? UIViewController)?.navigationController?.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in end() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { end() }
+        }
+    }
+
+    private func endOpening() {
+        isOpening = false
+        for view in standInHost.subviews where view !== standIn { view.isHidden = false }
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
@@ -1043,7 +1163,7 @@ private final class CoverFlowView: UICollectionView {
             standIn.alpha = resting == nil ? 0 : 1
             // While the page flies back the spot stays empty, as the zoom
             // hides the stand-in; the cover shows once the page has landed.
-            let landing = resting != nil && !isOpening && standInHost.subviews.contains { $0 !== standIn }
+            let landing = resting != nil && !isOpening && (isClosing || standInHost.subviews.contains { $0 !== standIn })
             for case let cell as CoverFlowCell in visibleCells {
                 cell.cover.isHidden = landing && cell === resting
             }
@@ -1079,7 +1199,7 @@ private final class CoverFlowView: UICollectionView {
 
     /// The centered cover, while the covers are still.
     private var restingCell: CoverFlowCell? {
-        guard !isDragging, !isDecelerating, let layout = collectionViewLayout as? CoverFlowLayout else { return nil }
+        guard !isSettling, !isDragging, !isDecelerating, let layout = collectionViewLayout as? CoverFlowLayout else { return nil }
         let index = (contentOffset.x / layout.step).rounded()
         guard abs(contentOffset.x - index * layout.step) < 0.5 else { return nil }
         return cellForItem(at: IndexPath(item: Int(index), section: 0)) as? CoverFlowCell
@@ -1090,7 +1210,12 @@ private final class CoverFlowView: UICollectionView {
 private final class StandInHost: UIView {
     var onChange: () -> Void = {}
     var onRemove: () -> Void = {}
-    override func didAddSubview(_ subview: UIView) { super.didAddSubview(subview); onChange() }
+    var onAdd: (UIView) -> Void = { _ in }
+    override func didAddSubview(_ subview: UIView) {
+        super.didAddSubview(subview)
+        onAdd(subview)
+        onChange()
+    }
     override func willRemoveSubview(_ subview: UIView) {
         super.willRemoveSubview(subview)
         // Captures the callbacks, not self: this also runs while the host

@@ -6,7 +6,9 @@ struct PlaylistDetailView: View {
     let playlistID: UUID
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @State private var isEditing = false
     @State private var showDeleteConfirmation = false
     @State private var refreshReview: RefreshReviewItem?
@@ -264,7 +266,17 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
     private let libraryVM: LibraryViewModel
     private let playerVM: PlayerViewModel
     private let router: AppRouter
-    private let headerView = PlaylistDetailHeaderView()
+    /// Never shown while pages open on their artwork: built only if asked.
+    private var compactHeader: PlaylistDetailHeaderView?
+    private var headerView: PlaylistDetailHeaderView {
+        if let compactHeader { return compactHeader }
+        let header = PlaylistDetailHeaderView()
+        header.onPlay = { [weak self] in self?.fullScreenHeader.onPlay?() }
+        header.onShuffle = { [weak self] in self?.fullScreenHeader.onShuffle?() }
+        header.setShuffle(isOn: playerVM.shuffleMode == .on)
+        compactHeader = header
+        return header
+    }
     private let fullScreenHeader = FullScreenArtworkHeaderView()
     private var isFullScreen = CollectionHeaderStyle.isFullScreen
     private var activeHeader: UIView { isFullScreen ? fullScreenHeader : headerView }
@@ -355,14 +367,12 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         ])
         filterRow.onSelect = { [weak self] index in self?.selectFilter(index) }
 
-        headerView.onPlay = play
-        headerView.onShuffle = shuffle
         fullScreenHeader.onPlay = play
         fullScreenHeader.onShuffle = shuffle
         playerVM.$shuffleMode.removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] mode in
-                self?.headerView.setShuffle(isOn: mode == .on)
+                self?.compactHeader?.setShuffle(isOn: mode == .on)
                 self?.fullScreenHeader.setShuffle(isOn: mode == .on)
             }
             .store(in: &cancellables)
@@ -575,7 +585,7 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         guard !isSplit else { return }
         let header = activeHeader
         guard header.superview !== headerContainer else { return }
-        [headerView, fullScreenHeader].forEach { if $0 !== header { $0.removeFromSuperview() } }
+        for view in [compactHeader, fullScreenHeader] as [UIView?] where view !== header { view?.removeFromSuperview() }
         header.translatesAutoresizingMaskIntoConstraints = false
         headerContainer.insertSubview(header, at: 0)
         NSLayoutConstraint.activate([
@@ -747,11 +757,12 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
     }
 }
 
-final class PlaylistDetailHeaderView: UIView {
+final class PlaylistDetailHeaderView: UIView, ZoomArtworkProviding {
     var onPlay: (() -> Void)?
     var onShuffle: (() -> Void)?
 
     private let artworkView = UIImageView()
+    var zoomArtworkView: UIView { artworkView }
     private let artworkShadow = UIView()
     private let nameLabel = UILabel()
     private let detailLabel = UILabel()

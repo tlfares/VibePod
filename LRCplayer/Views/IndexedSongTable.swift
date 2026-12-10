@@ -168,19 +168,51 @@ final class SongTableCell: UITableViewCell {
 /// Animated "now playing" glyph shared by every UIKit song list.
 @MainActor
 enum NowPlayingIndicator {
+    /// The glyphs playing now: they rest while the full-screen player
+    /// covers them (they kept the screen redrawing under it).
+    private static let playing = NSHashTable<UIImageView>.weakObjects()
+    private static var coverWatch: AnyCancellable?
+
     static func apply(to imageView: UIImageView, isCurrent: Bool, isPlaying: Bool, tint: UIColor = AppTint.current.uiColor) {
         imageView.isHidden = !isCurrent
         imageView.tintColor = tint
         guard isCurrent else {
+            playing.remove(imageView)
             imageView.removeAllSymbolEffects()
             return
         }
         imageView.image = UIImage(systemName: isPlaying ? "waveform" : "speaker.fill")
         if isPlaying {
-            imageView.addSymbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
+            playing.add(imageView)
+            watchCover()
+            animate(imageView, covered: NowPlayingVisibility.shared.coversApp)
         } else {
+            playing.remove(imageView)
             imageView.removeAllSymbolEffects()
         }
+    }
+
+    private static func animate(_ imageView: UIImageView, covered: Bool) {
+        if covered {
+            imageView.removeAllSymbolEffects()
+        } else {
+            imageView.addSymbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
+        }
+    }
+
+    private static func watchCover() {
+        guard coverWatch == nil else { return }
+        coverWatch = NowPlayingVisibility.shared.$coversApp
+            .removeDuplicates()
+            .dropFirst()
+            // Published before it's stored.
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                MainActor.assumeIsolated {
+                    let covered = NowPlayingVisibility.shared.coversApp
+                    for imageView in playing.allObjects { animate(imageView, covered: covered) }
+                }
+            }
     }
 }
 

@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import ImageIO
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -67,7 +69,91 @@ enum ArtworkStore {
         cache.setObject(data as NSData, forKey: id as NSUUID, cost: data.count)
         let url = fileURL(for: id)
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        try? data.write(to: url, options: .atomic)
+        // The album's other songs often have the very same cover: one file
+        // on disk for all of them.
+        let shared = sharedURL(for: data)
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: shared.path) {
+            try? manager.createDirectory(at: sharedDirectory, withIntermediateDirectories: true)
+            try? data.write(to: shared, options: .atomic)
+        }
+        if (try? manager.linkItem(at: shared, to: url)) == nil {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    // MARK: Shared files
+
+    /// One file per distinct cover, each song's a hard link to it: removing
+    /// or replacing a song's only unlinks its own name.
+    private static let sharedDirectory = directory.appendingPathComponent("Shared", isDirectory: true)
+
+    private static func sharedURL(for data: Data) -> URL {
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return sharedDirectory.appendingPathComponent(digest).appendingPathExtension("jpg")
+    }
+
+    private static let sharingKey = "ArtworkStore.sharedCopies.v1"
+
+    /// Once, covers saved as copies of each other become one file; then, at
+    /// each launch, covers no song uses any more are let go. In the
+    /// background, a file at a time.
+    static func tidyInBackground() {
+        DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 20) {
+            if !UserDefaults.standard.bool(forKey: sharingKey) {
+                shareCopies()
+                UserDefaults.standard.set(true, forKey: sharingKey)
+            }
+            dropUnusedShared()
+        }
+    }
+
+    private static func shareCopies() {
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
+        try? manager.createDirectory(at: sharedDirectory, withIntermediateDirectories: true)
+        for name in names where name.hasSuffix(".jpg") {
+            autoreleasepool {
+                let url = directory.appendingPathComponent(name)
+                guard let file = fileNumber(of: url), let data = try? Data(contentsOf: url), !data.isEmpty else { return }
+                let shared = sharedURL(for: data)
+                lock.lock()
+                defer { lock.unlock() }
+                // Replaced or removed meanwhile: left as it is.
+                guard fileNumber(of: url) == file else { return }
+                if !manager.fileExists(atPath: shared.path) {
+                    // The first of its kind becomes the shared one.
+                    try? manager.linkItem(at: url, to: shared)
+                    return
+                }
+                guard fileNumber(of: shared) != file,
+                      (try? Data(contentsOf: shared)) == data else { return }
+                let temporary = directory.appendingPathComponent(".\(name).link")
+                try? manager.removeItem(at: temporary)
+                guard (try? manager.linkItem(at: shared, to: temporary)) != nil else { return }
+                if rename(temporary.path, url.path) != 0 {
+                    try? manager.removeItem(at: temporary)
+                }
+            }
+        }
+    }
+
+    /// Shared covers whose every song is gone.
+    private static func dropUnusedShared() {
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: sharedDirectory.path) else { return }
+        for name in names {
+            let url = sharedDirectory.appendingPathComponent(name)
+            lock.lock()
+            if let links = (try? manager.attributesOfItem(atPath: url.path))?[.referenceCount] as? Int, links <= 1 {
+                try? manager.removeItem(at: url)
+            }
+            lock.unlock()
+        }
+    }
+
+    private static func fileNumber(of url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? Int
     }
 
     /// Legacy-JSON migration: remember that an embedded artwork was seen, cache
@@ -95,12 +181,12 @@ enum ArtworkStore {
         return data
     }
 
-    /// A cover the user picked: replaces whatever was stored.
+    /// Replaces whatever was stored (a server's newer cover).
     static func replace(_ data: Data, for id: UUID) {
         replace(data, for: [id])
     }
 
-    /// One cover for several songs (an album), announced once.
+    /// One cover for several songs, announced once.
     static func replace(_ data: Data, for ids: [UUID]) {
         for id in ids {
             discard(id)
@@ -109,9 +195,111 @@ enum ArtworkStore {
         announce(ids)
     }
 
+    /// A cover picked (or taken away, `nil`) by hand: the song's own is set
+    /// aside the first time, to be put back (see `restore`).
+    static func replaceByHand(_ data: Data?, for ids: [UUID]) {
+        for id in ids {
+            keepOriginal(of: id)
+            discard(id)
+            if let data { store(data, for: id) }
+        }
+        announce(ids)
+    }
+
+    /// The song gone (or imported anew): its cover, and the one set aside.
     static func remove(for id: UUID) {
         discard(id)
+        try? FileManager.default.removeItem(at: originalURL(for: id))
         announce([id])
+    }
+
+    // MARK: Original covers
+
+    private static let originalsDirectory = directory.appendingPathComponent("Originals", isDirectory: true)
+
+    private static func originalURL(for id: UUID) -> URL {
+        originalsDirectory.appendingPathComponent(id.uuidString).appendingPathExtension("jpg")
+    }
+
+    /// The cover set aside when the song's was first replaced by hand:
+    /// `nil` if it never was, empty if the song had none.
+    static func keptOriginal(for id: UUID) -> Data? {
+        try? Data(contentsOf: originalURL(for: id))
+    }
+
+    private static func keepOriginal(of id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        let original = originalURL(for: id)
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: original.path) else { return }
+        try? manager.createDirectory(at: originalsDirectory, withIntermediateDirectories: true)
+        if manager.fileExists(atPath: fileURL(for: id).path) {
+            try? manager.copyItem(at: fileURL(for: id), to: original)
+        } else {
+            // None of its own: putting it back takes the picked one away.
+            manager.createFile(atPath: original.path, contents: Data())
+        }
+    }
+
+    /// The cover `song` came with, when another is shown in its place: the
+    /// one in its file's metadata (or the Music library's), else the one set
+    /// aside when it was first replaced by hand (empty: it had none). `nil`
+    /// while it still shows its own, which covers replaced before any was
+    /// set aside still find this way.
+    static func originalCover(of song: Song) async -> Data? {
+        var original: Data?
+        switch song.sourceKind {
+        case .appFile: original = await LibraryService.readMetadata(from: song.playableFileURL).artwork
+        case .mediaLibrary: original = song.mediaLibraryPersistentID.flatMap(mediaLibraryArtwork)
+        case .subsonic: break
+        }
+        guard let original = original ?? keptOriginal(for: song.id) else { return nil }
+        let current = data(for: song.id) ?? Data()
+        // The Music library's comes encoded anew: alike is the same.
+        guard original != current, !looksAlike(original, current) else { return nil }
+        return original
+    }
+
+    /// The cover the Music library has for a track, as it's taken at import.
+    private static func mediaLibraryArtwork(_ persistentID: UInt64) -> Data? {
+        guard MPMediaLibrary.authorizationStatus() == .authorized else { return nil }
+        let query = MPMediaQuery.songs()
+        query.addFilterPredicate(MPMediaPropertyPredicate(value: NSNumber(value: persistentID), forProperty: MPMediaItemPropertyPersistentID))
+        return query.items?.first?.artwork?.image(at: CGSize(width: 600, height: 600))?.jpegData(compressionQuality: 0.85)
+    }
+
+    /// Whether two covers show the same picture, whatever their encoding.
+    private static func looksAlike(_ a: Data, _ b: Data) -> Bool {
+        guard let first = tinyPixels(of: a), let second = tinyPixels(of: b) else { return false }
+        let difference = zip(first, second).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        return difference < first.count * 6
+    }
+
+    private static func tinyPixels(of data: Data) -> [UInt8]? {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 64] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        let side = 8
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return drawn ? pixels : nil
+    }
+
+    /// Each song's own cover back (empty: none), the one set aside dropped.
+    static func restore(_ covers: [UUID: Data]) {
+        for (id, data) in covers {
+            discard(id)
+            if !data.isEmpty { store(data, for: id) }
+            try? FileManager.default.removeItem(at: originalURL(for: id))
+        }
+        announce(Array(covers.keys))
     }
 
     private static func discard(_ id: UUID) {
@@ -250,6 +438,18 @@ final class ArtworkImageCache: @unchecked Sendable {
         }
         // A bigger decode already in memory is a perfectly good stand-in.
         for bucket in [192, 384, 600, 900, 1400] where bucket > pixels {
+            if let image = cache.object(forKey: key(for: source, pixels: bucket)) {
+                return image
+            }
+        }
+        return nil
+    }
+
+    /// A smaller decode already in memory, still sharp enough to show for the
+    /// moment the right size takes to decode: better than the placeholder.
+    func interimImage(for source: ArtworkSource, points: CGFloat) -> UIImage? {
+        let pixels = Self.pixelSize(forPoints: points)
+        for bucket in [900, 600, 384, 192, 96] where bucket < pixels && bucket * 3 >= pixels {
             if let image = cache.object(forKey: key(for: source, pixels: bucket)) {
                 return image
             }
@@ -437,6 +637,7 @@ final class ArtworkImageLoader {
     /// Sets the image view's artwork, decoding off the main thread when the
     /// image isn't cached yet. Safe against cell reuse.
     func load(_ source: ArtworkSource?, into imageView: UIImageView, points: CGFloat, placeholder: UIImage? = nil) {
+        let shown = token
         token = source?.cacheKey
         self.imageView = imageView
         request = source.map { ($0, points, placeholder) }
@@ -459,7 +660,13 @@ final class ArtworkImageLoader {
             show(cached)
             return
         }
-        show(nil)
+        // A page zooming open from a cover would otherwise start on the
+        // placeholder and blink once its artwork had decoded.
+        if let interim = ArtworkImageCache.shared.interimImage(for: source, points: points) {
+            show(interim)
+        } else if shown != source.cacheKey || imageView.image == nil {
+            show(nil)
+        }
         let expected = source.cacheKey
         Task { [weak self, weak imageView] in
             let image = await ArtworkImageCache.shared.image(for: source, points: points)

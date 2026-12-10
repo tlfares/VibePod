@@ -139,6 +139,8 @@ final class LyricsGenerator: ObservableObject {
                 let lines = Self.lines(from: words, starts: starts)
                 let content = Self.lrc(lines: lines, for: song)
                 try save(content, for: song, in: library)
+                // A new transcription: marks made on the old one go.
+                LyricsMarks.clear(for: song.id)
                 LyricsSummaries.shared.summarizeSoon(library.song(withID: song.id) ?? song)
                 if Self.wordByWord {
                     let lyrics = LRCParser.parse(content: content)

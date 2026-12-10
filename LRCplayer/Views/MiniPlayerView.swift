@@ -11,12 +11,20 @@ struct MiniPlayerView: View {
     var replicaInline: Bool? = nil
     @EnvironmentObject private var playerVM: PlayerViewModel
     @EnvironmentObject private var libraryVM: LibraryViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @ObservedObject private var morph = NowPlayingMorph.shared
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @Environment(\.colorScheme) private var colorScheme
     @State private var playlistPickerSong: Song?
+    /// Where the swipe that opened the player started: it opens it once.
+    /// Held by reference, so noting it redraws nothing as the card starts.
+    @State private var swipeOpen = SwipeOpen()
+    private final class SwipeOpen {
+        var from: CGPoint?
+    }
 
     private var isReplica: Bool { replicaInline != nil }
     private var showsVideo: Bool {
@@ -100,12 +108,17 @@ struct MiniPlayerView: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: openPlayer)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 12).onEnded { value in
-                // Swipe up opens the player, like Music.
-                guard value.translation.height < -24,
-                      abs(value.translation.height) > abs(value.translation.width) else { return }
-                openPlayer()
-            }
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    // Swipe up opens the player, like Music: as soon as it
+                    // reads as one, not once the finger lifts.
+                    guard swipeOpen.from != value.startLocation,
+                          value.translation.height < -24,
+                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                    swipeOpen.from = value.startLocation
+                    openPlayer()
+                }
+                .onEnded { _ in swipeOpen.from = nil }
         )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             guard !isReplica else { return }
@@ -152,6 +165,8 @@ struct MiniPlayerView: View {
         guard playerVM.currentSong != nil else { return }
         // Tapped while the card is still flying back: grab it.
         if NowPlayingMorph.shared.reopen?() == true { return }
+        // The card starts growing first; the app learns it's open right after.
+        if NowPlayingMorph.shared.open?() == true { return }
         playerVM.showPlayer = true
     }
 }

@@ -1,8 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Another cover for a whole album: an image of yours, or one of the
-/// artist's covers on Spotify. Opened from a song's Info.
+/// Another cover for a whole album: an image of yours, one of the
+/// artist's covers on Spotify, or the songs' own back. Opened from a
+/// song's Info and the album's menu.
 struct AlbumCoverPicker: View {
     let album: Album
     @EnvironmentObject private var libraryVM: LibraryViewModel
@@ -11,6 +12,7 @@ struct AlbumCoverPicker: View {
     private enum Choice: Equatable {
         case image(Data)
         case release(SpotifyRelease)
+        case original
     }
 
     private enum Phase: Equatable {
@@ -30,6 +32,8 @@ struct AlbumCoverPicker: View {
     @State private var showsArtistSearch = false
     @State private var isSaving = false
     @State private var failedToSave = false
+    /// The songs' own covers, where another is shown (empty: none).
+    @State private var originals: [UUID: Data] = [:]
 
     private var albumTitle: String { album.title }
 
@@ -84,6 +88,7 @@ struct AlbumCoverPicker: View {
             }
             .sensoryFeedback(.selection, trigger: choice)
             .task { await findArtist() }
+            .task { await findOriginals() }
         }
     }
 
@@ -99,6 +104,8 @@ struct AlbumCoverPicker: View {
                     }
                 case let .release(release):
                     RemoteCover(url: release.coverURL, pixels: 900)
+                case .original:
+                    ArtworkImage(source: originalPreview, cornerRadius: 0, points: 220)
                 case nil:
                     ArtworkImage(source: album.artworkSource, cornerRadius: 0, points: 220)
                 }
@@ -127,6 +134,7 @@ struct AlbumCoverPicker: View {
         switch choice {
         case .image(let data): "image-\(data.count)"
         case .release(let release): release.uri
+        case .original: "original"
         case nil: "current"
         }
     }
@@ -135,22 +143,46 @@ struct AlbumCoverPicker: View {
 
     private var sourceButtons: some View {
         HStack(spacing: 12) {
-            Button {
-                showsPhotos = true
-            } label: {
-                Label("Photos", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
-            }
-            Button {
-                showsFiles = true
-            } label: {
-                Label("Files", systemImage: "folder")
-                    .frame(maxWidth: .infinity)
+            sourceButton("Photos", systemImage: "photo.on.rectangle") { showsPhotos = true }
+            sourceButton("Files", systemImage: "folder") { showsFiles = true }
+            if !originals.isEmpty {
+                let isChosen = choice == .original
+                sourceButton("Original", systemImage: "arrow.uturn.backward", isChosen: isChosen) {
+                    withAnimation(.smooth(duration: 0.35)) { choice = isChosen ? nil : .original }
+                }
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
         }
-        .buttonStyle(.glass)
         .controlSize(.large)
+        .animation(.smooth(duration: 0.35), value: originals.isEmpty)
     }
+
+    /// The symbol over its name, like Contacts' buttons; chosen, it's ringed
+    /// in the tint like a chosen cover below (the soft tints would wash out
+    /// a prominent button's white label).
+    private func sourceButton(_ title: LocalizedStringKey, systemImage: String, isChosen: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .frame(height: 24)
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isChosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.roundedRectangle(radius: Self.tileRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
+                .strokeBorder(.tint, lineWidth: isChosen ? 2.5 : 0)
+        }
+    }
+
+    private static let tileRadius: CGFloat = 18
 
     private func choose(_ image: UIImage) {
         guard let data = SongEditorView.squareJPEG(image, maxSide: 1400), let square = UIImage(data: data) else { return }
@@ -291,10 +323,34 @@ struct AlbumCoverPicker: View {
         }
     }
 
+    // MARK: Original
+
+    /// The first song's own cover, shown for the album's.
+    private var originalPreview: ArtworkSource? {
+        guard let song = album.songs.first(where: { originals[$0.id] != nil }),
+              let data = originals[song.id], !data.isEmpty else { return nil }
+        return .data(data, id: song.id)
+    }
+
+    /// Each song's own cover where another is shown (see `originalCover`).
+    private func findOriginals() async {
+        var found: [UUID: Data] = [:]
+        for song in album.songs {
+            if let original = await ArtworkStore.originalCover(of: song) { found[song.id] = original }
+        }
+        originals = found
+    }
+
     // MARK: Save
 
     private func save() {
         guard let choice else { return }
+        if choice == .original {
+            ArtworkStore.restore(originals)
+            libraryVM.objectWillChange.send()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            return dismiss()
+        }
         isSaving = true
         Task {
             let data: Data?
@@ -305,13 +361,15 @@ struct AlbumCoverPicker: View {
                 data = (try? await SpotifyCatalog.coverData(for: release))
                     .flatMap(UIImage.init(data:))
                     .flatMap { SongEditorView.squareJPEG($0, maxSide: 1400) }
+            case .original:
+                data = nil
             }
             guard let data else {
                 isSaving = false
                 failedToSave = true
                 return
             }
-            ArtworkStore.replace(data, for: album.songs.map(\.id))
+            ArtworkStore.replaceByHand(data, for: album.songs.map(\.id))
             libraryVM.objectWillChange.send()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dismiss()

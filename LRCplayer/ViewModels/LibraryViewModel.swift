@@ -12,6 +12,8 @@ final class LibraryViewModel: ObservableObject {
     @Published var playlistEditor: PlaylistEditorRequest?
     /// "Edit Info…" on an imported song.
     @Published var songEditor: Song?
+    /// "Change Album Cover…" from an album's menu.
+    @Published var albumCoverPicker: Album?
     @Published var songPendingLRCAssociation: Song?
     /// The Autolist editor sheet (new, or editing an existing one).
     @Published var autolistEditor: AutolistEditorRequest?

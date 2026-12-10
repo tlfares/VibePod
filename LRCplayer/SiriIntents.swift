@@ -291,10 +291,21 @@ final class SiriIndex {
         let signature = "\(library.songs.count)|\(library.playlists.map { "\($0.id)\($0.name)\($0.songs.count)" }.joined())"
         guard signature != lastSignature else { return }
         lastSignature = signature
+        let artistNames = SiriLibrary.artists()
+        let albums = SiriLibrary.albums()
+        // Every launch deleted and indexed the whole library again: now
+        // only when what Spotlight holds changed, or every few days (the
+        // system can drop an app's index).
+        let contents = Self.fingerprint(songs: library.songs, playlists: library.playlists, artists: artistNames, albums: albums)
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: Self.indexedKey) == contents,
+           let date = defaults.object(forKey: Self.indexedDateKey) as? Date,
+           date.timeIntervalSinceNow > -Self.reindexInterval {
+            return
+        }
         let songs = library.songs.map(SongEntity.init)
         let playlists = library.playlists.map(PlaylistEntity.init)
-        let artists = SiriLibrary.artists().map(ArtistEntity.init)
-        let albums = SiriLibrary.albums()
+        let artists = artistNames.map(ArtistEntity.init)
         Task.detached(priority: .background) {
             let index = CSSearchableIndex.default()
             try? await index.deleteAppEntities(ofType: SongEntity.self)
@@ -305,7 +316,40 @@ final class SiriIndex {
             try? await index.indexAppEntities(artists)
             try? await index.indexAppEntities(albums)
             try? await index.indexAppEntities(songs)
+            // Only once all of it went through.
+            await MainActor.run {
+                UserDefaults.standard.set(contents, forKey: Self.indexedKey)
+                UserDefaults.standard.set(Date(), forKey: Self.indexedDateKey)
+            }
         }
+    }
+
+    private static let indexedKey = "siriIndexContents"
+    private static let indexedDateKey = "siriIndexDate"
+    private static let reindexInterval: TimeInterval = 3 * 24 * 3600
+
+    /// What the index holds, as a stable hash (FNV-1a per item, summed:
+    /// the order, which follows plays, doesn't count), with the app's
+    /// build: an update may index differently.
+    private static func fingerprint(songs: [Song], playlists: [Playlist], artists: [String], albums: [AlbumEntity]) -> String {
+        func hash(_ fields: String...) -> UInt64 {
+            var hash: UInt64 = 0xcbf29ce484222325
+            for field in fields {
+                for byte in field.utf8 {
+                    hash ^= UInt64(byte)
+                    hash = hash &* 0x100000001b3
+                }
+                hash ^= 0x1F
+                hash = hash &* 0x100000001b3
+            }
+            return hash
+        }
+        var total = hash(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
+        for song in songs { total = total &+ hash("s", song.id.uuidString, song.title, song.artist, song.album) }
+        for playlist in playlists { total = total &+ hash("p", playlist.id.uuidString, playlist.name, String(playlist.songs.count)) }
+        for artist in artists { total = total &+ hash("a", artist) }
+        for album in albums { total = total &+ hash("l", album.id) }
+        return "\(songs.count).\(String(total, radix: 16))"
     }
 }
 
@@ -598,7 +642,7 @@ struct NowPlayingIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<SongEntity> & ProvidesDialog & ShowsSnippetView {
         guard let song = SiriLibrary.player.currentSong else { throw SiriError.nothingPlaying }
-        let line = AppModel.shared.playerVM.currentLyricLine?.text.trimmingCharacters(in: .whitespaces) ?? ""
+        let line = AppModel.shared.playerVM.lyricLineNow?.text.trimmingCharacters(in: .whitespaces) ?? ""
         let text = SiriLibrary.say("« \(song.title) » de \(song.artist).", "“\(song.title)” by \(song.artist).")
         return .result(value: SongEntity(song), dialog: IntentDialog(stringLiteral: text), view: NowPlayingSnippet(song: song, line: line))
     }
@@ -620,7 +664,7 @@ struct CurrentLyricsIntent: AppIntent {
             throw SiriError.noLyrics
         }
         let lines = lyrics.lines.filter { !$0.isInstrumentalGap }
-        let start = vm.currentLyricLine.flatMap { current in lines.firstIndex { $0.id == current.id } } ?? 0
+        let start = vm.lyricLineNow.flatMap { current in lines.firstIndex { $0.id == current.id } } ?? 0
         let text = lines[start...].prefix(count).map(\.text).joined(separator: "\n")
         return .result(value: "\(song.title) — \(song.artist)\n\(text)", dialog: IntentDialog(stringLiteral: text))
     }

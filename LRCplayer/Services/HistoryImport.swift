@@ -75,8 +75,8 @@ struct ImportedHistoryPackage: Codable, Identifiable, Sendable {
     /// Entries of the export that don't count (under 30 seconds, podcasts,
     /// private sessions).
     var skipped: Int
-    let firstPlay: Date
-    let lastPlay: Date
+    var firstPlay: Date
+    var lastPlay: Date
     var plays: [Play]
 
     init(name: String, service: Service, tracks: [Track], aliases: [String: String], skipped: Int, plays: [Play]) {
@@ -174,9 +174,21 @@ final class ImportedHistory {
     }
 
     private init() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.directory, includingPropertiesForKeys: nil)) ?? []
+        packages = Self.prefetched.take()
+    }
+
+    /// Read at launch, off the main thread (see `ListeningStatsService`).
+    nonisolated private static let prefetched = Prefetch { readPackages() }
+
+    /// Starts reading the imports, if not yet.
+    nonisolated static func prefetch() {
+        _ = prefetched
+    }
+
+    nonisolated private static func readPackages() -> [ImportedHistoryPackage] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
-        packages = files
+        return files
             .filter { $0.pathExtension == "json" }
             .compactMap { (try? Data(contentsOf: $0)).flatMap { try? decoder.decode(ImportedHistoryPackage.self, from: $0) } }
             .sorted { $0.importedAt < $1.importedAt }

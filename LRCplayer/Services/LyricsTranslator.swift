@@ -233,6 +233,63 @@ final class LyricsTranslator: ObservableObject {
         Self.saveCache(result, key: key)
     }
 
+    // MARK: A few lines
+
+    /// A shared card's lines to `target`: what's needed first. The lyrics'
+    /// language is read from all of `song` (a few lines can fool it).
+    enum CardPlan {
+        /// Already translated, by the player or before.
+        case ready([String: String])
+        /// Translated here, the languages being there.
+        case translate(from: Locale.Language)
+        /// Its languages to download first (a `.translationTask`).
+        case download(TranslationSession.Configuration)
+        /// Already in that language.
+        case sameLanguage
+        case unsupported
+    }
+
+    static func cardPlan(for texts: [String], song: [String], target: Locale.Language) async -> CardPlan {
+        let texts = Array(Set(texts)).filter { !$0.isEmpty }
+        guard !texts.isEmpty else { return .sameLanguage }
+        // The player's own, when it shows this language.
+        let shown = shared.translations
+        if isSameLanguage(target, Self.target), !shown.isEmpty, !shared.isTranslating {
+            return .ready(shown.filter { texts.contains($0.key) })
+        }
+        guard let detected = dominantLanguage(of: song.isEmpty ? texts : song) else { return .unsupported }
+        guard detected.languageCode != target.languageCode else { return .sameLanguage }
+        switch await status(from: detected, to: target) {
+        case .installed: return .translate(from: detected)
+        case .supported: return .download(TranslationSession.Configuration(source: detected, target: target))
+        default: return .unsupported
+        }
+    }
+
+    /// Same language and script, whatever the region (en-GB reads as en).
+    private static func isSameLanguage(_ a: Locale.Language, _ b: Locale.Language) -> Bool {
+        let a = Locale.Language(identifier: a.maximalIdentifier), b = Locale.Language(identifier: b.maximalIdentifier)
+        return a.languageCode == b.languageCode && a.script == b.script
+    }
+
+    /// Translates the lines on the session: original → translation, the
+    /// lines already in the target language left out. Nil if it failed.
+    nonisolated static func translateCard(_ texts: [String], with session: TranslationSession) async -> [String: String]? {
+        let texts = Array(Set(texts)).filter { !$0.isEmpty }
+        let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset)) }
+        guard let responses = try? await session.translations(from: requests) else { return nil }
+        let pairs = responses.compactMap { response in
+            response.clientIdentifier.flatMap(Int.init).map { ($0, response.targetText) }
+        }
+        return translations(of: pairs, texts: texts)
+    }
+
+    /// With the languages already there.
+    nonisolated static func translateCard(_ texts: [String], from source: Locale.Language, to target: Locale.Language) async -> [String: String]? {
+        let session = TranslationSession(installedSource: source, target: target)
+        return await translateCard(texts, with: session)
+    }
+
     // MARK: Helpers
 
     nonisolated private static func translations(of pairs: [(Int, String)], texts: [String]) -> [String: String] {

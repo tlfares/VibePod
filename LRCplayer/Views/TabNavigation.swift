@@ -4,6 +4,38 @@ import Combine
 
 // MARK: - Zoom sources
 
+/// The artwork of a page that zooms out of a cover.
+@MainActor
+protocol ZoomArtworkProviding: UIView {
+    var zoomArtworkView: UIView { get }
+}
+
+extension Notification.Name {
+    /// Posted with a zoom's source view as a page starts closing into it.
+    static let zoomWillClose = Notification.Name("ZoomWillClose")
+}
+
+@MainActor
+enum ZoomDestination {
+    /// The page's artwork, in the page, while most of it is on screen.
+    static func frame(in page: UIView) -> CGRect? {
+        guard let artwork = find(in: page)?.zoomArtworkView else { return nil }
+        let frame = artwork.convert(artwork.bounds, to: page)
+        guard frame.width > 1, frame.height > 1 else { return nil }
+        let shown = frame.intersection(page.bounds)
+        guard !shown.isNull, shown.height >= frame.height * 0.5 else { return nil }
+        return frame
+    }
+
+    private static func find(in view: UIView) -> ZoomArtworkProviding? {
+        if let provider = view as? ZoomArtworkProviding, !provider.isHidden { return provider }
+        for subview in view.subviews where !subview.isHidden {
+            if let provider = find(in: subview) { return provider }
+        }
+        return nil
+    }
+}
+
 /// Artwork views that pages zoom out of (and back into), by zoom ID. Several
 /// tabs can show the same tile, so a source is looked up inside the
 /// navigation controller that's transitioning.
@@ -242,10 +274,14 @@ extension View {
 /// Reads a page's chrome preferences and hands them to its controller.
 private struct PageChromeReader: View {
     let content: AnyView
+    let glows: Bool
     weak var controller: PageHostingController?
 
     var body: some View {
-        content
+        ZStack {
+            if glows { CoverGlow() }
+            content
+        }
             .onPreferenceChange(PageTitleKey.self) { value in
                 MainActor.assumeIsolated { controller?.apply(title: value) }
             }
@@ -270,10 +306,13 @@ class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdati
 
     /// `title` is the page's known title, set before its first frame so the
     /// bar is right from the start of the push; the page can refine it.
-    init(content: AnyView, services: AppServices, title: PageTitle) {
+    /// `glows`: the playing song's color washes the top of the page, as on
+    /// the assistant (pages drawn on their own color and lists on grouped
+    /// backgrounds go without).
+    init(content: AnyView, services: AppServices, title: PageTitle, glows: Bool = false) {
         self.services = services
         super.init(rootView: AnyView(EmptyView()))
-        rootView = AnyView(PageChromeReader(content: AnyView(content.appEnvironment(services)), controller: self))
+        rootView = AnyView(PageChromeReader(content: AnyView(content.appEnvironment(services)), glows: glows, controller: self))
         apply(title: title)
         view.backgroundColor = .pageBackground
     }
@@ -289,9 +328,13 @@ class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdati
     private func adoptMainScrollView() {
         if let current = contentScrollView(for: .top), current.window != nil { return }
         var best: UIScrollView?
+        // Walked by index: on a page with no such scroll view this runs at
+        // each layout, and taking each view off the front moved the rest.
         var queue: [UIView] = [view]
-        while !queue.isEmpty {
-            let candidate = queue.removeFirst()
+        var next = 0
+        while next < queue.count {
+            let candidate = queue[next]
+            next += 1
             if let scrollView = candidate as? UIScrollView,
                scrollView.bounds.height > view.bounds.height * 0.5,
                scrollView.bounds.width > view.bounds.width * 0.8 {
@@ -406,8 +449,11 @@ final class RouteHostingController: PageHostingController {
         super.init(
             content: AnyView(LibraryDestinationView(route: route).environment(\.routeOpener, opener)),
             services: services,
-            title: route.pageTitle(services.libraryVM)
+            title: route.pageTitle(services.libraryVM),
+            glows: !route.hasColoredPage && !route.isStatsPage
         )
+        // Stats pages sit on Settings' background, as Stats does.
+        if route.isStatsPage { view.backgroundColor = .settingsBackground }
         applyBackChevron()
         if !route.hasColoredPage {
             NotificationCenter.default.addObserver(forName: AppTint.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -433,7 +479,63 @@ final class RouteHostingController: PageHostingController {
     }
 }
 
+/// A wash of color fading down from the top of the screen: the playing
+/// song's cover with the Infused accent (the default), the accent's own
+/// color with the others, none with Gray.
+struct CoverGlow: View {
+    /// Pages show it unless it's turned off in Settings; the assistant
+    /// always does.
+    static let pagesKey = "pageGlow"
+
+    var opacity = 0.28
+    var reachesBottom = false
+    var isOptional = true
+    @AppTintSelection private var appTint
+    @AppStorage(CoverGlow.pagesKey) private var pagesGlow = true
+    /// The cover's colour from the first frame, not faded in after.
+    @State private var coverTint: Color? = MusicPlayerService.shared.currentSong?.coverGlowTint
+
+    var body: some View {
+        LinearGradient(
+            colors: [(tint ?? .clear).opacity(opacity), .clear],
+            startPoint: .top,
+            endPoint: reachesBottom ? .bottom : .center
+        )
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(.smooth(duration: 0.6), value: tint)
+        .onReceive(MusicPlayerService.shared.$currentSong.removeDuplicates { $0?.id == $1?.id }.dropFirst()) { song in
+            coverTint = song?.coverGlowTint
+        }
+    }
+
+    private var tint: Color? {
+        if isOptional, !pagesGlow { return nil }
+        return switch appTint {
+        case .infused: coverTint
+        case .gray: nil
+        default: Color.glow(from: UIColor(appTint.swatchColor))
+        }
+    }
+}
+
+extension Color {
+    /// A glow's color: the hue, deep and saturated so it never turns brown
+    /// or grey; nil for a grey.
+    static func glow(from color: UIColor) -> Color? {
+        var hue = CGFloat(0), saturation = CGFloat(0), brightness = CGFloat(0), alpha = CGFloat(0)
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        guard saturation >= 0.12 else { return nil }
+        return Color(hue: hue, saturation: max(saturation, 0.88), brightness: 0.64)
+    }
+}
+
 extension LibraryRoute {
+    var isStatsPage: Bool {
+        if case .listenBrainz = self { true } else { false }
+    }
+
     /// Pages drawn dark on their artwork's color.
     var hasColoredPage: Bool {
         switch self {
@@ -453,12 +555,14 @@ extension LibraryRoute {
 final class TabNavigationController: UINavigationController, UINavigationControllerDelegate {
     let appTab: AppTab
     private let services: AppServices
+    private let frameRateBoost = FrameRateBoost()
 
     init(tab: AppTab, services: AppServices, root: AnyView) {
         self.appTab = tab
         self.services = services
         let rootTitle = tab.rootRoute?.pageTitle(services.libraryVM) ?? PageTitle(text: tab.title, large: true)
-        let rootController = PageHostingController(content: root, services: services, title: rootTitle)
+        // The assistant has its own, stronger glow; Settings are grouped lists.
+        let rootController = PageHostingController(content: root, services: services, title: rootTitle, glows: tab != .assistant && tab != .settings)
         super.init(rootViewController: rootController)
         navigationBar.prefersLargeTitles = true
         delegate = self
@@ -496,7 +600,54 @@ final class TabNavigationController: UINavigationController, UINavigationControl
         if let top = topViewController as? RouteHostingController, top.route == route, !top.isMovingFromParent {
             return
         }
-        pushViewController(makeController(for: route), animated: true)
+        // From before the page is built: once still, the screen may have
+        // slowed down, and the zoom's first frames would come late.
+        frameRateBoost.isActive = true
+        let controller: UIViewController
+        if let prepared, prepared.route == route {
+            controller = prepared.controller
+            controller.view.alpha = 1
+            controller.view.isUserInteractionEnabled = true
+        } else {
+            discardPrepared()
+            controller = makeController(for: route)
+        }
+        prepared = nil
+        pushViewController(controller, animated: true)
+    }
+
+    /// A page built ahead of its push (see `prepare`).
+    private var prepared: (route: LibraryRoute, controller: UIViewController)?
+
+    /// Builds `route`'s page before it's pushed: its views and list, laid
+    /// out at the size it opens at. Cover Flow does it while a tapped cover
+    /// finishes sliding to the center, which Core Animation plays on its own
+    /// meanwhile; built at the push, the covers sat still for a tenth of a
+    /// second before the zoom.
+    func prepare(_ route: LibraryRoute) {
+        guard prepared?.route != route else { return }
+        discardPrepared()
+        let controller = makeController(for: route)
+        let page = controller.view!
+        page.frame = view.bounds
+        // In the window, under everything and unseen: it takes the window's
+        // traits and safe area, as it will once pushed.
+        page.alpha = 0
+        page.isUserInteractionEnabled = false
+        view.insertSubview(page, at: 0)
+        page.layoutIfNeeded()
+        prepared = (route, controller)
+        // Never kept: a swipe on the covers stopped the opening.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak controller] in
+            guard let self, let controller, self.prepared?.controller === controller else { return }
+            self.discardPrepared()
+        }
+    }
+
+    private func discardPrepared() {
+        guard let prepared else { return }
+        self.prepared = nil
+        if prepared.controller.parent == nil { prepared.controller.view.removeFromSuperview() }
     }
 
     func setRoutes(_ routes: [LibraryRoute], animated: Bool) {
@@ -512,12 +663,41 @@ final class TabNavigationController: UINavigationController, UINavigationControl
         let controller = RouteHostingController(route: route, services: services)
         if let zoomID = route.zoomSourceID {
             let options = UIViewController.Transition.ZoomOptions()
-            controller.preferredTransition = .zoom(options: options) { [weak self] _ in
+            // The page's artwork grows out of the cover and shrinks back into
+            // it. Left to UIKit, the cover lined up with the page's middle:
+            // it faded into the title and the list below the artwork, and
+            // dimmed for an instant as if pressed.
+            options.alignmentRectProvider = { context in
+                MainActor.assumeIsolated {
+                    guard let page = context.zoomedViewController.view else { return nil }
+                    return ZoomDestination.frame(in: page)
+                }
+            }
+            controller.preferredTransition = .zoom(options: options) { [weak self] context in
                 guard let self else { return nil }
-                return ZoomSourceRegistry.shared.view(for: zoomID, in: self.view)
+                let source = ZoomSourceRegistry.shared.view(for: zoomID, in: self.view)
+                // Going back (the page is no longer on top): its source learns
+                // it from the very start of a swipe, before UIKit lays anything
+                // around it.
+                if let source, self.topViewController !== context.zoomedViewController {
+                    NotificationCenter.default.post(name: .zoomWillClose, object: source)
+                }
+                return source
             }
         }
         return controller
+    }
+
+    /// Pages zoom and slide at 120 Hz, swiped back ones too.
+    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+        guard animated, let coordinator = transitionCoordinator else {
+            frameRateBoost.isActive = false
+            return
+        }
+        frameRateBoost.isActive = true
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.frameRateBoost.isActive = false
+        }
     }
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
@@ -985,6 +1165,8 @@ extension LibraryRoute {
         // The songs' pages title themselves on their waves.
         case .homeSection(.favorites), .homeSection(.rediscover): PageTitle(text: "", large: false)
         case let .homeSection(section): PageTitle(text: section.title, large: true)
+        // Their header names them.
+        case .listenBrainz: PageTitle(text: "", large: false)
         }
     }
 }

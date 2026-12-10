@@ -24,6 +24,25 @@ struct PlaybackProgram: Identifiable, Codable, Hashable, Sendable {
     static func blank() -> PlaybackProgram {
         PlaybackProgram(name: "", symbol: "sparkles", palette: .lagoon, steps: [])
     }
+
+    /// What a first Program looks like, for those who have none yet: the
+    /// whole library shuffled, ready to be changed. The same everywhere, so
+    /// iCloud never doubles it.
+    static func shuffleAll() -> PlaybackProgram {
+        var step = ProgramStep(kind: .library)
+        step.id = UUID(uuidString: "6C1B7A52-3E4D-4F0A-9B8E-2D5C1A7F0E31")!
+        step.order = .shuffled
+        let date = Date(timeIntervalSince1970: 1_796_083_200)
+        return PlaybackProgram(
+            id: UUID(uuidString: "0F3E9C2A-58B1-4D7E-A6C4-91B2E5D8F7A0")!,
+            name: String(localized: "Shuffle All"),
+            symbol: "shuffle",
+            palette: .ember,
+            steps: [step],
+            createdAt: date,
+            modifiedAt: date
+        )
+    }
 }
 
 struct ProgramStep: Identifiable, Codable, Hashable, Sendable {
@@ -98,6 +117,14 @@ struct ProgramStep: Identifiable, Codable, Hashable, Sendable {
         case inOrder, shuffled
     }
 
+    /// Something a step never plays: "all the songs by X, except that album".
+    enum Exclusion: Codable, Hashable, Sendable {
+        case song(UUID)
+        case album(AlbumID)
+        case artist(String)
+        case genre(String)
+    }
+
     var id = UUID()
     var kind: Kind
     var songID: UUID?
@@ -113,6 +140,14 @@ struct ProgramStep: Identifiable, Codable, Hashable, Sendable {
     var repeats = 1
     /// Leaves out the songs the program plays before this step.
     var skipsEarlier = true
+    /// What this step leaves out. Optional so Programs saved before it still
+    /// decode; never stored empty.
+    var exclusions: [Exclusion]?
+
+    var leftOut: [Exclusion] {
+        get { exclusions ?? [] }
+        set { exclusions = newValue.isEmpty ? nil : newValue }
+    }
 
     init(kind: Kind) {
         self.kind = kind
@@ -180,10 +215,20 @@ final class ProgramStore: ObservableObject {
         return base.appendingPathComponent("programs.json")
     }()
 
+    private static let seededKey = "programsSeeded"
+
     private init() {
         if let data = try? Data(contentsOf: Self.fileURL),
            let saved = try? JSONDecoder().decode([PlaybackProgram].self, from: data) {
             programs = saved
+        }
+        // Once: deleted, it stays deleted.
+        if !UserDefaults.standard.bool(forKey: Self.seededKey) {
+            UserDefaults.standard.set(true, forKey: Self.seededKey)
+            if programs.isEmpty {
+                programs = [.shuffleAll()]
+                persist()
+            }
         }
     }
 
@@ -227,6 +272,7 @@ final class ProgramStore: ObservableObject {
     func delete(_ program: PlaybackProgram) {
         programs.removeAll { $0.id == program.id }
         if ProgramRunner.shared.activeID == program.id { ProgramRunner.shared.end() }
+        ProgramRunner.shared.forget(program.id)
         persist()
     }
 
@@ -251,6 +297,7 @@ final class ProgramStore: ObservableObject {
         guard programs.contains(where: { $0.id == id }) else { return }
         programs.removeAll { $0.id == id }
         if ProgramRunner.shared.activeID == id { ProgramRunner.shared.end() }
+        ProgramRunner.shared.forget(id)
         persist()
     }
 
@@ -293,6 +340,10 @@ enum ProgramResolver {
                 pool.forEach { used.insert($0.id) }
                 continue
             }
+            if !step.leftOut.isEmpty {
+                let excluded = context.songIDs(in: step.leftOut)
+                pool.removeAll { excluded.contains($0.id) }
+            }
             if step.skipsEarlier, index > 0 { pool.removeAll { used.contains($0.id) } }
             if step.order == .shuffled { pool.shuffle() }
             let picked = take(pool, step.amount)
@@ -300,6 +351,12 @@ enum ProgramResolver {
             picked.forEach { used.insert($0.id) }
         }
         return plan
+    }
+
+    /// Every song a step can pick from, before what it leaves out.
+    static func sourceSongs(for step: ProgramStep, library: LibraryViewModel) -> [Song] {
+        var context = Context(library: library)
+        return context.pool(for: step) ?? []
     }
 
     private static func take(_ songs: [Song], _ amount: ProgramStep.Amount) -> [Song] {
@@ -337,6 +394,20 @@ enum ProgramResolver {
             return byID?[id]
         }
 
+        /// The songs behind what a step leaves out.
+        func songIDs(in exclusions: [ProgramStep.Exclusion]) -> Set<UUID> {
+            var ids = Set<UUID>()
+            for exclusion in exclusions {
+                switch exclusion {
+                case let .song(id): ids.insert(id)
+                case let .album(id): library.album(withID: id)?.songs.forEach { ids.insert($0.id) }
+                case let .artist(name): library.artist(named: name)?.songs.forEach { ids.insert($0.id) }
+                case let .genre(name): library.genre(named: name)?.songs.forEach { ids.insert($0.id) }
+                }
+            }
+            return ids
+        }
+
         mutating func pool(for step: ProgramStep) -> [Song]? {
             switch step.kind {
             case .song:
@@ -372,7 +443,23 @@ enum ProgramResolver {
 
 // MARK: - Running
 
-/// The Program playing now, and its sleep timer.
+/// A Program set aside with its pause button: its songs as they were picked,
+/// where it stood, and what its sleep timer had left.
+struct PausedProgramRun: Codable, Equatable {
+    var programID: UUID
+    var songIDs: [UUID]
+    var stepStarts: [Int]
+    var stepCount: Int
+    var index: Int
+    var time: TimeInterval
+    /// Seconds the sleep timer still had.
+    var sleepLeft: TimeInterval?
+    var fade: TimeInterval
+
+    var step: Int? { stepStarts.lastIndex { $0 <= index } }
+}
+
+/// The Program playing now, its sleep timer, and the Programs on pause.
 @MainActor
 final class ProgramRunner: ObservableObject {
     static let shared = ProgramRunner()
@@ -383,12 +470,29 @@ final class ProgramRunner: ObservableObject {
     @Published private(set) var stepCount = 0
     /// When the sleep timer stops playback.
     @Published private(set) var stopsAt: Date?
+    /// Programs on pause, by Program; kept across launches.
+    @Published private(set) var paused: [UUID: PausedProgramRun] = [:]
 
     private var plannedIDs: [UUID] = []
     private var plannedSet = Set<UUID>()
     private var stepStarts: [Int] = []
+    private var fade: TimeInterval = 0
     private var sleepTask: Task<Void, Never>?
     private var watch: AnyCancellable?
+    private var playWatch: AnyCancellable?
+
+    nonisolated private static let pausedURL: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("paused-programs.json")
+    }()
+
+    private init() {
+        if let data = try? Data(contentsOf: Self.pausedURL),
+           let saved = try? JSONDecoder().decode([PausedProgramRun].self, from: data) {
+            paused = Dictionary(saved.map { ($0.programID, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        watchForPlay()
+    }
 
     /// False when the steps found no song.
     @discardableResult
@@ -396,39 +500,74 @@ final class ProgramRunner: ObservableObject {
         let plan = ProgramResolver.resolve(program, library: library)
         guard !plan.songs.isEmpty else { return false }
         end()
-        plannedIDs = plan.songs.map(\.id)
-        plannedSet = Set(plannedIDs)
-        stepStarts = plan.stepStarts
-        stepCount = program.steps.count
+        forget(program.id)
+        take(program.id, songIDs: plan.songs.map(\.id), stepStarts: plan.stepStarts, stepCount: program.steps.count)
         player.play(plan.songs, shuffled: false)
-        activeID = program.id
         updateStep()
-
         if let minutes = program.stopAfter, minutes > 0 {
-            let fade: TimeInterval = program.fadesOut ? min(60, Double(minutes * 60) / 4) : 0
-            let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
-            stopsAt = end
-            sleepTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow - fade)))
-                guard !Task.isCancelled else { return }
-                let service = MusicPlayerService.shared
-                if fade > 0 {
-                    await service.fadeOutAndPause(over: fade)
-                } else {
-                    service.pause()
-                }
-                guard !Task.isCancelled else { return }
-                self?.end()
-            }
+            let seconds = TimeInterval(minutes * 60)
+            startSleepTimer(seconds, fade: program.fadesOut ? min(60, seconds / 4) : 0)
         }
-
-        // Another album or playlist started: the Program is over.
-        let service = MusicPlayerService.shared
-        watch = service.$currentIndex.combineLatest(service.$queue.map { $0.map(\.id) })
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.followPlayback() }
+        startWatching()
         return true
+    }
+
+    /// Stops the music and sets the Program aside, where it stands, to be
+    /// taken up later, even after other songs.
+    func pause() {
+        guard let id = activeID else { return }
+        let service = MusicPlayerService.shared
+        service.pause()
+        let isOwnSong = service.currentSong.map { plannedSet.contains($0.id) } ?? false
+        let run = PausedProgramRun(programID: id, songIDs: plannedIDs, stepStarts: stepStarts, stepCount: stepCount,
+                                   index: planIndex() ?? 0, time: isOwnSong ? service.currentTime : 0,
+                                   sleepLeft: stopsAt.map { max(0, $0.timeIntervalSinceNow) }, fade: fade)
+        end()
+        paused[id] = run
+        persistPaused()
+    }
+
+    /// Plays a paused Program again from where it stopped. False when none of
+    /// its songs is left in the library.
+    @discardableResult
+    func resume(_ programID: UUID, library: LibraryViewModel) -> Bool {
+        guard let run = paused[programID] else { return false }
+        end()
+        forget(programID)
+        let service = MusicPlayerService.shared
+        var songIDs = run.songIDs
+        var stepStarts = run.stepStarts
+        if service.queue.map(\.id) == run.songIDs, service.currentIndex == run.index {
+            // Still loaded where it stopped.
+            service.play()
+        } else {
+            // Songs deleted since are skipped; the steps move up with them.
+            let byID = Dictionary(library.songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var songs: [Song] = []
+            var newIndex: [Int] = []
+            for id in run.songIDs {
+                newIndex.append(songs.count)
+                if let song = byID[id] { songs.append(song) }
+            }
+            guard !songs.isEmpty, run.songIDs.indices.contains(run.index) else { return false }
+            let index = min(newIndex[run.index], songs.count - 1)
+            let time = songs[index].id == run.songIDs[run.index] ? run.time : 0
+            songIDs = songs.map(\.id)
+            stepStarts = run.stepStarts.map { $0 < newIndex.count ? newIndex[$0] : songs.count }
+            service.playInOrder(songs, at: index, startingAt: time)
+        }
+        take(programID, songIDs: songIDs, stepStarts: stepStarts, stepCount: run.stepCount)
+        updateStep()
+        if let left = run.sleepLeft { startSleepTimer(left, fade: min(run.fade, left)) }
+        startWatching()
+        return true
+    }
+
+    /// Drops a paused Program's progress.
+    func forget(_ programID: UUID) {
+        guard paused[programID] != nil else { return }
+        paused[programID] = nil
+        persistPaused()
     }
 
     func end() {
@@ -438,8 +577,77 @@ final class ProgramRunner: ObservableObject {
         activeID = nil
         currentStep = nil
         stopsAt = nil
+        fade = 0
         plannedIDs = []
         plannedSet = []
+    }
+
+    private func take(_ programID: UUID, songIDs: [UUID], stepStarts: [Int], stepCount: Int) {
+        plannedIDs = songIDs
+        plannedSet = Set(songIDs)
+        self.stepStarts = stepStarts
+        self.stepCount = stepCount
+        activeID = programID
+    }
+
+    private func startSleepTimer(_ seconds: TimeInterval, fade: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        self.fade = fade
+        stopsAt = end
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow - fade)))
+            guard !Task.isCancelled else { return }
+            let service = MusicPlayerService.shared
+            if fade > 0 {
+                await service.fadeOutAndPause(over: fade)
+            } else {
+                service.pause()
+            }
+            guard !Task.isCancelled else { return }
+            self?.end()
+        }
+    }
+
+    /// Another album or playlist started: the Program is over.
+    private func startWatching() {
+        let service = MusicPlayerService.shared
+        watch = service.$currentIndex.combineLatest(service.$queue.map { $0.map(\.id) })
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.followPlayback() }
+    }
+
+    /// Play pressed elsewhere (mini player, Lock Screen) on a paused
+    /// Program's songs still loaded: the Program goes on.
+    private func watchForPlay() {
+        playWatch = MusicPlayerService.shared.$isPlaying
+            .removeDuplicates()
+            .dropFirst()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.takeBackPlayback() }
+    }
+
+    private func takeBackPlayback() {
+        guard activeID == nil, !paused.isEmpty else { return }
+        let ids = MusicPlayerService.shared.queue.map(\.id)
+        guard let run = paused.values.first(where: { $0.songIDs == ids }) else { return }
+        forget(run.programID)
+        take(run.programID, songIDs: run.songIDs, stepStarts: run.stepStarts, stepCount: run.stepCount)
+        updateStep()
+        if let left = run.sleepLeft { startSleepTimer(left, fade: min(run.fade, left)) }
+        startWatching()
+    }
+
+    private func persistPaused() {
+        let snapshot = Array(paused.values)
+        Task.detached(priority: .utility) {
+            if snapshot.isEmpty {
+                try? FileManager.default.removeItem(at: Self.pausedURL)
+            } else if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.pausedURL, options: .atomic)
+            }
+        }
     }
 
     private func followPlayback() {
@@ -451,15 +659,15 @@ final class ProgramRunner: ObservableObject {
         updateStep()
     }
 
-    private func updateStep() {
+    /// Where the song playing stands in the Program.
+    private func planIndex() -> Int? {
         let service = MusicPlayerService.shared
-        let index: Int?
-        if service.queue.map(\.id) == plannedIDs {
-            index = service.currentIndex
-        } else {
-            index = service.currentSong.flatMap { song in plannedIDs.firstIndex(of: song.id) }
-        }
-        guard let index else { return }
+        if service.queue.map(\.id) == plannedIDs { return service.currentIndex }
+        return service.currentSong.flatMap { song in plannedIDs.firstIndex(of: song.id) }
+    }
+
+    private func updateStep() {
+        guard let index = planIndex() else { return }
         let step = stepStarts.lastIndex { $0 <= index }
         if step != currentStep { currentStep = step }
     }
@@ -495,13 +703,21 @@ enum ProgramGenerator {
     }
 
     static let symbols = [
+        "shuffle", "repeat", "infinity", "play.fill", "forward.fill", "waveform",
+        "music.note", "music.quarternote.3", "headphones", "beats.headphones", "hifispeaker.fill", "radio.fill",
+        "guitars.fill", "pianokeys", "music.mic", "metronome.fill", "music.note.house.fill", "speaker.wave.3.fill",
         "figure.run", "figure.strengthtraining.traditional", "dumbbell.fill", "figure.outdoor.cycle", "figure.yoga", "figure.walk",
-        "figure.dance", "moon.zzz.fill", "bed.double.fill", "sunrise.fill", "sun.max.fill", "cloud.rain.fill",
-        "car.fill", "tram.fill", "airplane", "house.fill", "briefcase.fill", "book.fill",
-        "brain.head.profile", "laptopcomputer", "cup.and.saucer.fill", "fork.knife", "party.popper.fill", "gift.fill",
-        "heart.fill", "flame.fill", "bolt.fill", "leaf.fill", "drop.fill", "snowflake",
-        "sparkles", "star.fill", "music.note", "headphones", "guitars.fill", "music.mic",
-        "gamecontroller.fill", "shower.fill", "beach.umbrella.fill", "mountain.2.fill", "pawprint.fill", "balloon.2.fill"
+        "figure.dance", "figure.hiking", "figure.pool.swim", "figure.skiing.downhill", "figure.boxing", "figure.basketball",
+        "figure.soccer", "bicycle", "trophy.fill", "flag.checkered", "crown.fill", "theatermasks.fill",
+        "moon.zzz.fill", "moon.stars.fill", "bed.double.fill", "sunrise.fill", "sun.max.fill", "sun.horizon.fill",
+        "cloud.sun.fill", "cloud.rain.fill", "wind", "snowflake", "leaf.fill", "tree.fill",
+        "car.fill", "tram.fill", "airplane", "sailboat.fill", "tent.fill", "globe.europe.africa.fill",
+        "house.fill", "briefcase.fill", "book.fill", "graduationcap.fill", "brain.head.profile", "laptopcomputer",
+        "lightbulb.fill", "pencil", "paintbrush.fill", "paintpalette.fill", "camera.fill", "film.fill",
+        "cup.and.saucer.fill", "mug.fill", "fork.knife", "wineglass.fill", "birthday.cake.fill", "party.popper.fill",
+        "gift.fill", "balloon.2.fill", "gamecontroller.fill", "dice.fill", "puzzlepiece.fill", "shower.fill",
+        "heart.fill", "flame.fill", "bolt.fill", "drop.fill", "sparkles", "star.fill",
+        "beach.umbrella.fill", "mountain.2.fill", "pawprint.fill", "alarm.fill", "hourglass", "map.fill"
     ]
 
     @MainActor
@@ -556,7 +772,8 @@ enum ProgramGenerator {
         "title": song or album title (song, album), "artist": its artist (song, album), "name": artist, genre or playlist name, \
         "decade": first year of the decade (decade), "selection": one of the smart picks (selection), \
         "amount": "all" | {"songs": n} | {"minutes": n}, "order": "in_order"|"shuffled", \
-        "repeats": times a song plays in a row (song only), "skip_earlier": leave out songs already played earlier in the program}
+        "repeats": times a song plays in a row (song only), "skip_earlier": leave out songs already played earlier in the program, \
+        "except": what the step leaves out, a list of {"kind": "song"|"album"|"artist"|"genre", "title", "artist", "name"} (not for song steps)}
         "library" plays from the whole library: use it last to keep music going. A step is usually 2 to 8 lines total.
         Smart picks: \(selections).
 
@@ -779,7 +996,23 @@ enum ProgramGenerator {
                 step.repeats = min(max(repeats, 1), 20)
             }
             if let skip = object["skip_earlier"] as? Bool { step.skipsEarlier = skip }
+            if kind != .song, let except = (object["except"] ?? object["exclude"]) as? [[String: Any]] {
+                step.leftOut = except.compactMap(exclusion)
+            }
             return step
+        }
+
+        private func exclusion(_ object: [String: Any]) -> ProgramStep.Exclusion? {
+            let title = object["title"] as? String
+            let artist = object["artist"] as? String
+            let name = object["name"] as? String
+            switch ((object["kind"] ?? object["type"]) as? String)?.lowercased() {
+            case "song", "track": return matchSong(title: title ?? name, artist: artist).map { .song($0.id) }
+            case "album": return matchAlbum(title: title ?? name, artist: artist).map { .album($0.id) }
+            case "artist": return best(library.artists.map(\.name), name ?? artist).map { .artist($0) }
+            case "genre": return best(library.genres.map(\.name), name).map { .genre($0) }
+            default: return nil
+            }
         }
 
         private func matchSong(title: String?, artist: String?) -> Song? {

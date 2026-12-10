@@ -20,6 +20,9 @@ struct LyricsMarkSheet: View {
     @State private var word = 0
     @State private var skipsOutro = false
     @State private var marks = LyricsMarks()
+    /// A mark removed, and nothing picked since: Save only closes (it
+    /// would otherwise mark this line with the word shown).
+    @State private var removedOnly = false
 
     private var words: [String] {
         LyricWords.ranges(in: line.text).map { String(line.text[$0]) }
@@ -31,7 +34,7 @@ struct LyricsMarkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    Picker("Mark", selection: $kind.animation(.smooth(duration: 0.35))) {
+                    Picker("Mark", selection: Binding(get: { kind }, set: { kind = $0; removedOnly = false }).animation(.smooth(duration: 0.35))) {
                         Text("Song Starts").tag(Kind.start)
                         Text("Outro Starts").tag(Kind.outro)
                     }
@@ -57,7 +60,7 @@ struct LyricsMarkSheet: View {
 
                     if kind == .outro {
                         VStack(alignment: .leading, spacing: 8) {
-                            Toggle("Hide the Outro", isOn: $skipsOutro.animation(.smooth))
+                            Toggle("Hide the Outro", isOn: Binding(get: { skipsOutro }, set: { skipsOutro = $0; removedOnly = false }).animation(.smooth))
                                 .font(.body.weight(.semibold))
                             Text(skipsOutro
                                  ? "The outro's lyrics disappear and the next song plays as soon as it starts, as if the song ended there."
@@ -123,6 +126,7 @@ struct LyricsMarkSheet: View {
         let dropped = kind == .start ? index < word : false
         let isOutro = kind == .outro && index >= word
         return Button {
+            removedOnly = false
             withAnimation(.smooth(duration: 0.3)) { word = index }
         } label: {
             Text(words[index])
@@ -174,6 +178,7 @@ struct LyricsMarkSheet: View {
             Button("Remove", systemImage: "trash") {
                 // Removed at once: the lyrics come back behind the sheet.
                 withAnimation(.smooth) { remove() }
+                removedOnly = true
                 if let songID { LyricsMarks.save(marks, for: songID) }
             }
             .labelStyle(.iconOnly)
@@ -189,23 +194,27 @@ struct LyricsMarkSheet: View {
         guard let songID else { return }
         marks = LyricsMarks.load(for: songID)
         skipsOutro = marks.skipsOutro
-        let lyrics = playerVM.rawLyrics
-        let index = lyrics?.lines.firstIndex { $0.id == line.id } ?? 0
-        let count = lyrics?.lines.count ?? 1
-        // A mark already on this line opens on its kind; else the end of
-        // the song suggests an outro, the start a start.
+        // A mark already on this line opens on its kind; else the second
+        // half of the song suggests an outro, the first a start. By time:
+        // a long outro has many lines.
         if let start = marks.start, isThisLine(start) {
             kind = .start
         } else if let outro = marks.outro, isThisLine(outro) {
             kind = .outro
         } else {
-            kind = index > count / 2 ? .outro : .start
+            let sung = playerVM.rawLyrics?.lines.filter { !$0.isInstrumentalGap } ?? []
+            let first = sung.first?.time ?? 0
+            let last = max(sung.last?.time ?? 0, first)
+            kind = line.time > first + (last - first) / 2 ? .outro : .start
         }
         word = defaultWord(for: kind)
     }
 
+    /// The mark falls on this line, found the way the lyrics find it (a
+    /// line corrected or moved a little since keeps its mark).
     private func isThisLine(_ mark: LyricsMarks.Mark) -> Bool {
-        mark.lineText == line.text && abs(mark.lineTime - line.time) < 0.5
+        guard let lyrics = playerVM.rawLyrics, let index = marks.lineIndex(of: mark, in: lyrics) else { return false }
+        return lyrics.lines[index].id == line.id
     }
 
     private func defaultWord(for kind: Kind) -> Int {
@@ -221,7 +230,7 @@ struct LyricsMarkSheet: View {
     }
 
     private func save() {
-        guard let songID else { return dismiss() }
+        guard let songID, !removedOnly else { return dismiss() }
         let mark = LyricsMarks.Mark(lineTime: line.time, lineText: line.text, word: word)
         switch kind {
         case .start:

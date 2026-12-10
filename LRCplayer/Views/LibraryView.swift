@@ -48,7 +48,9 @@ enum HomeItem: Identifiable {
 
 struct LibraryView: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @ObservedObject private var recentPlayedStore = RecentPlayedStore.shared
     @AppStorage(HomeShortcut.leadingKey) private var leadingShortcut = HomeShortcut.leadingDefault
     @AppStorage(HomeShortcut.trailingKey) private var trailingShortcut = HomeShortcut.trailingDefault
@@ -199,7 +201,7 @@ struct LibraryView: View {
             await refreshListeningShelves()
         }
         .task(id: yearInMusicYear) {
-            let hasPlays = yearInMusicYear.map { !YearInMusic.entries(in: $0).isEmpty } ?? false
+            let hasPlays = yearInMusicYear.map(YearInMusic.hasPlays(in:)) ?? false
             withAnimation(.smooth) { yearInMusicHasPlays = hasPlays }
         }
         .fullScreenCover(item: $yearInMusic) { data in
@@ -344,7 +346,9 @@ struct LibraryView: View {
 /// Items of the Library "+" menu (also used by the empty state).
 struct ImportMenuItems: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
 
     var body: some View {
         Button("New Playlist…", systemImage: "music.note.list") {
@@ -476,7 +480,9 @@ enum HomeShortcut: String, CaseIterable, Identifiable {
 /// place, tinted while on; a long press opens their settings.
 struct HomeShortcutButton: View {
     let shortcut: HomeShortcut
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
     @AppStorage(MusicPlayerService.autoMixKey) private var autoMix = false
@@ -1247,6 +1253,11 @@ struct HomeItemMenu: View {
             }
             DownloadMenuSection(songs: album.songs)
             Section { addToPlaylistMenu(album.songs) }
+            Section {
+                Button(album.isSingle ? "Change Cover…" : "Change Album Cover…", systemImage: "photo.on.rectangle") {
+                    libraryVM.albumCoverPicker = album
+                }
+            }
         case let .playlist(playlist):
             Section {
                 Button("Play", systemImage: "play") { playerVM.playPlaylist(playlist) }

@@ -12,6 +12,7 @@ struct LRCplayerApp: App {
         MusicHapticsService.shared.start()
         DiscordPresence.shared.refresh()
         HeadGestures.shared.refresh()
+        ArtworkStore.tidyInBackground()
     }
 
     var body: some Scene {

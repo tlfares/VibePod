@@ -597,8 +597,7 @@ final class PlaylistShareService: ObservableObject {
         let mode = mode ?? link.mode
         let songs = libraryVM.songs(in: playlist)
         let lacksSongs = songs.count < playlist.songs.count
-        let lacksAppleIDs = songs.contains { appleCache[$0.id.uuidString]?.signature != Self.signature(of: $0) }
-        let page = lacksSongs || lacksAppleIDs ? await currentPage(of: link) : nil
+        let page = lacksSongs ? await currentPage(of: link) : nil
         if lacksSongs {
             // Songs another device has and this one lacks, or a library still
             // loading: an incomplete view must never take songs off the page.
@@ -612,9 +611,20 @@ final class PlaylistShareService: ObservableObject {
         }
         _ = await resolveMatches(for: songs)
         if let page { adoptAppleIDs(from: page, for: songs) }
-        let payload = makePayload(for: playlist, songs: songs, mode: mode, owner: link.owner ?? "")
-        let payloadHash = Self.hash(of: payload)
+        var payload = makePayload(for: playlist, songs: songs, mode: mode, owner: link.owner ?? "")
+        var payloadHash = Self.hash(of: payload)
         guard force || payloadHash != link.payloadHash else { return }
+        // The Apple Music IDs another device found, read from the page only
+        // when something is about to be sent (they mustn't be taken off it):
+        // it was read again after every song played, for the songs no one
+        // can match.
+        if page == nil, songs.contains(where: { appleCache[$0.id.uuidString]?.signature != Self.signature(of: $0) }),
+           let current = await currentPage(of: link) {
+            adoptAppleIDs(from: current, for: songs)
+            payload = makePayload(for: playlist, songs: songs, mode: mode, owner: link.owner ?? "")
+            payloadHash = Self.hash(of: payload)
+            guard force || payloadHash != link.payloadHash else { return }
+        }
 
         // The cover only when it changed: it's most of the request.
         let cover = await coverJPEG(for: playlist)

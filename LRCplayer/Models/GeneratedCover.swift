@@ -85,9 +85,14 @@ enum CoverPalette: String, Codable, CaseIterable, Identifiable, Sendable {
 
 /// How a generated cover is drawn. `classic` is the original design.
 enum CoverStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case classic, aurora, vinyl, waves, poster, sunset
+    case classic, aurora, vinyl, waves, poster, sunset, bloom, prism, bauhaus, retro, arcs
 
     var id: Self { self }
+
+    /// A style from a newer version reads as Rings rather than failing.
+    init(from decoder: Decoder) throws {
+        self = CoverStyle(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .classic
+    }
 
     var title: String {
         switch self {
@@ -97,6 +102,11 @@ enum CoverStyle: String, Codable, CaseIterable, Identifiable, Sendable {
         case .waves: String(localized: "Waves")
         case .poster: String(localized: "Poster")
         case .sunset: String(localized: "Sunset")
+        case .bloom: String(localized: "Bloom")
+        case .prism: String(localized: "Prism")
+        case .bauhaus: String(localized: "Bauhaus")
+        case .retro: String(localized: "Retro")
+        case .arcs: String(localized: "Arcs")
         }
     }
 }
@@ -142,6 +152,11 @@ enum GeneratedCoverRenderer {
         case .waves: drawWaves(cover, side: side, in: context)
         case .poster: drawPoster(cover, side: side, in: context)
         case .sunset: drawSunset(cover, side: side, in: context)
+        case .bloom: drawBloom(cover, side: side, in: context)
+        case .prism: drawPrism(cover, side: side, in: context)
+        case .bauhaus: drawBauhaus(cover, side: side, in: context)
+        case .retro: drawRetro(cover, side: side, in: context)
+        case .arcs: drawArcs(cover, side: side, in: context)
         }
     }
 
@@ -173,10 +188,10 @@ enum GeneratedCoverRenderer {
     }
 
     /// The shade, symbol and text block every style but Poster shares.
-    private static func drawLabel(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+    private static func drawLabel(_ cover: GeneratedCover, side: CGFloat, in context: CGContext, shade: Bool = true, symbol showsSymbol: Bool = true) {
         let space = CGColorSpaceCreateDeviceRGB()
         // Shade under the text so light palettes stay legible.
-        if let shade = CGGradient(colorsSpace: space, colors: [UIColor.black.withAlphaComponent(0).cgColor, UIColor.black.withAlphaComponent(0.22).cgColor] as CFArray, locations: [0, 1]) {
+        if shade, let shade = CGGradient(colorsSpace: space, colors: [UIColor.black.withAlphaComponent(0).cgColor, UIColor.black.withAlphaComponent(0.22).cgColor] as CFArray, locations: [0, 1]) {
             context.drawLinearGradient(shade, start: CGPoint(x: 0, y: side * 0.4), end: CGPoint(x: 0, y: side), options: [.drawsAfterEndLocation])
         }
 
@@ -185,7 +200,7 @@ enum GeneratedCoverRenderer {
 
         // Symbol, top left, like the mark on Apple Music's own covers.
         let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: side * 0.09, weight: .semibold)
-        if let symbol = UIImage(systemName: cover.symbol, withConfiguration: symbolConfiguration)?
+        if showsSymbol, let symbol = UIImage(systemName: cover.symbol, withConfiguration: symbolConfiguration)?
             .withTintColor(.white, renderingMode: .alwaysOriginal) {
             let height = side * 0.1
             let width = height * symbol.size.width / max(symbol.size.height, 1)
@@ -404,7 +419,232 @@ enum GeneratedCoverRenderer {
         drawLabel(cover, side: side, in: context)
     }
 
+    /// Petals of the palette fanned around a light, glowing where they
+    /// overlap, like the Photos flower.
+    private static func drawBloom(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+        let colors = cover.palette.colors
+        linear([scaled(colors.end, 0.36), scaled(colors.start, 0.20)], from: CGPoint(x: side, y: 0), to: CGPoint(x: 0, y: side), in: context)
+        let center = CGPoint(x: side * 0.62, y: side * 0.37)
+        radial(colors.glow, alpha: 0.4, at: center, radius: side * 0.6, in: context)
+        let tints = [
+            colors.start, mix(colors.start, colors.glow, 0.5), colors.glow, shifted(colors.glow, hue: 28),
+            mix(colors.glow, colors.end, 0.4), colors.end, shifted(colors.end, hue: -28), shifted(colors.start, hue: 24)
+        ]
+        context.saveGState()
+        context.setBlendMode(.screen)
+        for (index, tint) in tints.enumerated() {
+            context.saveGState()
+            context.translateBy(x: center.x, y: center.y)
+            context.rotate(by: CGFloat(index) / CGFloat(tints.count) * .pi * 2)
+            context.setFillColor(cgColor(tint, alpha: 0.6))
+            context.fillEllipse(in: CGRect(x: -side * 0.1, y: -side * 0.015, width: side * 0.2, height: side * 0.31))
+            context.restoreGState()
+        }
+        context.restoreGState()
+        radial(CoverPalette.RGB(255, 255, 255), alpha: 0.45, at: center, radius: side * 0.09, in: context)
+        drawLabel(cover, side: side, in: context)
+    }
+
+    /// Facets of the palette, like light through cut glass; each name cuts
+    /// them its own way.
+    private static func drawPrism(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+        let colors = cover.palette.colors
+        var random = SeededRandom(cover.title)
+        let cells = 5
+        let step = side / CGFloat(cells)
+        // The grid's inner points nudged; the edges stay straight.
+        let points: [[CGPoint]] = (0...cells).map { row in
+            (0...cells).map { column in
+                var point = CGPoint(x: CGFloat(column) * step, y: CGFloat(row) * step)
+                if column > 0, column < cells { point.x += (random.next() - 0.5) * step * 0.72 }
+                if row > 0, row < cells { point.y += (random.next() - 0.5) * step * 0.72 }
+                return point
+            }
+        }
+        let stops = [shifted(colors.start, hue: -18), colors.start, mix(colors.start, colors.end, 0.5), colors.end, shifted(colors.end, hue: 18)]
+        let light = CGPoint(x: side, y: 0)
+        func fill(_ triangle: [CGPoint]) {
+            let centroid = CGPoint(x: (triangle[0].x + triangle[1].x + triangle[2].x) / 3, y: (triangle[0].y + triangle[1].y + triangle[2].y) / 3)
+            var color = sample(stops, at: Double((centroid.x * 0.35 + centroid.y) / (side * 1.35)))
+            // Lit from the top right, each facet a little apart.
+            let lit = max(0, 1 - hypot(centroid.x - light.x, centroid.y - light.y) / (side * 1.1))
+            color = mix(color, colors.glow, Double(lit) * 0.55)
+            color = scaled(color, 0.9 + Double(random.next()) * 0.2)
+            let path = CGMutablePath()
+            path.addLines(between: triangle)
+            path.closeSubpath()
+            context.addPath(path)
+            context.setFillColor(cgColor(color))
+            context.setStrokeColor(cgColor(color))
+            context.setLineWidth(max(1, side * 0.002))
+            context.drawPath(using: .fillStroke)
+        }
+        for row in 0..<cells {
+            for column in 0..<cells {
+                let a = points[row][column], b = points[row][column + 1]
+                let c = points[row + 1][column + 1], d = points[row + 1][column]
+                if random.next() < 0.5 {
+                    fill([a, b, c]); fill([a, c, d])
+                } else {
+                    fill([a, b, d]); fill([b, c, d])
+                }
+            }
+        }
+        drawLabel(cover, side: side, in: context)
+    }
+
+    /// Bauhaus blocks over the top half (quarter and half circles, discs,
+    /// triangles, rings), the name on a band below. Each name its own blocks.
+    private static func drawBauhaus(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+        let colors = cover.palette.colors
+        var random = SeededRandom(cover.title)
+        context.setFillColor(cgColor(scaled(colors.end, 0.42)))
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let tones = [colors.start, colors.end, colors.glow, shifted(colors.start, hue: 40, brightness: 0.92), CoverPalette.RGB(246, 238, 224)]
+        let tile = side / 4
+        for row in 0..<2 {
+            for column in 0..<4 {
+                let rect = CGRect(x: CGFloat(column) * tile, y: CGFloat(row) * tile, width: tile, height: tile)
+                let back = random.int(tones.count)
+                var front = random.int(tones.count - 1)
+                if front >= back { front += 1 }
+                context.saveGState()
+                context.clip(to: rect.insetBy(dx: -0.5, dy: -0.5))
+                context.setFillColor(cgColor(tones[back]))
+                context.fill(rect.insetBy(dx: -0.5, dy: -0.5))
+                context.setFillColor(cgColor(tones[front]))
+                let corners = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+                let corner = random.int(4)
+                switch random.int(6) {
+                case 0:
+                    // Quarter circle from a corner.
+                    let origin = corners[corner]
+                    context.fillEllipse(in: CGRect(x: origin.x - tile, y: origin.y - tile, width: tile * 2, height: tile * 2))
+                case 1:
+                    // Half circle on a side.
+                    let a = corners[corner], b = corners[(corner + 1) % 4]
+                    let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                    context.fillEllipse(in: CGRect(x: middle.x - tile / 2, y: middle.y - tile / 2, width: tile, height: tile))
+                case 2:
+                    context.fillEllipse(in: rect.insetBy(dx: tile * 0.14, dy: tile * 0.14))
+                case 3:
+                    // Half the tile, cut on the diagonal.
+                    context.addLines(between: [corners[corner], corners[(corner + 1) % 4], corners[(corner + 2) % 4]])
+                    context.closePath()
+                    context.fillPath()
+                case 4:
+                    context.setStrokeColor(cgColor(tones[front]))
+                    context.setLineWidth(tile * 0.13)
+                    context.strokeEllipse(in: rect.insetBy(dx: tile * 0.22, dy: tile * 0.22))
+                default:
+                    // Two quarter circles back to back: a leaf.
+                    let a = corners[corner], b = corners[(corner + 2) % 4]
+                    context.saveGState()
+                    context.addEllipse(in: CGRect(x: a.x - tile, y: a.y - tile, width: tile * 2, height: tile * 2))
+                    context.clip()
+                    context.fillEllipse(in: CGRect(x: b.x - tile, y: b.y - tile, width: tile * 2, height: tile * 2))
+                    context.restoreGState()
+                }
+                context.restoreGState()
+            }
+        }
+        drawLabel(cover, side: side, in: context, shade: false, symbol: false)
+    }
+
+    /// Seventies stripes coming in from the left and turning up to the top.
+    private static func drawRetro(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+        let colors = cover.palette.colors
+        linear([scaled(colors.end, 0.40), scaled(colors.end, 0.24)], from: .zero, to: CGPoint(x: 0, y: side), in: context)
+        radial(colors.glow, alpha: 0.22, at: CGPoint(x: side * 0.3, y: side * 0.9), radius: side * 0.7, in: context)
+        let center = CGPoint(x: side * 0.5, y: side * 0.17)
+        let band = side * 0.066
+        let tints = [colors.glow, mix(colors.glow, colors.start, 0.5), colors.start, mix(colors.start, colors.end, 0.5), shifted(colors.end, hue: 0, brightness: 1.2)]
+        context.saveGState()
+        context.setLineCap(.butt)
+        for (index, tint) in tints.enumerated() {
+            let radius = side * 0.1 + band * (CGFloat(index) + 0.5)
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: -band, y: center.y + radius))
+            path.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+            path.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: 0, clockwise: true)
+            path.addLine(to: CGPoint(x: center.x + radius, y: -band))
+            context.addPath(path)
+            context.setStrokeColor(cgColor(tint))
+            context.setLineWidth(band + 1)
+            context.strokePath()
+        }
+        context.restoreGState()
+        drawLabel(cover, side: side, in: context)
+    }
+
+    /// A rainbow of the palette's colors rising over the name.
+    private static func drawArcs(_ cover: GeneratedCover, side: CGFloat, in context: CGContext) {
+        let colors = cover.palette.colors
+        linear([scaled(colors.start, 0.30), scaled(colors.end, 0.34)], from: .zero, to: CGPoint(x: side, y: side), in: context)
+        let center = CGPoint(x: side * 0.5, y: side * 0.54)
+        radial(colors.glow, alpha: 0.3, at: center, radius: side * 0.5, in: context)
+        let tints = [shifted(colors.start, hue: -30), colors.start, mix(colors.start, colors.glow, 0.5), colors.glow, mix(colors.glow, colors.end, 0.5), colors.end]
+        let band = side * 0.056
+        for (index, tint) in tints.enumerated() {
+            let radius = side * 0.42 - band * (CGFloat(index) + 0.5)
+            let path = CGMutablePath()
+            path.addArc(center: center, radius: radius, startAngle: .pi, endAngle: 0, clockwise: false)
+            context.addPath(path)
+            context.setStrokeColor(cgColor(tint))
+            context.setLineWidth(band + 1)
+            context.strokePath()
+        }
+        drawLabel(cover, side: side, in: context)
+    }
+
     // MARK: Drawing helpers
+
+    private static func mix(_ a: CoverPalette.RGB, _ b: CoverPalette.RGB, _ t: Double) -> CoverPalette.RGB {
+        CoverPalette.RGB(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t)
+    }
+
+    /// Evenly spread stops, read at `t` (0…1).
+    private static func sample(_ stops: [CoverPalette.RGB], at t: Double) -> CoverPalette.RGB {
+        let position = min(max(t, 0), 1) * Double(stops.count - 1)
+        let index = min(Int(position), stops.count - 2)
+        return mix(stops[index], stops[index + 1], position - Double(index))
+    }
+
+    /// The color turned around the wheel, and brightened or dimmed.
+    private static func shifted(_ rgb: CoverPalette.RGB, hue degrees: Double, brightness factor: Double = 1) -> CoverPalette.RGB {
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(red: rgb.red / 255, green: rgb.green / 255, blue: rgb.blue / 255, alpha: 1).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        hue += degrees / 360
+        hue -= floor(hue)
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        UIColor(hue: hue, saturation: saturation, brightness: min(1, brightness * factor), alpha: 1).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return CoverPalette.RGB(red * 255, green * 255, blue * 255)
+    }
+
+    /// The same numbers for the same name, on every launch and device.
+    private struct SeededRandom {
+        private var state: UInt64
+
+        init(_ text: String) {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+            state = hash
+        }
+
+        /// 0..<1 (SplitMix64).
+        mutating func next() -> CGFloat {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z ^= z >> 31
+            return CGFloat(z >> 11) / CGFloat(UInt64(1) << 53)
+        }
+
+        mutating func int(_ upper: Int) -> Int {
+            min(upper - 1, Int(next() * CGFloat(upper)))
+        }
+    }
 
     private static func scaled(_ rgb: CoverPalette.RGB, _ factor: Double) -> CoverPalette.RGB {
         CoverPalette.RGB(rgb.red * factor, rgb.green * factor, rgb.blue * factor)

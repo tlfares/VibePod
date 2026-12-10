@@ -304,7 +304,8 @@ struct SearchView: View {
     private var resultsList: some View {
         List {
             if !results.artists.isEmpty {
-                Section("Artists") {
+                Section {
+                    resultsHeader("Artists")
                     ForEach(results.artists.prefix(6)) { artist in
                         RouteLink(.artist(artist.name), showsChevron: true) {
                             HStack(spacing: 14) {
@@ -317,10 +318,12 @@ struct SearchView: View {
                         }
                         .contextMenu { mergeButton(for: artist.name) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             if !results.albums.isEmpty {
-                Section("Albums") {
+                Section {
+                    resultsHeader("Albums")
                     ForEach(results.albums.prefix(8)) { album in
                         RouteLink(.album(album.id), showsChevron: true) {
                             HStack(spacing: 14) {
@@ -337,10 +340,12 @@ struct SearchView: View {
                         }
                         .contextMenu { HomeItemMenu(item: .album(album)) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             if !results.playlists.isEmpty {
-                Section("Playlists") {
+                Section {
+                    resultsHeader("Playlists")
                     ForEach(results.playlists) { playlist in
                         RouteLink(.playlist(playlist.id), showsChevron: true) {
                             HStack(spacing: 14) {
@@ -354,10 +359,12 @@ struct SearchView: View {
                         }
                         .contextMenu { HomeItemMenu(item: .playlist(playlist)) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             if !results.songs.isEmpty {
-                Section("Songs") {
+                Section {
+                    resultsHeader("Songs")
                     ForEach(results.songs) { song in
                         SongRow(song: song, subtitle: "\(song.artist) · \(song.album)")
                             .onTapGesture { playerVM.play(song: song, from: results.songs) }
@@ -365,10 +372,12 @@ struct SearchView: View {
                             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
                             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             if !results.lyricMatches.isEmpty {
-                Section("Lyrics") {
+                Section {
+                    resultsHeader("Lyrics")
                     ForEach(results.lyricMatches, id: \.song.id) { match in
                         VStack(alignment: .leading, spacing: 4) {
                             SongRow(song: match.song, subtitle: "\(match.song.artist) · \(match.song.album)")
@@ -385,11 +394,22 @@ struct SearchView: View {
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: match.song) }
                         .swipeActions(edge: .trailing) { SwipeLeftButtons(song: match.song) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .dismissesKeyboardOnScroll()
+    }
+
+    /// A row, not a pinned header: the rows are clear for the page's glow,
+    /// and would scroll through a header held over them.
+    private func resultsHeader(_ title: LocalizedStringKey) -> some View {
+        SectionHeader(title: title)
+            .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 4, trailing: 20))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -471,10 +491,19 @@ struct SearchResults: Sendable {
         // A few letters match every song's lyrics somewhere.
         guard terms.joined().count >= 3 else { return }
         let found = Set(self.songs.map(\.id))
-        lyricMatches = songs.compactMap { song in
-            guard !found.contains(song.id), let quote = LyricsTextIndex.shared.quote(for: song, terms: terms) else { return nil }
-            return (song, quote)
+        // The words as typed, in a row, before the songs that only hold them
+        // here and there.
+        var exact: [(song: Song, quote: String)] = []
+        var loose: [(song: Song, quote: String)] = []
+        for song in songs where !found.contains(song.id) {
+            guard let quote = LyricsTextIndex.shared.quote(for: song, terms: terms) else { continue }
+            if quote.isExact {
+                exact.append((song, quote.text))
+            } else {
+                loose.append((song, quote.text))
+            }
         }
+        lyricMatches = exact + loose
     }
 }
 
@@ -487,6 +516,8 @@ final class LyricsTextIndex: @unchecked Sendable {
         var path: String
         var lines: [String]
         var folded: [String]
+        /// Words only, one space apart: for the phrase as typed.
+        var words: [String]
     }
 
     private let lock = NSLock()
@@ -510,27 +541,39 @@ final class LyricsTextIndex: @unchecked Sendable {
             lines = lines.filter { seen.insert($0).inserted }
             let folded = lines.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
             lock.lock()
-            entries[song.id] = Entry(path: path, lines: lines, folded: folded)
+            entries[song.id] = Entry(path: path, lines: lines, folded: folded, words: folded.map(Self.words))
             lock.unlock()
         }
     }
 
-    /// The line holding every term, or two lines in a row that do together.
-    func quote(for song: Song, terms: [String]) -> String? {
+    /// The line holding every term, or two lines in a row that do together;
+    /// `isExact` when they're there as typed, in a row, which beats a line
+    /// found first.
+    func quote(for song: Song, terms: [String]) -> (text: String, isExact: Bool)? {
         lock.lock()
         let entry = song.lrcFilePath == nil ? nil : entries[song.id]
         lock.unlock()
         guard let entry, entry.path == song.lrcFilePath else { return nil }
+        // From a word's start; the last one may be half typed.
+        let phrase = " " + Self.words(terms.joined(separator: " "))
+        var loose: String?
         for index in entry.folded.indices where terms.allSatisfy(entry.folded[index].contains) {
-            return entry.lines[index]
+            if (" " + entry.words[index]).contains(phrase) { return (entry.lines[index], true) }
+            if loose == nil { loose = entry.lines[index] }
         }
         for index in entry.folded.indices.dropLast() {
             let pair = entry.folded[index] + " " + entry.folded[index + 1]
-            if terms.allSatisfy(pair.contains) {
-                return entry.lines[index] + " / " + entry.lines[index + 1]
-            }
+            guard terms.allSatisfy(pair.contains) else { continue }
+            let text = entry.lines[index] + " / " + entry.lines[index + 1]
+            if (" " + entry.words[index] + " " + entry.words[index + 1]).contains(phrase) { return (text, true) }
+            if loose == nil { loose = text }
         }
-        return nil
+        return loose.map { ($0, false) }
+    }
+
+    /// Letters and digits, the rest as single spaces ("I'm  alive," → "i m alive").
+    private static func words(_ folded: String) -> String {
+        folded.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 }
 

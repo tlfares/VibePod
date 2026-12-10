@@ -43,12 +43,41 @@ struct LyricsMarks: Codable, Equatable, Sendable {
 
     static func save(_ marks: LyricsMarks, for songID: UUID) {
         if marks.isEmpty {
-            try? FileManager.default.removeItem(at: url(for: songID))
+            // The last mark removed by hand: said so to the other devices
+            // (iCloud Sync never takes a missing file for a deletion, and
+            // would bring the marks back).
+            if (try? FileManager.default.removeItem(at: url(for: songID))) != nil {
+                setRemoved(true, for: songID)
+            }
         } else {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? JSONEncoder().encode(marks).write(to: url(for: songID), options: .atomic)
+            setRemoved(false, for: songID)
         }
         NotificationCenter.default.post(name: didChangeNotification, object: songID)
+    }
+
+    /// New lyrics (or none): marks made on the old ones would cut the new
+    /// ones wherever the same words came back.
+    static func clear(for songID: UUID) {
+        guard FileManager.default.fileExists(atPath: url(for: songID).path) else { return }
+        save(LyricsMarks(), for: songID)
+    }
+
+    /// A marked line corrected by hand: the mark follows its new text.
+    static func lineCorrected(_ line: LyricsLine, to text: String, in lyrics: LRCLyrics, for songID: UUID) {
+        var marks = load(for: songID)
+        guard !marks.isEmpty else { return }
+        let before = marks
+        let count = LyricWords.ranges(in: text).count
+        for keyPath in [\LyricsMarks.start, \LyricsMarks.outro] {
+            guard var mark = marks[keyPath: keyPath], let index = marks.lineIndex(of: mark, in: lyrics),
+                  lyrics.lines[index].id == line.id else { continue }
+            mark.lineText = text
+            mark.word = min(mark.word, max(count - 1, 0))
+            marks[keyPath: keyPath] = mark
+        }
+        if marks != before { save(marks, for: songID) }
     }
 
     /// The stored file as is, for iCloud Sync.
@@ -56,15 +85,35 @@ struct LyricsMarks: Codable, Equatable, Sendable {
         try? Data(contentsOf: url(for: songID))
     }
 
-    /// Another device's file, or none.
-    static func setRawData(_ data: Data?, for songID: UUID) {
-        if let data {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: url(for: songID), options: .atomic)
+    /// Another device's file. Marks with nothing in them were removed by
+    /// hand there: the same here.
+    static func setRawData(_ data: Data, for songID: UUID) {
+        if let marks = try? JSONDecoder().decode(LyricsMarks.self, from: data), marks.isEmpty {
+            setRemoved(true, for: songID)
+            guard (try? FileManager.default.removeItem(at: url(for: songID))) != nil else { return }
         } else {
-            try? FileManager.default.removeItem(at: url(for: songID))
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard (try? data.write(to: url(for: songID), options: .atomic)) != nil else { return }
+            setRemoved(false, for: songID)
         }
         NotificationCenter.default.post(name: didChangeNotification, object: songID)
+    }
+
+    // MARK: Removed
+
+    private static let removedKey = "lyricsMarksRemovedByHand"
+
+    /// The marks removed by hand (what iCloud Sync carries is marks with
+    /// nothing in them).
+    static func isRemoved(for songID: UUID) -> Bool {
+        UserDefaults.standard.stringArray(forKey: removedKey)?.contains(songID.uuidString) == true
+    }
+
+    private static func setRemoved(_ removed: Bool, for songID: UUID) {
+        guard isRemoved(for: songID) != removed else { return }
+        var songs = Set(UserDefaults.standard.stringArray(forKey: removedKey) ?? [])
+        if removed { songs.insert(songID.uuidString) } else { songs.remove(songID.uuidString) }
+        UserDefaults.standard.set(songs.sorted(), forKey: removedKey)
     }
 
     // MARK: Applying

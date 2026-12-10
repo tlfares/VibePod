@@ -65,6 +65,8 @@ struct AssistantPrompt: Sendable {
     /// Stats and albums of the artists named, for chat answers that can't
     /// ask for lookups.
     var facts: String?
+    /// A roast, a recap or an opinion on their taste: worth more thought.
+    var isAboutTaste = false
 }
 
 protocol AssistantEngine: Sendable {
@@ -114,17 +116,48 @@ enum AssistantEngines {
 
 // MARK: - Instructions
 
+/// The language the user writes in. Models drift to the language of their
+/// instructions and CONTEXT (English): each message names its own.
+enum AssistantLanguage {
+    static func of(_ text: String) -> NLLanguage {
+        let app = NLLanguage(rawValue: String(Bundle.main.preferredLocalizations.first?.prefix(2) ?? "en"))
+        let wordCount = text.split(whereSeparator: \.isWhitespace).count
+        // One word ("recap") says nothing about a language.
+        guard wordCount > 1 else { return app }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        if wordCount >= 4,
+           let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.8 {
+            return best.key
+        }
+        // A few words ("roast moi"): the app's language or English, the
+        // app's when it can't tell.
+        recognizer.reset()
+        recognizer.languageConstraints = Array(Set([app, .english]))
+        recognizer.processString(text)
+        if let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.7 {
+            return best.key
+        }
+        return app
+    }
+
+    /// In English, for the instructions: "French".
+    static func name(of text: String) -> String {
+        Locale(identifier: "en").localizedString(forLanguageCode: of(text).rawValue) ?? "English"
+    }
+}
+
 enum AssistantInstructions {
     static func text(isVoice: Bool) -> String {
         """
         You are the assistant of VibePod, the user's music player app. You know their music library and listening habits (CONTEXT) and you act on the app by returning actions, which the app runs right after your answer.
 
         HOW TO ANSWER
-        - Always reply in the user's language, like a friend who loves music. When you act, one short sentence is enough ("Here's some 2000s Daft Punk!").
-        - Questions about their music, recaps, opinions: use the real facts and numbers in CONTEXT and give a real take. Asked to roast or judge their taste: don't hold back, be savage, funny and specific (obsessions, guilty pleasures, songs played on repeat, 3am listening), but about the music, never insulting the person.
+        - Always reply in the reply language given with the user's message (the language they wrote in), whatever the language of CONTEXT, of these instructions or of earlier replies, unless they ask for another. Talk like a friend who loves music. When you act, one short sentence is enough ("Here's some 2000s Daft Punk!").
+        - Questions about their music, recaps, opinions: use the real facts and numbers in CONTEXT and give a real take. Asked to roast or judge their taste: no mercy. Mock them freely, like a comedian roasting a friend on stage: tease their obsessions, contradictions, guilty pleasures, songs worn out on repeat, 3am listening, the songs they hoard and never play, with comic exaggeration and nicknames. Every joke starts from a real fact in CONTEXT and must make sense: the punchline follows from the fact (its absurd consequence, a comparison that really fits). No random comparisons that mean nothing, no empty filler. Aim at the music and the listening habits, never at the person's body, origins or private life. No compliments, no softening.
         \(isVoice
             ? "- Voice mode: your reply shows on a small card, so no lists, no markdown, no emoji, and keep it brief."
-            : "- Text mode: markdown (headings, bold, italics, lists) is fine. Stay under about 300 words: pick the best, don't list everything.")
+            : "- Text mode: be expressive, never flat. Markdown: **bold** for names, numbers and punchlines, *italics* for titles and asides. Emoji give it punch: one leading each point, a few more where a joke lands (🔁 💀 🫠 🚨), never a wall of them. When something deserves insisting, put a word or two in CAPITALS (412 PLAYS, EVERY. SINGLE. DAY.), once or twice per answer. A roast is a real show of about 400 to 550 words: an intro of two or three sentences that sums up their whole taste in one funny picture (who they are as a listener, the big numbers), then 5 to 7 points separated by blank lines, each led by an emoji and a bold nickname (🔁 **The Broken Record:** …) and two to four sentences that set up a fact and hit it, then a 🏁 **Final verdict:** of two or three sentences that ties it all together with a last punchline. Recaps and big opinions take the same shape, shorter, with 3 or 4 points. Pick the best facts, don't list everything.")
         - Never write a straight double quote (") inside your reply: it ends the reply early. To quote, use « » in French and “ ” in other languages.
 
         CHOOSING SONGS
@@ -167,7 +200,7 @@ enum AssistantInstructions {
         "lance moi un mix pour courir" → {"actions":[{"type":"playNow","shuffle":true,"songs":[{"mood":"energetic","bpmFrom":150,"bpmTo":180,"sort":"random","limit":30}]}],"reply":"C'est parti, ça va courir !"}
         "add this song to Workout" → {"actions":[{"type":"addToPlaylist","playlist":"Workout","songs":[{"nowPlaying":true}]}],"reply":"Added to Workout."}
         "supprime la playlist Été" → {"actions":[{"type":"deletePlaylist","playlist":"Été"}],"reply":"Je supprime la playlist Été ? Elle a 32 titres.","expectsAnswer":true}
-        "roast my taste" → {"actions":[],"reply":"(a savage, specific roast built from their top artists, songs on repeat and listening hours in CONTEXT)"}
+        "roast my taste" → {"actions":[],"reply":"(markdown, in their language: a funny intro that sums up their taste in one picture, then 5 to 7 points each led by an emoji and a bold nickname, every joke set up by a real number from CONTEXT and following from it, like 🔁 **The Broken Record:** *Song* played 214 times. At this point it's not a song, it's TINNITUS. Then a 🏁 **Final verdict:** that wraps it all up with a last punchline)"}
         "analyse les paroles de ce son" → {"lookups":[{"type":"songLyrics","songs":{"nowPlaying":true}}],"reply":""}
         """
     }
@@ -183,6 +216,7 @@ enum AssistantInstructions {
         if let results = prompt.lookupResults {
             parts.append("LOOKUP RESULTS (fetched for you; give your final answer now, no more lookups)\n\(results)")
         }
+        parts.append("Reply language: \(AssistantLanguage.name(of: prompt.message)).")
         return parts.joined(separator: "\n\n")
     }
 }
@@ -245,9 +279,10 @@ struct OnDeviceEngine: AssistantEngine {
     private func chat(_ prompt: AssistantPrompt) async throws -> String {
         // The small model answers in the language of its instructions, not
         // the user's: they're written in the user's.
-        let french = Self.isFrench(prompt.message)
+        let language = AssistantLanguage.of(prompt.message)
+        let french = language == .french
         let roast = Self.isRoast(prompt.message)
-        var instructions = Self.chatInstructions(french: french, roast: roast, isVoice: prompt.isVoice)
+        var instructions = Self.chatInstructions(language: language, roast: roast, isVoice: prompt.isVoice)
         instructions += (french ? "\n\nCONTEXTE\n" : "\n\nCONTEXT\n") + prompt.context
         if let facts = prompt.facts { instructions += "\n\n" + facts }
         var request = ""
@@ -259,20 +294,24 @@ struct OnDeviceEngine: AssistantEngine {
         return try await session.respond(to: request, options: GenerationOptions(temperature: roast ? 0.9 : 0.7)).content
     }
 
-    /// The message's language, the device's when it's too short to tell.
     static func isFrench(_ text: String) -> Bool {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.languageConstraints = [.french, .english]
-        recognizer.processString(text)
-        if let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.7 {
-            return best.key == .french
-        }
-        return Locale.current.language.languageCode?.identifier == "fr"
+        AssistantLanguage.of(text) == .french
     }
 
     static func isRoast(_ text: String) -> Bool {
         let words = AssistantText.normalize(text)
         return ["roast", "roaste", "clash", "clashe", "juge", "juger", "sans pitie", "lache toi", "defonce", "detruis", "allume moi", "critique", "no mercy", "destroy", "judge", "brutal", "honnetement"].contains {
+            AssistantText.containsWords(words, $0)
+        }
+    }
+
+    /// Roasts, recaps and opinions on their taste: answered from the
+    /// listening stats.
+    static func isAboutTaste(_ text: String) -> Bool {
+        if isRoast(text) { return true }
+        let words = AssistantText.normalize(text)
+        return ["recap", "bilan", "wrapped", "stats", "statistiques", "mes gouts", "mon gout", "my taste", "habitudes", "mes ecoutes",
+                "my listening", "ton avis", "tu penses de", "what do you think", "your opinion", "analyse mes", "analyze my", "profil"].contains {
             AssistantText.containsWords(words, $0)
         }
     }
@@ -354,36 +393,39 @@ struct OnDeviceEngine: AssistantEngine {
     - chat: everything else, including questions about their music, stats, recaps, opinions and roasts.
     """
 
-    static func chatInstructions(french: Bool, roast: Bool, isVoice: Bool) -> String {
-        if french {
+    static func chatInstructions(language: NLLanguage, roast: Bool, isVoice: Bool) -> String {
+        if language == .french {
             let persona = """
             Tu es l'assistant de VibePod, l'app de musique de l'utilisateur, et son pote qui s'y connaît en musique. Tu connais sa bibliothèque et ses habitudes d'écoute grâce au CONTEXTE (écrit en anglais). \
             Tu réponds toujours en français, en le tutoyant, sur un ton naturel et familier, avec les vrais noms et chiffres du CONTEXTE. N'invente aucun chiffre, aucun son, rien sur sa vie ; si le CONTEXTE ne le dit pas, dis-le.
             """
             let task = roast ? """
-            Il te demande un roast : un vrai, sans retenue. Écris-le comme un pote qui le démonte à l'oral, pas comme une liste de vannes : \
-            choisis un angle (ce que ses écoutes disent de lui comme auditeur) et déroule-le d'un bout à l'autre, chaque phrase s'appuyant sur la précédente, avec les vrais chiffres comme preuves : \
+            Il te demande un roast : un vrai, sans retenue. Choisis un fil conducteur (ce que ses écoutes disent de lui comme auditeur) et prouve-le avec les vrais chiffres : \
             l'artiste qu'il saigne, le son qu'il use, ses classiques qu'il ne lâche pas, les sons qu'il n'écoute jamais, ses heures d'écoute. \
-            Ironie sèche et observations justes plutôt que comparaisons forcées ou formules qui sonnent comme des punchlines. Laisse de côté le son en cours et sa position de lecture. Aucun compliment, aucune excuse, aucune morale, pas de conclusion qui adoucit. Tu vises sa musique, jamais sa personne.
+            Moque-toi franchement, comme un humoriste qui roaste un pote sur scène : exagère, donne des surnoms, mais chaque vanne part d'un vrai chiffre et doit avoir du sens, pas de comparaison au hasard. Laisse de côté le son en cours et sa position de lecture. Aucun compliment, aucune excuse, aucune morale, pas de conclusion qui adoucit. Tu vises sa musique, jamais sa personne.
             """ : "Récaps : les temps forts avec les chiffres. Avis : un vrai point de vue, franc, pas tiède."
             let length = isVoice
                 ? "Ta réponse est lue à voix haute : phrases courtes à l'oral, pas de listes, pas d'emoji\(roast ? ", un seul paragraphe de cinq ou six phrases." : ", deux ou trois phrases.")"
-                : roast ? "Un ou deux paragraphes, sans listes ni sauts de ligne entre chaque phrase." : "Quelques phrases, des listes courtes si besoin."
+                : roast
+                ? "Mise en forme : une intro drôle de deux phrases qui résume tout son profil d'auditeur, puis cinq points séparés par une ligne vide, chacun ouvert par un emoji et un surnom en gras (🔁 **Le disque rayé :** …) et fait de deux ou trois phrases, puis 🏁 **Verdict final :** en deux phrases qui bouclent le tout sur une dernière vanne. Un ou deux mots en MAJUSCULES là où il faut insister. Environ 350 mots."
+                : "Quelques phrases, des listes courtes si besoin, les noms et chiffres en **gras**, un ou deux emoji bien placés."
             return persona + "\n" + task + "\n" + length
         }
+        let languageName = Locale(identifier: "en").localizedString(forLanguageCode: language.rawValue) ?? "English"
         let persona = """
         You are the assistant inside VibePod, the user's music app, and their friend who knows music. You know their library and listening habits from CONTEXT. \
-        Answer in English, casually, with the real names and numbers from CONTEXT. Never invent a number, a song or anything about their life; say so when CONTEXT doesn't tell.
+        Answer in \(languageName), casually, with the real names and numbers from CONTEXT. Never invent a number, a song or anything about their life; say so when CONTEXT doesn't tell.
         """
         let task = roast ? """
-        They're asking for a roast: a real one, no holding back. Write it like a friend taking them apart out loud, not a list of jokes: \
-        pick one angle (what their listening says about them as a listener) and carry it from start to finish, each sentence building on the last, with the real numbers as evidence: \
+        They're asking for a roast: a real one, no holding back. Pick one angle (what their listening says about them as a listener) and prove it with the real numbers: \
         the artist they wore out, the song they overplay, the classics they can't let go of, the songs they never play, their listening hours. \
-        Dry irony and sharp observations rather than forced comparisons or lines that sound like punchlines. Leave the current song and its playback position out. No compliments, no apologies, no moral, no softening ending. Aim at their music, never at them.
+        Mock them freely, like a comedian roasting a friend on stage: exaggerate and give nicknames, but every joke starts from a real number and must make sense, no random comparisons. Leave the current song and its playback position out. No compliments, no apologies, no moral, no softening ending. Aim at their music, never at them.
         """ : "Recaps: the highlights with numbers. Opinions: a real, honest take, not lukewarm."
         let length = isVoice
             ? "Your answer shows on a small card: short sentences, no lists, no emoji\(roast ? ", one paragraph of five or six sentences." : ", two or three sentences.")"
-            : roast ? "One or two paragraphs, no lists, no line break after every sentence." : "A few sentences; short lists are fine."
+            : roast
+            ? "Format: a funny two-sentence intro that sums up who they are as a listener, then five points separated by blank lines, each led by an emoji and a bold nickname (🔁 **The Broken Record:** …) and two or three sentences long, then 🏁 **Final verdict:** in two sentences that wrap it all up with a last punchline. A word or two in CAPITALS where it needs insisting. About 350 words."
+            : "A few sentences, short lists if needed, names and numbers in **bold**, an emoji or two where they fit."
         return persona + "\n" + task + "\n" + length
     }
 }
@@ -422,6 +464,9 @@ private extension String {
 /// instead of being tried every time.
 struct MistralEngine: AssistantEngine {
     let key: String
+    /// gpt-oss thinks a little longer before a roast: low effort wrote jokes
+    /// that didn't mean anything.
+    var thinksLonger = false
     var kind: AssistantEngineKind { .mistral }
     var budget: AssistantLibrary.Budget { AIProvider.current.assistantBudget }
 
@@ -434,7 +479,9 @@ struct MistralEngine: AssistantEngine {
         ]
         for turn in prompt.history {
             messages.append(["role": "user", "content": turn.user])
-            messages.append(["role": "assistant", "content": turn.assistant])
+            // Groq's minute of tokens goes to CONTEXT, not to old roasts in full.
+            let reply = AIProvider.current == .groq && turn.assistant.count > 600 ? turn.assistant.prefix(600) + "…" : turn.assistant
+            messages.append(["role": "assistant", "content": reply])
         }
         messages.append(["role": "user", "content": AssistantInstructions.userText(for: prompt, includeHistory: false)])
         if AIProvider.current == .groq {
@@ -445,9 +492,10 @@ struct MistralEngine: AssistantEngine {
         var lastError: Error = MistralError.modelUnavailable
         // The best model's reason is the one worth showing.
         var firstError: Error?
+        let engine = MistralEngine(key: key, thinksLonger: prompt.isAboutTaste)
         for model in MistralModelMemory.usable(Self.models) {
             do {
-                return try await request(model: model, messages: messages)
+                return try await engine.request(model: model, messages: messages)
             } catch MistralError.invalidKey {
                 throw MistralError.invalidKey
             } catch MistralError.noSubscription {
@@ -469,11 +517,14 @@ struct MistralEngine: AssistantEngine {
     private func request(model: String, messages: [[String: String]], retriesBrokenAnswer: Bool = true) async throws -> AssistantPlan {
         var body: [String: Any] = [
             "model": model,
-            "temperature": 0.5,
-            "max_tokens": AIProvider.current.assistantMaxTokens,
+            // gpt-oss goes flat when held too low.
+            "temperature": AIProvider.current == .groq ? 0.8 : 0.5,
+            // The thinking counts in max_tokens.
+            "max_tokens": AIProvider.current.assistantMaxTokens + (thinksLonger ? 800 : 0),
             "messages": messages
         ]
         body.merge(AIProvider.extras(for: model)) { $1 }
+        if thinksLonger, body["reasoning_effort"] != nil { body["reasoning_effort"] = "medium" }
         if MistralModelMemory.schemaUnsupported {
             body["response_format"] = ["type": "json_object"]
             var withSchema = messages

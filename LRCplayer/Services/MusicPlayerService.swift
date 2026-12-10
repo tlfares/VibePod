@@ -105,10 +105,23 @@ final class MusicPlayerService: NSObject, ObservableObject {
         saveState()
     }
 
+    /// The queues last written: skipping to the next song rewrote both
+    /// (thousands of strings with a big shuffle) though neither had changed.
+    private var savedQueueIDs: [UUID]?
+    private var savedPlayingQueueIDs: [UUID]?
+
     func saveState() {
         let defaults = UserDefaults.standard
-        defaults.set(originalQueue.map(\.id.uuidString), forKey: Keys.queueIDs)
-        defaults.set(queue.map(\.id.uuidString), forKey: Keys.playingQueueIDs)
+        let originalIDs = originalQueue.map(\.id)
+        if originalIDs != savedQueueIDs {
+            defaults.set(originalIDs.map(\.uuidString), forKey: Keys.queueIDs)
+            savedQueueIDs = originalIDs
+        }
+        let playingIDs = queue.map(\.id)
+        if playingIDs != savedPlayingQueueIDs {
+            defaults.set(playingIDs.map(\.uuidString), forKey: Keys.playingQueueIDs)
+            savedPlayingQueueIDs = playingIDs
+        }
         defaults.set(currentIndex, forKey: Keys.currentIndex)
         defaults.set(currentSong?.id.uuidString, forKey: Keys.currentSongID)
         defaults.set(preciseCurrentTime, forKey: Keys.currentTime)
@@ -121,8 +134,16 @@ final class MusicPlayerService: NSObject, ObservableObject {
     /// Restores the last session once per launch (never over live playback).
     private func savePlaybackPosition() {
         let defaults = UserDefaults.standard
-        defaults.set(currentIndex, forKey: Keys.currentIndex)
-        defaults.set(currentSong?.id.uuidString, forKey: Keys.currentSongID)
+        // Only what changed: each write wakes every observer of the
+        // defaults (sync, settings), and this runs every few seconds while
+        // a song plays, when only the time moves.
+        if defaults.object(forKey: Keys.currentIndex) as? Int != currentIndex {
+            defaults.set(currentIndex, forKey: Keys.currentIndex)
+        }
+        let songID = currentSong?.id.uuidString
+        if defaults.string(forKey: Keys.currentSongID) != songID {
+            defaults.set(songID, forKey: Keys.currentSongID)
+        }
         defaults.set(preciseCurrentTime, forKey: Keys.currentTime)
     }
 
@@ -449,6 +470,9 @@ final class MusicPlayerService: NSObject, ObservableObject {
         center.addObserver(forName: HiddenSettings.didChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { MusicPlayerService.shared.updateNowPlayingInfo() }
         }
+        center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { MusicPlayerService.cachedTickSettings = nil }
+        }
     }
 
     private func handleInterruption(type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions) {
@@ -480,10 +504,11 @@ final class MusicPlayerService: NSObject, ObservableObject {
         play(at: index, from: queue)
     }
 
-    func play(at index: Int, from queue: [Song]) {
+    func play(at index: Int, from queue: [Song], startingAt time: TimeInterval = 0) {
         guard queue.indices.contains(index) else { return }
         finishMix()
-        restoreSavedTime = nil
+        let length = queue[index].duration
+        restoreSavedTime = time > 0 ? (length > 0 ? min(time, length - 0.5) : time) : nil
         resetPlayNextBlock()
         originalQueue = queue
         self.queue = queue
@@ -491,6 +516,12 @@ final class MusicPlayerService: NSObject, ObservableObject {
         if shuffleMode == .on { shuffleQueueKeepingCurrent() }
         playCurrent()
         saveState()
+    }
+
+    /// A paused Program taken up again: in order, where it stopped.
+    func playInOrder(_ songs: [Song], at index: Int, startingAt time: TimeInterval) {
+        shuffleMode = .off
+        play(at: index, from: songs, startingAt: time)
     }
 
     /// Album/playlist "Play" and "Shuffle" buttons: Play always plays in order
@@ -1067,11 +1098,13 @@ final class MusicPlayerService: NSObject, ObservableObject {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
-        if !HiddenSettings.hideNowPlayingArtwork,
-           let image = ArtworkImageCache.shared.imageSync(for: song.artworkSource, points: 300) {
-            // MediaPlayer calls this from a background queue: it must not be
-            // main-actor isolated.
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+        if !HiddenSettings.hideNowPlayingArtwork {
+            // Usually decoded already, in the background, while the song
+            // before played (see `prefetchUpcomingArtwork`).
+            if let image = ArtworkImageCache.shared.imageSync(for: song.artworkSource, points: Self.nowPlayingArtworkPoints) {
+                info[MPMediaItemPropertyArtwork] = Self.nowPlayingArtwork(image)
+            }
+            prefetchUpcomingArtwork()
         }
         // With Apple's Music Haptics chosen, the ISRC lets iOS find and play
         // the song's haptic track, even in the background.
@@ -1090,6 +1123,26 @@ final class MusicPlayerService: NSObject, ObservableObject {
         nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         publishPlaybackState()
+    }
+
+    private static let nowPlayingArtworkPoints: CGFloat = 300
+
+    /// Decodes the next song's lock screen artwork in the background: done
+    /// when the song changed, it held up the main thread (the mini player's
+    /// title swap included) at every song change.
+    private func prefetchUpcomingArtwork() {
+        guard let index = upcomingIndex else { return }
+        let source = queue[index].artworkSource
+        guard ArtworkImageCache.shared.cachedImage(for: source, points: Self.nowPlayingArtworkPoints) == nil else { return }
+        Task.detached(priority: .utility) {
+            _ = await ArtworkImageCache.shared.image(for: source, points: Self.nowPlayingArtworkPoints)
+        }
+    }
+
+    /// MediaPlayer calls the handler from a background queue: it must not
+    /// be main-actor isolated.
+    private nonisolated static func nowPlayingArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
     }
 
     /// Said outright as well as through the rate: inferred alone, the
@@ -1167,7 +1220,17 @@ final class MusicPlayerService: NSObject, ObservableObject {
 extension MusicPlayerService {
     static let autoMixKey = "autoMix"
 
-    private var autoMixEnabled: Bool { UserDefaults.standard.bool(forKey: Self.autoMixKey) }
+    private var autoMixEnabled: Bool { Self.tickSettings.autoMix }
+
+    /// The AutoMix settings, read on every progress tick (4 Hz): kept until
+    /// the defaults change.
+    private static var cachedTickSettings: (autoMix: Bool, options: String)?
+    private static var tickSettings: (autoMix: Bool, options: String) {
+        if let cachedTickSettings { return cachedTickSettings }
+        let settings = (UserDefaults.standard.bool(forKey: autoMixKey), AutoMixOptions.current.signature)
+        cachedTickSettings = settings
+        return settings
+    }
 
     /// The song after the current one, as the queue would play it.
     private var upcomingIndex: Int? {
@@ -1216,7 +1279,7 @@ extension MusicPlayerService {
             if plannedPair != nil { prepareAutoMix() }
             return
         }
-        let pair = (song.id, queue[index].id, AutoMixOptions.current.signature)
+        let pair = (song.id, queue[index].id, Self.tickSettings.options)
         if plannedPair.map({ $0.from != pair.0 || $0.to != pair.1 || $0.options != pair.2 }) ?? true { prepareAutoMix() }
         guard let plan = autoMixPlan, plan.fromID == song.id, plan.toID == queue[index].id else { return }
         let now = preciseCurrentTime

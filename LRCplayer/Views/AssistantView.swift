@@ -12,7 +12,9 @@ enum AssistantSettings {
 /// Library's sparkles button: a tap opens the chat, a long press talks
 /// (or the other way around, in Settings).
 struct AssistantBarButton: View {
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @AppStorage(AssistantSettings.swapPressKey) private var swapsPress = false
     @State private var didLongPress = false
     @State private var longPresses = 0
@@ -41,10 +43,24 @@ struct AssistantBarButton: View {
 
 // MARK: - Sheet
 
+/// The Assistant tab's page. Holds only plain values, so the root's
+/// updates (a tab picked, a page pushed, the player opened or closed) skip
+/// it: `AssistantView` itself, with its state objects, re-ran each time, and
+/// every message's Markdown with it.
+struct AssistantTabPage: View {
+    let bottomInset: CGFloat
+
+    var body: some View {
+        AssistantView(mode: .text, isTab: true, bottomInset: bottomInset)
+    }
+}
+
 struct AssistantView: View {
     @StateObject private var assistant = AssistantService.shared
     @StateObject private var voice = AssistantVoice()
-    @EnvironmentObject private var router: AppRouter
+    // Actions only: observing the router re-ran this on every navigation.
+    @Environment(\.appServices) private var appServices
+    private var router: AppRouter { appServices.router }
     @AppStorage(AssistantSettings.autoListenKey) private var autoListens = true
 
     @State private var detent: PresentationDetent
@@ -579,6 +595,18 @@ private struct MessageRow: View {
     /// Markdown line by line: headings get a bigger bold font, list markers
     /// become bullets, rules disappear, the rest keeps its inline styles.
     static func markdown(_ text: String) -> AttributedString {
+        // Each message's text is parsed once: the whole list redraws with
+        // every update of the conversation (a question sent, a step shown).
+        if let cached = markdownCache[text] { return cached }
+        let result = parseMarkdown(text)
+        if markdownCache.count >= 300 { markdownCache.removeAll(keepingCapacity: true) }
+        markdownCache[text] = result
+        return result
+    }
+
+    private static var markdownCache: [String: AttributedString] = [:]
+
+    private static func parseMarkdown(_ text: String) -> AttributedString {
         var result = AttributedString()
         let lines = text.components(separatedBy: "\n")
         for (index, line) in lines.enumerated() {
@@ -1056,20 +1084,9 @@ private struct PressableCardStyle: ButtonStyle {
 /// sits in the music like the rest of the app.
 private struct AssistantBackdrop: View {
     let isVoice: Bool
-    /// The cover's colour from the first frame, not faded in after.
-    @State private var tint: Color? = MusicPlayerService.shared.currentSong?.coverTint
 
     var body: some View {
-        LinearGradient(
-            colors: [(tint ?? .clear).opacity(isVoice ? 0.38 : 0.22), .clear],
-            startPoint: .top,
-            endPoint: isVoice ? .bottom : .center
-        )
-        .ignoresSafeArea()
-        .animation(.smooth(duration: 0.6), value: tint)
-        .onReceive(MusicPlayerService.shared.$currentSong.removeDuplicates { $0?.id == $1?.id }.dropFirst()) { song in
-            tint = song?.coverTint
-        }
+        CoverGlow(opacity: isVoice ? 0.38 : 0.22, reachesBottom: isVoice, isOptional: false)
     }
 }
 
