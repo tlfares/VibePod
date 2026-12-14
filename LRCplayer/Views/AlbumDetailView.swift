@@ -199,8 +199,8 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
             fullScreenHeader.setPageColor(accentColor)
             let details = [album.isSingle ? String(localized: "Single") : nil, album.genre.isEmpty ? nil : album.genre, album.year > 0 ? "\(album.year)" : nil]
             fullScreenHeader.configure(
-                title: album.title,
-                subtitle: album.artist,
+                title: album.title.titleDisplay,
+                subtitle: album.artist.artistDisplay,
                 subtitleIsLink: artistIsLink,
                 detail: details.compactMap { $0 }.joined(separator: " · "),
                 artwork: album.artworkSource,
@@ -430,7 +430,7 @@ final class AlbumDetailHeaderView: UIView, ZoomArtworkProviding {
 
     func configure(album: Album, accentColor: UIColor, artistIsLink: Bool) {
         artworkLoader.load(album.artworkSource, into: artworkView, points: 260, placeholder: UIImage(systemName: "music.note"))
-        titleLabel.text = album.title
+        titleLabel.text = album.title.titleDisplay
 
         var artistConfiguration = artistButton.configuration ?? .plain()
         artistConfiguration.attributedTitle = AttributedString(album.artist, attributes: AttributeContainer([
@@ -582,9 +582,9 @@ final class AlbumSongTableCell: UITableViewCell {
         self.backgroundColor = backgroundColor
         trackLabel.text = "\(trackNumber)"
         trackLabel.isHidden = isCurrent
-        titleLabel.text = song.title
+        titleLabel.text = song.title.titleDisplay
         titleLabel.textColor = isCurrent ? UIColor.contentTint(from: backgroundColor) : .white
-        artistLabel.text = song.artist
+        artistLabel.text = song.artist.artistDisplay
         artistLabel.isHidden = !showsArtist
         durationLabel.text = song.formattedDuration
         lyricsBadgeView.image = lyricsBadge

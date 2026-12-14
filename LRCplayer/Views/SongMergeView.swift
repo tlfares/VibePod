@@ -306,8 +306,8 @@ private struct SongMergeEditor: View {
                 ArtworkImage(source: song.artworkSource, cornerRadius: 7, points: 38)
                     .frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(song.title.titleDisplay).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(song.artist.artistDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: 190, alignment: .leading)
             }
@@ -507,8 +507,8 @@ private struct SongMergeEditor: View {
                         ArtworkImage(source: song.artworkSource, cornerRadius: 7, points: 44)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(song.album).font(.body).lineLimit(1)
-                            Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(song.album.albumDisplay).font(.body).lineLimit(1)
+                            Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         checkmark(selected)
@@ -984,8 +984,8 @@ private struct MergeSongPicker: View {
                         ArtworkImage(source: song.artworkSource, cornerRadius: 6, points: 44)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(song.title).lineLimit(1)
-                            Text("\(song.artist) · \(song.album)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(song.title.titleDisplay).lineLimit(1)
+                            Text("\(song.artist.artistDisplay) · \(song.album.albumDisplay)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         Text(MergeLaneWaveform.format(song.duration).dropLast(2))

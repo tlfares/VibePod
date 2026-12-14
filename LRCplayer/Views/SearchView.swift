@@ -28,11 +28,19 @@ struct SearchView: View {
     @State private var latestPageMetrics = ScrollMetricsBox()
     @AppStorage("searchGenreOrder") private var savedGenreOrder = ""
     @AppStorage("searchArtistOrder") private var savedArtistOrder = ""
+    /// The field is tapped into: recent searches take the browse shelves' place.
+    @State private var isSearchActive = false
+    @AppStorage(SearchRecents.key) private var recentsData = Data()
+    @Environment(\.appServicesStorage) private var services
 
     var body: some View {
         Group {
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                browse
+                if isSearchActive, !availableRecents.isEmpty {
+                    recentsList
+                } else {
+                    browse
+                }
             } else if results.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
@@ -44,7 +52,8 @@ struct SearchView: View {
         .sheet(isPresented: Binding(get: { mergingArtist != nil }, set: { if !$0 { mergingArtist = nil } })) {
             if let mergingArtist { MergeArtistSheet(name: mergingArtist) }
         }
-        .pageSearch(text: $query, prompt: "Artists, Albums, Songs and More", alwaysVisible: true)
+        .pageSearch(text: $query, prompt: "Artists, Albums, Songs and More", alwaysVisible: true, isActive: $isSearchActive)
+        .animation(.easeInOut(duration: 0.2), value: isSearchActive)
         .task(id: SearchKey(query: query, songCount: libraryVM.songs.count, playlistCount: libraryVM.playlists.count, artistCount: libraryVM.artists.count)) {
             // Debounce typing, then search off the main thread.
             try? await Task.sleep(for: .milliseconds(120))
@@ -303,6 +312,14 @@ struct SearchView: View {
 
     private var resultsList: some View {
         List {
+            if let top = results.top {
+                Section {
+                    resultsHeader("Top Result")
+                    topResultRow(top)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
             if !results.artists.isEmpty {
                 Section {
                     resultsHeader("Artists")
@@ -311,7 +328,7 @@ struct SearchView: View {
                             HStack(spacing: 14) {
                                 ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 48)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(artist.name).lineLimit(1)
+                                    Text(artist.name.artistDisplay).lineLimit(1)
                                     Text("Artist").font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
@@ -330,8 +347,8 @@ struct SearchView: View {
                                 ArtworkImage(source: album.artworkSource, cornerRadius: 6, points: 48)
                                     .frame(width: 48, height: 48)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(album.title).lineLimit(1)
-                                    Text(album.isSingle ? "Single · \(album.artist)" : "Album · \(album.artist)")
+                                    Text(album.title.titleDisplay).lineLimit(1)
+                                    Text(album.isSingle ? "Single · \(album.artist.artistDisplay)" : "Album · \(album.artist.artistDisplay)")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -353,7 +370,7 @@ struct SearchView: View {
                                     .frame(width: 48, height: 48)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name).lineLimit(1)
-                                    Text("Playlist").font(.subheadline).foregroundStyle(.secondary)
+                                    Text(playlist.isAutolist ? "Autolist" : "Playlist").font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -366,8 +383,11 @@ struct SearchView: View {
                 Section {
                     resultsHeader("Songs")
                     ForEach(results.songs) { song in
-                        SongRow(song: song, subtitle: "\(song.artist) · \(song.album)")
-                            .onTapGesture { playerVM.play(song: song, from: results.songs) }
+                        SongRow(song: song, subtitle: "\(song.artist.artistDisplay) · \(song.album.albumDisplay)")
+                            .onTapGesture {
+                                playerVM.play(song: song, from: results.songs)
+                                remember(.song(song.id))
+                            }
                             .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
                             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
                             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song) }
@@ -380,7 +400,7 @@ struct SearchView: View {
                     resultsHeader("Lyrics")
                     ForEach(results.lyricMatches, id: \.song.id) { match in
                         VStack(alignment: .leading, spacing: 4) {
-                            SongRow(song: match.song, subtitle: "\(match.song.artist) · \(match.song.album)")
+                            SongRow(song: match.song, subtitle: "\(match.song.artist.artistDisplay) · \(match.song.album.albumDisplay)")
                             highlighted(match.quote, terms: results.terms)
                                 .font(.footnote)
                                 .italic()
@@ -389,7 +409,10 @@ struct SearchView: View {
                                 .padding(.leading, 56)
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { playerVM.play(song: match.song, from: results.lyricMatches.map(\.song)) }
+                        .onTapGesture {
+                            playerVM.play(song: match.song, from: results.lyricMatches.map(\.song))
+                            remember(.song(match.song.id))
+                        }
                         .contextMenu { SongContextMenu(song: match.song, onInfo: { infoSong = match.song }) }
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: match.song) }
                         .swipeActions(edge: .trailing) { SwipeLeftButtons(song: match.song) }
@@ -401,6 +424,185 @@ struct SearchView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .dismissesKeyboardOnScroll()
+        .environment(\.routeOpener, openFromSearch)
+    }
+
+    // MARK: Top result
+
+    @ViewBuilder
+    private func topResultRow(_ top: SearchResults.TopResult) -> some View {
+        switch top {
+        case let .artist(artist):
+            RouteLink(.artist(artist.name), showsChevron: true) {
+                TopResultLabel(title: artist.name.artistDisplay, subtitle: String(localized: "Artist")) {
+                    ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 64)
+                }
+            }
+            .contextMenu { mergeButton(for: artist.name) }
+        case let .album(album):
+            RouteLink(.album(album.id), showsChevron: true) {
+                TopResultLabel(title: album.title.titleDisplay, subtitle: String(localized: "Album · \(album.artist.artistDisplay)")) {
+                    ArtworkImage(source: album.artworkSource, cornerRadius: 8, points: 64)
+                        .frame(width: 64, height: 64)
+                }
+            }
+            .contextMenu { HomeItemMenu(item: .album(album)) }
+        case let .playlist(playlist):
+            RouteLink(.playlist(playlist.id), showsChevron: true) {
+                TopResultLabel(title: playlist.name, subtitle: playlist.isAutolist ? String(localized: "Autolist") : String(localized: "Playlist")) {
+                    ArtworkImage(source: libraryVM.playlistArtwork(playlist), cornerRadius: 8, points: 64, placeholderSymbol: "music.note.list")
+                        .frame(width: 64, height: 64)
+                }
+            }
+            .contextMenu { HomeItemMenu(item: .playlist(playlist)) }
+        case let .song(song):
+            TopResultLabel(title: song.title.titleDisplay, subtitle: String(localized: "Song · \(song.artist.artistDisplay)")) {
+                ArtworkImage(source: song.artworkSource, cornerRadius: 8, points: 64)
+                    .frame(width: 64, height: 64)
+            } trailing: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: .circle)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                playerVM.play(song: song, from: results.songs)
+                remember(.song(song.id))
+            }
+            .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
+            .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
+            .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song) }
+        }
+    }
+
+    // MARK: Recent searches
+
+    private var recents: [SearchRecent] { SearchRecents.decode(recentsData) }
+
+    /// Those still in the library.
+    private var availableRecents: [SearchRecent] {
+        recents.filter { recent in
+            switch recent {
+            case let .artist(name): libraryVM.artist(named: name) != nil
+            case let .album(id): libraryVM.album(withID: id) != nil
+            case let .song(id): libraryVM.song(withID: id) != nil
+            case let .playlist(id): libraryVM.playlist(withID: id) != nil
+            }
+        }
+    }
+
+    /// Opened or played from Search: first in the recents.
+    private func remember(_ recent: SearchRecent) {
+        var items = recents
+        items.removeAll { $0 == recent }
+        items.insert(recent, at: 0)
+        recentsData = SearchRecents.encode(Array(items.prefix(SearchRecents.limit)))
+    }
+
+    private func forget(_ recent: SearchRecent) {
+        recentsData = SearchRecents.encode(recents.filter { $0 != recent })
+    }
+
+    /// Pages opened from Search's lists go in the recents.
+    private var openFromSearch: @MainActor (LibraryRoute) -> Void {
+        { route in
+            if let recent = SearchRecent(route) { remember(recent) }
+            services?.router.open(route)
+        }
+    }
+
+    private var recentsList: some View {
+        List {
+            Section {
+                HStack(alignment: .firstTextBaseline) {
+                    SectionHeader(title: "Recently Searched")
+                    Spacer(minLength: 8)
+                    Button("Clear") {
+                        withAnimation(.smooth(duration: 0.3)) { recentsData = Data() }
+                    }
+                    .font(.body)
+                    .foregroundStyle(.tint)
+                    .buttonStyle(.borderless)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 4, trailing: 20))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                ForEach(availableRecents, id: \.self) { recent in
+                    recentRow(recent)
+                        .swipeActions(edge: .trailing) {
+                            Button("Remove", systemImage: "xmark", role: .destructive) {
+                                withAnimation(.smooth(duration: 0.3)) { forget(recent) }
+                            }
+                        }
+                }
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .dismissesKeyboardOnScroll()
+        .environment(\.routeOpener, openFromSearch)
+    }
+
+    @ViewBuilder
+    private func recentRow(_ recent: SearchRecent) -> some View {
+        switch recent {
+        case let .artist(name):
+            if let artist = libraryVM.artist(named: name) {
+                RouteLink(.artist(artist.name), showsChevron: true) {
+                    HStack(spacing: 14) {
+                        ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(artist.name.artistDisplay).lineLimit(1)
+                            Text("Artist").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        case let .album(id):
+            if let album = libraryVM.album(withID: id) {
+                RouteLink(.album(album.id), showsChevron: true) {
+                    HStack(spacing: 14) {
+                        ArtworkImage(source: album.artworkSource, cornerRadius: 6, points: 48)
+                            .frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(album.title.titleDisplay).lineLimit(1)
+                            Text(album.isSingle ? "Single · \(album.artist.artistDisplay)" : "Album · \(album.artist.artistDisplay)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .contextMenu { HomeItemMenu(item: .album(album)) }
+            }
+        case let .playlist(id):
+            if let playlist = libraryVM.playlist(withID: id) {
+                RouteLink(.playlist(playlist.id), showsChevron: true) {
+                    HStack(spacing: 14) {
+                        ArtworkImage(source: libraryVM.playlistArtwork(playlist), cornerRadius: 6, points: 48, placeholderSymbol: "music.note.list")
+                            .frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(playlist.name).lineLimit(1)
+                            Text(playlist.isAutolist ? "Autolist" : "Playlist").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .contextMenu { HomeItemMenu(item: .playlist(playlist)) }
+            }
+        case let .song(id):
+            if let song = libraryVM.song(withID: id) {
+                SongRow(song: song, subtitle: "\(song.artist.artistDisplay) · \(song.album.albumDisplay)")
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        playerVM.play(song: song, from: [song])
+                        remember(.song(song.id))
+                    }
+                    .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
+                    .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
+            }
+        }
     }
 
     /// A row, not a pinned header: the rows are clear for the page's glow,
@@ -410,6 +612,70 @@ struct SearchView: View {
             .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 4, trailing: 20))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+    }
+}
+
+/// The top result's row: bigger than the others.
+private struct TopResultLabel<Artwork: View, Trailing: View>: View {
+    let title: String
+    let subtitle: String
+    @ViewBuilder let artwork: () -> Artwork
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 14) {
+            artwork()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+extension TopResultLabel where Trailing == EmptyView {
+    init(title: String, subtitle: String, @ViewBuilder artwork: @escaping () -> Artwork) {
+        self.init(title: title, subtitle: subtitle, artwork: artwork, trailing: { EmptyView() })
+    }
+}
+
+/// What was opened or played from Search's results, newest first. Kept on
+/// this device only.
+enum SearchRecent: Codable, Hashable {
+    case artist(String)
+    case album(AlbumID)
+    case song(UUID)
+    case playlist(UUID)
+
+    init?(_ route: LibraryRoute) {
+        switch route {
+        case let .artist(name): self = .artist(name)
+        case let .album(id, _): self = .album(id)
+        case let .playlist(id, _): self = .playlist(id)
+        default: return nil
+        }
+    }
+}
+
+enum SearchRecents {
+    static let key = "searchRecents"
+    static let limit = 15
+
+    static func decode(_ data: Data) -> [SearchRecent] {
+        guard !data.isEmpty else { return [] }
+        return (try? JSONDecoder().decode([SearchRecent].self, from: data)) ?? []
+    }
+
+    static func encode(_ items: [SearchRecent]) -> Data {
+        items.isEmpty ? Data() : ((try? JSONEncoder().encode(items)) ?? Data())
     }
 }
 
@@ -442,6 +708,15 @@ private struct SearchKey: Hashable {
 }
 
 struct SearchResults: Sendable {
+    /// The closest match by name, whatever its kind, shown first.
+    enum TopResult: Sendable {
+        case artist(Artist)
+        case album(Album)
+        case song(Song)
+        case playlist(Playlist)
+    }
+
+    var top: TopResult?
     var artists: [Artist] = []
     var albums: [Album] = []
     var songs: [Song] = []
@@ -473,20 +748,41 @@ struct SearchResults: Sendable {
             return folded.hasPrefix(terms[0]) ? 0 : 1
         }
 
+        /// A typo or two: found too, but always after what's spelled right.
+        let typos = SearchTypos(terms: terms)
+        func nearly(_ fields: String...) -> Bool {
+            typos.matches(fields.joined(separator: " ").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
+        }
+
         // A merged profile's own name finds its main artist.
         let aliases = Dictionary(grouping: ArtistMerges.all, by: \.value).mapValues { $0.map(\.key) }
-        artists = index.artists.filter { artist in
+        let exactArtists = index.artists.filter { artist in
             matches(artist.name) || (aliases[artist.name] ?? []).contains { matches($0) }
         }
         .sorted { rank($0.name) < rank($1.name) }
-        albums = index.albums.filter { !$0.isSingle && matches($0.title, $0.artist) }.sorted { rank($0.title) < rank($1.title) }
-        self.songs = songs
+        let artistNames = Set(exactArtists.map(\.name))
+        artists = exactArtists + (typos.isEnabled ? index.artists.filter { !artistNames.contains($0.name) && nearly($0.name) } : [])
+
+        let exactAlbums = index.albums.filter { !$0.isSingle && matches($0.title, $0.artist) }.sorted { rank($0.title) < rank($1.title) }
+        let albumIDs = Set(exactAlbums.map(\.id))
+        albums = exactAlbums + (typos.isEnabled ? index.albums.filter { !$0.isSingle && !albumIDs.contains($0.id) && nearly($0.title, $0.artist) } : [])
+
+        let exactSongs = songs
             .filter { matches($0.title, $0.artist, $0.album) }
             .sorted {
                 let lhs = rank($0.title), rhs = rank($1.title)
                 return lhs != rhs ? lhs < rhs : $0.title.libraryCompare($1.title) == .orderedAscending
             }
-        self.playlists = playlists.filter { matches($0.name) }
+        let songIDs = Set(exactSongs.map(\.id))
+        self.songs = exactSongs + (typos.isEnabled ? songs.filter { !songIDs.contains($0.id) && nearly($0.title, $0.artist, $0.album) } : [])
+
+        let exactPlaylists = playlists.filter { matches($0.name) }
+        let playlistIDs = Set(exactPlaylists.map(\.id))
+        self.playlists = exactPlaylists + (typos.isEnabled ? playlists.filter { !playlistIDs.contains($0.id) && nearly($0.name) } : [])
+
+        // Not over a single result, which it would only repeat.
+        let count = self.artists.count + self.albums.count + self.songs.count + self.playlists.count
+        top = count > 1 ? Self.topResult(terms: terms, artists: exactArtists, albums: exactAlbums, songs: exactSongs, playlists: exactPlaylists) : nil
 
         // A few letters match every song's lyrics somewhere.
         guard terms.joined().count >= 3 else { return }
@@ -504,6 +800,94 @@ struct SearchResults: Sendable {
             }
         }
         lyricMatches = exact + loose
+    }
+}
+
+extension SearchResults {
+    /// The best name among what's spelled right: the name itself typed, then
+    /// its start, then a word's start, then its words anywhere. Found only by
+    /// another field (a song by its album) isn't a candidate. Ties go to an
+    /// artist, then a song, an album, a playlist; then the most listened.
+    fileprivate static func topResult(terms: [String], artists: [Artist], albums: [Album], songs: [Song], playlists: [Playlist]) -> TopResult? {
+        let phrase = terms.joined(separator: " ")
+        func closeness(_ name: String) -> Int? {
+            let folded = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            if folded == phrase { return 0 }
+            if folded.hasPrefix(phrase) { return 1 }
+            if folded.contains(" " + phrase) || folded.contains("(" + phrase) { return 2 }
+            return terms.allSatisfy(folded.contains) ? 3 : nil
+        }
+        var best: (key: (Int, Int, Int), result: TopResult)?
+        func consider(_ name: String, kind: Int, weight: Int, _ result: @autoclosure () -> TopResult) {
+            guard let close = closeness(name) else { return }
+            let key = (close, kind, -weight)
+            if best == nil || key < best!.key { best = (key, result()) }
+        }
+        for artist in artists { consider(artist.name, kind: 0, weight: artist.songs.count, .artist(artist)) }
+        for song in songs { consider(song.title, kind: 1, weight: song.playCount, .song(song)) }
+        for album in albums { consider(album.title, kind: 2, weight: album.songs.count, .album(album)) }
+        for playlist in playlists { consider(playlist.name, kind: 3, weight: playlist.songs.count, .playlist(playlist)) }
+        return best?.result
+    }
+}
+
+/// Words a letter or two off (a typo, a missing or swapped letter), for
+/// results that come after the ones spelled right.
+struct SearchTypos {
+    private let terms: [[Character]]
+    /// Some term long enough to be told apart from another word.
+    let isEnabled: Bool
+
+    init(terms: [String]) {
+        self.terms = terms.map(Array.init)
+        isEnabled = terms.contains { $0.count >= 4 }
+    }
+
+    /// Every term in the text, as typed or nearly; at least one nearly.
+    func matches(_ folded: String) -> Bool {
+        let words = folded.split { !$0.isLetter && !$0.isNumber }.map(Array.init)
+        return terms.allSatisfy { term in
+            folded.contains(String(term)) || words.contains { Self.isNear(term, $0) }
+        }
+    }
+
+    private static func allowed(_ term: [Character]) -> Int {
+        term.count >= 8 ? 2 : term.count >= 4 ? 1 : 0
+    }
+
+    /// The word, or its start (the term may be half typed), a typo away.
+    private static func isNear(_ term: [Character], _ word: [Character]) -> Bool {
+        let limit = allowed(term)
+        guard limit > 0, abs(word.count - term.count) <= limit || word.count > term.count else { return false }
+        if distance(term, word, limit: limit) <= limit { return true }
+        guard word.count > term.count else { return false }
+        return distance(term, Array(word.prefix(term.count)), limit: limit) <= limit
+    }
+
+    /// Edits from one to the other, a swap of two letters counting as one;
+    /// past `limit`, `limit + 1`.
+    private static func distance(_ a: [Character], _ b: [Character], limit: Int) -> Int {
+        guard abs(a.count - b.count) <= limit else { return limit + 1 }
+        if a.isEmpty || b.isEmpty { return max(a.count, b.count) }
+        var before = [Int](repeating: 0, count: b.count + 1)
+        var previous = Array(0...b.count)
+        var current = [Int](repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            current[0] = i
+            var best = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                var value = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+                if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] {
+                    value = min(value, before[j - 2] + 1)
+                }
+                current[j] = value
+                best = min(best, value)
+            }
+            if best > limit { return limit + 1 }
+            (before, previous, current) = (previous, current, before)
+        }
+        return previous[b.count]
     }
 }
 
@@ -886,9 +1270,9 @@ private struct GenreCard: View {
         if let image = style.imageName {
             // Public-domain (CC0) photos of instruments and gear, from
             // Wikimedia Commons, bundled: no people.
-            PhotoCard(title: genre.name, source: .bundled(image))
+            PhotoCard(title: genre.name.genreDisplay, source: .bundled(image))
         } else {
-            GenreIllustrationCard(title: genre.name, style: style)
+            GenreIllustrationCard(title: genre.name.genreDisplay, style: style)
         }
     }
 }
@@ -979,9 +1363,9 @@ struct ArtistCard: View {
     var body: some View {
         if let photo = photos.photo(for: artist.name, albums: artist.songs.map(\.album))
             ?? ArtistAvatar.coverSong(in: artist.songs, artist: artist.name)?.artworkSource {
-            ArtistPhotoCard(title: artist.name, photo: photo)
+            ArtistPhotoCard(title: artist.name.artistDisplay, photo: photo)
         } else {
-            BrowseCard(title: artist.name, covers: Self.covers(of: artist), placeholderSymbol: "music.microphone")
+            BrowseCard(title: artist.name.artistDisplay, covers: Self.covers(of: artist), placeholderSymbol: "music.microphone")
         }
     }
 
@@ -1243,7 +1627,7 @@ struct MergeArtistSheet: View {
                         } label: {
                             HStack(spacing: 12) {
                                 ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 40)
-                                Text(artist.name)
+                                Text(artist.name.artistDisplay)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                             }

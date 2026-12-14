@@ -15,7 +15,39 @@ final class PlayerViewModel: ObservableObject {
     let libraryService: LibraryService
 
     @Published var showPlayer = false
-    @Published var showLyrics = false
+    /// The lyrics or Up Next take the cover's place, under the same small
+    /// header (as in Music): one or the other.
+    @Published var showLyrics = false {
+        didSet {
+            guard showLyrics, !oldValue else { return }
+            let switching = showsQueue
+            if showsQueue { showsQueue = false }
+            showPanel(.lyrics, switching: switching)
+        }
+    }
+    @Published var showsQueue = false {
+        didSet {
+            guard showsQueue, !oldValue else { return }
+            let switching = showLyrics
+            if showLyrics { showLyrics = false }
+            showPanel(.queue, switching: switching)
+        }
+    }
+    /// The cover is a small header: the lyrics or Up Next are open.
+    var showsPanel: Bool { showLyrics || showsQueue }
+
+    enum Panel { case lyrics, queue }
+    /// What the panel shows, the last one opened: it stays as the panel
+    /// closes, which fades it out with the page.
+    @Published private(set) var panel = Panel.lyrics
+    /// From one panel to the other, the pages cross-fade; opened over the
+    /// cover, the new one is simply there as the page comes in.
+    private(set) var panelCrossFades = false
+
+    private func showPanel(_ shown: Panel, switching: Bool) {
+        panelCrossFades = switching
+        if panel != shown { panel = shown }
+    }
     @Published private(set) var currentLyrics: LRCLyrics?
     /// The lyrics as in the file, before the start and outro marks.
     private(set) var rawLyrics: LRCLyrics?
@@ -230,7 +262,7 @@ final class PlayerViewModel: ObservableObject {
         trackedSong = currentSong
         if isPlaying, let currentSong {
             segmentStart = Date()
-            ListenBrainzService.songStarted(currentSong)
+            ListenBrainzService.songStarted(countedSong(currentSong))
         }
         recordRecentlyPlayedCollection()
     }
@@ -241,7 +273,7 @@ final class PlayerViewModel: ObservableObject {
         if isPlaying {
             if trackedSong == nil { trackedSong = currentSong }
             segmentStart = Date()
-            if let currentSong { ListenBrainzService.songStarted(currentSong) }
+            if let currentSong { ListenBrainzService.songStarted(countedSong(currentSong)) }
         } else if let start = segmentStart {
             listenedSeconds += Date().timeIntervalSince(start)
             segmentStart = nil
@@ -253,13 +285,21 @@ final class PlayerViewModel: ObservableObject {
             listenedSeconds += Date().timeIntervalSince(start)
         }
         if let song = trackedSong, listenedSeconds >= 10, !PrivateListening.isOn {
-            ListeningStatsService.shared.recordPlay(song: song, durationPlayed: listenedSeconds)
-            libraryService.recordPlay(songID: song.id)
-            SubsonicService.shared.songWasPlayed(song)
+            let counted = countedSong(song)
+            ListeningStatsService.shared.recordPlay(song: counted, durationPlayed: listenedSeconds)
+            libraryService.recordPlay(songID: counted.id)
+            if counted.id != song.id { libraryService.recordPlay(songID: song.id) }
+            SubsonicService.shared.songWasPlayed(counted)
         }
         trackedSong = nil
         listenedSeconds = 0
         segmentStart = nil
+    }
+
+    /// The song a play counts for in the stats: a mashup's goes to the
+    /// song lending its voice (while it's in the library).
+    private func countedSong(_ song: Song) -> Song {
+        song.mashup.flatMap { libraryService.song(withID: $0.vocals) } ?? song
     }
 
     /// Feeds the home "Recently Played" shelf with the album or playlist the

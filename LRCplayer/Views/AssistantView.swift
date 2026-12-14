@@ -1625,7 +1625,7 @@ private struct LyricsSummariesList: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
-                                Text(item.song.title).lineLimit(1)
+                                Text(item.song.title.titleDisplay).lineLimit(1)
                                 if item.entry.isEdited {
                                     Image(systemName: "pencil")
                                         .font(.caption.weight(.semibold))
@@ -1633,7 +1633,7 @@ private struct LyricsSummariesList: View {
                                         .accessibilityLabel("Edited")
                                 }
                             }
-                            Text(item.song.artist)
+                            Text(item.song.artist.artistDisplay)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -1681,8 +1681,8 @@ private struct LyricsSummaryEditor: View {
                         .frame(width: 56, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title).font(.headline)
-                        Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
+                        Text(song.title.titleDisplay).font(.headline)
+                        Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
                 }

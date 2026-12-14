@@ -25,8 +25,18 @@ struct StatsView: View {
     @State private var tab = Tab.library
     @State private var pageHeights: [Tab: CGFloat] = [:]
     @State private var hidden = StatsHidden.all
+    @AppStorage(YearInMusic.hiddenYearKey) private var yearInMusicHiddenYear = 0
+    @AppStorage(YearInMusic.earlyKey) private var yearInMusicEarly = false
+    @AppStorage("hiddenSettingsUnlocked") private var hiddenSettingsUnlocked = false
 
     private var tabs: [Tab] { Tab.allCases }
+
+    /// The Year in Music hidden from Home, while it would be showing there.
+    private var hiddenYearInMusic: Int? {
+        guard yearInMusicHiddenYear != 0,
+              YearInMusic.year(early: yearInMusicEarly && hiddenSettingsUnlocked) == yearInMusicHiddenYear else { return nil }
+        return yearInMusicHiddenYear
+    }
 
     var body: some View {
         ScrollView {
@@ -34,6 +44,21 @@ struct StatsView: View {
                 GlassSegmentedPicker("Stats", options: tabs, selection: Binding(get: { tab }, set: show), title: \.title, symbol: \.symbol)
 
                 pages
+
+                if let year = hiddenYearInMusic {
+                    Button {
+                        withAnimation(.smooth) { yearInMusicHiddenYear = 0 }
+                    } label: {
+                        Label("Show Your \(String(year)) in Music on Home", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.glass)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -141,7 +166,7 @@ private struct LibraryStatsSection: View {
                 StatsCard("Top Artists", systemImage: "music.microphone", isExpanded: expansion($showsAllArtists, count: stats.topArtists.count)) {
                     RankedList(items: stats.topArtists, isExpanded: showsAllArtists) { rank, artist in
                         RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .artist, name: artist.name, artist: "", count: 0), source: .vibePod, range: .allTime))) {
-                            RankedRow(rank: rank, title: artist.name, detail: StatsFormat.songs(artist.songs.count)) {
+                            RankedRow(rank: rank, title: artist.name.artistDisplay, detail: StatsFormat.songs(artist.songs.count)) {
                                 ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 44)
                             }
                         }
@@ -341,7 +366,7 @@ private struct SoundStatsSection: View {
                     .foregroundStyle(.secondary)
             }
             RankedList(items: Array(items.prefix(3)), isExpanded: false) { rank, item in
-                RankedRow(rank: rank, title: item.0.title, detail: item.0.artist, trailing: value(item.1)) {
+                RankedRow(rank: rank, title: item.0.title.titleDisplay, detail: item.0.artist.artistDisplay, trailing: value(item.1)) {
                     TileArtwork(source: item.0.artworkSource, cornerRadius: 6, points: 44).frame(width: 44, height: 44)
                 }
             }
@@ -351,7 +376,7 @@ private struct SoundStatsSection: View {
     private func songRow(rank: Int, _ item: (Song, SoundProfile)) -> some View {
         // Ranked by energy, so that's what the row shows; the tempo is one
         // part of it.
-        RankedRow(rank: rank, title: item.0.title, detail: item.1.bpm > 0 ? String(localized: "\(item.0.artist) · \(Int(item.1.bpm.rounded())) BPM") : item.0.artist, trailing: item.1.energy.formatted(.percent.precision(.fractionLength(0)))) {
+        RankedRow(rank: rank, title: item.0.title.titleDisplay, detail: item.1.bpm > 0 ? String(localized: "\(item.0.artist.artistDisplay) · \(Int(item.1.bpm.rounded())) BPM") : item.0.artist, trailing: item.1.energy.formatted(.percent.precision(.fractionLength(0)))) {
             TileArtwork(source: item.0.artworkSource, cornerRadius: 6, points: 44).frame(width: 44, height: 44)
         }
     }
@@ -707,6 +732,8 @@ private struct LibraryStatsSnapshot {
     let genres: [(name: String, count: Int)]
 
     init(songs: [Song]) {
+        // Mashups are made of songs already counted.
+        let songs = songs.filter { $0.mashup == nil }
         songCount = songs.count
         totalDuration = songs.reduce(0) { $0 + max(0, $1.duration) }
         albumCount = Set(songs.map { "\($0.albumArtist ?? $0.artist)|\($0.album)" }).count
@@ -916,7 +943,7 @@ private struct ListeningStatsSection: View {
             StatsCard("Top Songs", systemImage: "music.note", isExpanded: expansion($showsAllSongs, count: stats.topSongs.count)) {
                 RankedList(items: stats.topSongs, isExpanded: showsAllSongs) { rank, song in
                     RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .song, name: song.title, artist: song.artist, count: song.count, songID: song.songID), source: .vibePod, range: range.listenBrainz))) {
-                        RankedRow(rank: rank, title: song.title, detail: song.artist, trailing: StatsFormat.plays(song.count)) {
+                        RankedRow(rank: rank, title: song.title.titleDisplay, detail: song.artist.artistDisplay, trailing: StatsFormat.plays(song.count)) {
                             ArtworkImage(source: libraryVM.songs.first { $0.id == song.songID }?.artworkSource, cornerRadius: 6, points: 44)
                                 .frame(width: 44, height: 44)
                         }
@@ -930,7 +957,7 @@ private struct ListeningStatsSection: View {
             StatsCard("Top Albums", systemImage: "square.stack.fill", isExpanded: expansion($showsAllAlbums, count: stats.topAlbums.count)) {
                 RankedList(items: stats.topAlbums, isExpanded: showsAllAlbums) { rank, album in
                     RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .album, name: album.name, artist: album.artist, count: album.count), source: .vibePod, range: range.listenBrainz))) {
-                        RankedRow(rank: rank, title: album.name, detail: album.artist, trailing: StatsFormat.plays(album.count)) {
+                        RankedRow(rank: rank, title: album.name, detail: album.artist.artistDisplay, trailing: StatsFormat.plays(album.count)) {
                             ArtworkImage(source: albumArtwork(name: album.name, artist: album.artist), cornerRadius: 6, points: 44)
                                 .frame(width: 44, height: 44)
                         }
@@ -944,7 +971,7 @@ private struct ListeningStatsSection: View {
             StatsCard("Top Artists", systemImage: "music.microphone", isExpanded: expansion($showsAllArtists, count: stats.topArtists.count)) {
                 RankedList(items: stats.topArtists, isExpanded: showsAllArtists) { rank, artist in
                     RouteLink(.listenBrainz(.entity(ListenBrainzEntity(kind: .artist, name: artist.name, artist: "", count: artist.count), source: .vibePod, range: range.listenBrainz))) {
-                        RankedRow(rank: rank, title: artist.name, detail: StatsFormat.duration(artist.totalTime), trailing: StatsFormat.plays(artist.count)) {
+                        RankedRow(rank: rank, title: artist.name.artistDisplay, detail: StatsFormat.duration(artist.totalTime), trailing: StatsFormat.plays(artist.count)) {
                             ArtistAvatarView(artistName: artist.name, songs: libraryVM.artist(named: artist.name)?.songs ?? libraryVM.songs.filter { $0.artist == artist.name }, size: 44)
                         }
                     }
@@ -1028,7 +1055,7 @@ private struct ListeningStatsSection: View {
                         WorkoutActivityFilter(activities: extras.workoutActivities.map(\.name), selection: $workoutActivity)
                     }
                     RankedList(items: workoutSongs, isExpanded: showsAllWorkoutSongs) { rank, song in
-                        RankedRow(rank: rank, title: song.title, detail: song.artist, trailing: StatsFormat.plays(song.count)) {
+                        RankedRow(rank: rank, title: song.title.titleDisplay, detail: song.artist.artistDisplay, trailing: StatsFormat.plays(song.count)) {
                             ArtworkImage(source: libraryVM.songs.first { $0.id == song.songID }?.artworkSource, cornerRadius: 6, points: 44)
                                 .frame(width: 44, height: 44)
                         }

@@ -2,9 +2,10 @@ import Combine
 import SwiftUI
 import MediaAccessibility
 import UIKit
+import WidgetKit
 
 /// The Settings panel, to the left of Library (see `TabRootController`): its
-/// own navigation stack, for Stats, Games and the Spotify import.
+/// own navigation stack, for Stats, Games and the tools.
 final class SettingsPanelController: UINavigationController {
     private let services: AppServices
 
@@ -125,7 +126,8 @@ final class SettingsPanelController: UINavigationController {
             controller = page
         case .games:
             let router = services.router
-            controller = LibraryGamesViewController(songs: songs) { game in
+            // Mashups are made of songs already there.
+            controller = LibraryGamesViewController(songs: songs.filter { $0.mashup == nil }) { game in
                 router.launchGame?(game)
             }
         case .exclusive:
@@ -136,8 +138,6 @@ final class SettingsPanelController: UINavigationController {
             )
             page.view.backgroundColor = .settingsBackground
             controller = page
-        case .spotify:
-            controller = SpotifyImportViewController(libraryService: services.libraryVM.libraryService)
         case .ai:
             let page = PageHostingController(
                 content: AnyView(AIFeaturesView().tint(Color.aiTint)),
@@ -254,7 +254,7 @@ extension UIColor {
 }
 
 enum SettingsDestination {
-    case stats, games, exclusive, spotify, ai, transfer, metadata, equalizer, merge, server, history, cloudSync, customize, homeSections, sharedLinks
+    case stats, games, exclusive, ai, transfer, metadata, equalizer, merge, server, history, cloudSync, customize, homeSections, sharedLinks
 
     /// The tile the page opens from, when it has one.
     var tileColor: Color? {
@@ -299,6 +299,8 @@ struct SettingsView: View {
     @State private var nowPlayingOpen = false
     @State private var homeOpen = false
     @State private var widgetOpen = false
+    /// In the app group, where the widget reads it.
+    @AppStorage(WidgetStateKey.showsProgress, store: WidgetAppGroup.defaults) private var widgetShowsProgress = false
     @State private var toolsOpen = false
     @State private var hiddenOpen = false
     @State private var hiddenUnlocked = HiddenSettings.isUnlocked
@@ -505,6 +507,14 @@ struct SettingsView: View {
                             Text("Lyrics opens the player when the song has none. Playlist or Album opens the playlist playing, or else the song's album.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                            Divider().padding(.vertical, 4)
+                            Toggle("Progress Bar", isOn: $widgetShowsProgress)
+                                .onChange(of: widgetShowsProgress) {
+                                    WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
+                                }
+                            Text("On the medium widget. It only shows where the song is: widgets can't be dragged, so it can't be used to seek.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -513,8 +523,6 @@ struct SettingsView: View {
                         toolRow("Device Sync", systemImage: "arrow.trianglehead.2.clockwise.rotate.90.icloud", destination: .cloudSync)
                         Divider()
                         toolRow("Music Server", systemImage: "server.rack", destination: .server)
-                        Divider()
-                        toolRow("Import from Spotify", systemImage: "square.and.arrow.down", destination: .spotify)
                         Divider()
                         toolRow("Import Listening History", systemImage: "clock.arrow.circlepath", destination: .history)
                         Divider()
@@ -591,7 +599,12 @@ struct SettingsView: View {
             .padding(.bottom, 32)
         }
         .scrollIndicators(.hidden)
-        .background(Color(uiColor: .settingsBackground).ignoresSafeArea())
+        // Home's glow carries on here: no seam while the panel slides in.
+        .background {
+            Color(uiColor: .settingsBackground)
+                .ignoresSafeArea()
+                .overlay { CoverGlow() }
+        }
         .pageLeadingItem {
             // For whoever doesn't think of swiping back. Beside the sidebar
             // (the Mac, an iPad), Settings are its page: nothing to close.

@@ -18,7 +18,6 @@ struct MiniPlayerView: View {
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @Environment(\.colorScheme) private var colorScheme
-    @State private var playlistPickerSong: Song?
     /// Where the swipe that opened the player started: it opens it once.
     /// Held by reference, so noting it redraws nothing as the card starts.
     @State private var swipeOpen = SwipeOpen()
@@ -130,9 +129,6 @@ struct MiniPlayerView: View {
             MiniPlayerGeometry.shared.colorScheme = scheme
         }
         .contextMenu { contextMenu }
-        .sheet(item: $playlistPickerSong) { song in
-            PlayerPlaylistPickerSheet(song: song)
-        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Opens Now Playing")
@@ -155,7 +151,7 @@ struct MiniPlayerView: View {
             }
             Section {
                 Button("Add to Playlist…", systemImage: "text.badge.plus") {
-                    playlistPickerSong = song
+                    libraryVM.playlistPicker = .song(song)
                 }
             }
         }
@@ -525,8 +521,8 @@ private final class MiniPlayerTrackTextStack: UIView {
     }
 
     func configure(song: Song?) {
-        titleLabel.text = song?.title ?? String(localized: "Not Playing")
-        artistLabel.text = song?.artist ?? ""
+        titleLabel.text = song?.title.titleDisplay ?? String(localized: "Not Playing")
+        artistLabel.text = song?.artist.artistDisplay ?? ""
     }
 }
 

@@ -135,7 +135,7 @@ struct CoversSnakeGameView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "music.note")
                             .font(.footnote.weight(.semibold))
-                        Text(game.foodSong.title)
+                        Text(game.foodSong.title.titleDisplay)
                             .lineLimit(1)
                     }
                     .font(.subheadline.weight(.semibold))

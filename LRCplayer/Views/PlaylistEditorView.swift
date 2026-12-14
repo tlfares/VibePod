@@ -77,7 +77,7 @@ struct PlaylistEditorView: View {
                 .padding(.bottom, 4)
             } footer: {
                 if !request.songs.isEmpty {
-                    Text(request.songs.count == 1 ? "“\(request.songs[0].title)” will be added to it." : "\(request.songs.count) songs will be added to it.")
+                    Text(request.songs.count == 1 ? "“\(request.songs[0].title.titleDisplay)” will be added to it." : "\(request.songs.count) songs will be added to it.")
                         .frame(maxWidth: .infinity)
                         .padding(.top, 4)
                 }
@@ -173,7 +173,7 @@ struct PlaylistEditorView: View {
     }
 
     /// Center-cropped and downsized: a cover needs no more than this.
-    private static func squareJPEG(_ image: UIImage) -> Data? {
+    static func squareJPEG(_ image: UIImage) -> Data? {
         let side = min(image.size.width, image.size.height)
         let target = min(side, 1200)
         let scale = target / side

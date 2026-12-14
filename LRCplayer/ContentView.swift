@@ -15,6 +15,7 @@ struct ContentView: View {
     @AppStorage(AppTint.storageKey) private var tintColorRawValue = AppTint.infused.rawValue
     @ObservedObject private var infused = InfusedTint.shared
     @ObservedObject private var cloudSync = CloudSync.shared
+    @ObservedObject private var coverPrompt = MissingCoverPrompt.shared
     @AppStorage(AppAppearance.storageKey) private var appearanceRawValue = AppAppearance.dark.rawValue
 
     init() {
@@ -238,6 +239,10 @@ struct ContentView: View {
                 .environmentObject(libraryVM)
                 .environmentObject(router)
         }
+        .sheet(isPresented: $libraryVM.showsSpotifyMatch) {
+            SpotifyMatchSheet(libraryService: libraryVM.libraryService)
+                .ignoresSafeArea()
+        }
         // Shown once the player closes, like the other root presentations.
         .sheet(item: Binding(
             get: { chrome.showPlayer ? nil : libraryVM.playlistEditor },
@@ -250,10 +255,25 @@ struct ContentView: View {
             .environmentObject(router)
         }
         .sheet(item: Binding(
+            get: { chrome.showPlayer ? nil : libraryVM.playlistPicker },
+            set: { libraryVM.playlistPicker = $0 }
+        )) { target in
+            PlaylistPickerSheet(target: target)
+                .environmentObject(libraryVM)
+                .environmentObject(router)
+        }
+        .sheet(item: Binding(
             get: { chrome.showPlayer ? nil : libraryVM.songEditor },
             set: { libraryVM.songEditor = $0 }
         )) { song in
             SongEditorView(song: song)
+                .environmentObject(libraryVM)
+        }
+        .sheet(item: Binding(
+            get: { chrome.showPlayer ? nil : libraryVM.songInfo },
+            set: { libraryVM.songInfo = $0 }
+        )) { song in
+            SongInfoView(song: song)
                 .environmentObject(libraryVM)
         }
         .sheet(item: Binding(
@@ -287,8 +307,17 @@ struct ContentView: View {
                 } dismiss: {
                     cloudSync.resumeOffer = nil
                 }
+                MissingCoverBanner(prompt: coverPrompt, isHidden: chrome.showPlayer)
             }
         }
+        .sheet(item: Binding(
+            get: { chrome.showPlayer ? nil : coverPrompt.picker },
+            set: { coverPrompt.picker = $0 }
+        )) { album in
+            AlbumCoverPicker(album: album)
+                .environmentObject(libraryVM)
+        }
+        .task { MissingCoverPrompt.shared.start(libraryVM: libraryVM) }
         .onOpenURL(perform: handleWidgetURL)
         .onReceive(SiriRouting.shared.$route.compactMap { $0 }) { route in
             SiriRouting.shared.route = nil
@@ -423,6 +452,7 @@ struct ContentView: View {
         guard let song = playerVM.currentSong else { return }
         switch action {
         case .lyrics, .player:
+            playerVM.showsQueue = false
             playerVM.showLyrics = action == .lyrics && (playerVM.currentLyrics?.hasTimedLyrics == true || playerVM.currentSongHasLRC)
             playerVM.showPlayer = true
         case .collection, .album:
@@ -635,7 +665,7 @@ private struct NowPlayingHost: View {
     let importService: FileImportService
 
     var body: some View {
-        NowPlayingPresenter(isPresented: $playerVM.showPlayer, artwork: playerVM.currentSong?.artworkSource, showsLyrics: playerVM.showLyrics) {
+        NowPlayingPresenter(isPresented: $playerVM.showPlayer, artwork: playerVM.currentSong?.artworkSource, showsLyrics: playerVM.showsPanel) {
             PlayerView(playerVM: playerVM, libraryVM: libraryVM, drawsBackground: false)
                 .libraryFileImporter(isActive: true)
                 .environmentObject(libraryVM)

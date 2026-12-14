@@ -277,12 +277,10 @@ struct LyricsView: View {
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            Text("No synced lyrics")
+            // Plain words: the sources and the LRC file's naming are
+            // behind the button and in ··· › Match an LRC.
+            Text("No lyrics for this song")
                 .font(.system(size: 22, weight: .bold))
-
-            Text("Add an LRC file with the same name as the song.")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 38)
 
@@ -320,13 +318,14 @@ struct LyricsView: View {
             .controlSize(.large)
             .padding(.top, 6)
 
-            Text(aiAvailable
-                 ? "Search: LRCLIB, KuGou, Musixmatch\u{2026} \u{2022} Generate: \(AIProvider.current.name) (Beta), sends the audio"
-                 : "LRCLIB, KuGou, Musixmatch, LyricsPlus, Unison")
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 38)
+            // Said before anything leaves the phone.
+            if aiAvailable {
+                Text("Generating sends the song’s audio to \(AIProvider.current.name) (beta).")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 38)
+            }
 
             Spacer()
         }

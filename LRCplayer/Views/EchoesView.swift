@@ -379,7 +379,7 @@ private struct EchoCard: View, Equatable {
                             Text(song.title)
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(.primary)
-                            Text(song.artist)
+                            Text(song.artist.artistDisplay)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

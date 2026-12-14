@@ -442,87 +442,116 @@ final class VocalSeparator: @unchecked Sendable {
         }
     }
 
+    /// What one window needs, made once per song.
+    final class Scratch {
+        let mix: MLMultiArray
+        let spec: MLMultiArray
+        let left = UnsafeMutablePointer<Float>.allocate(capacity: VocalSeparator.segment)
+        let right = UnsafeMutablePointer<Float>.allocate(capacity: VocalSeparator.segment)
+        let freq = UnsafeMutablePointer<Float>.allocate(capacity: DemucsSpectrogram.spectrumCount)
+        let time = UnsafeMutablePointer<Float>.allocate(capacity: 2 * VocalSeparator.segment)
+
+        init?() {
+            guard let mix = try? MLMultiArray(shape: [1, 2, NSNumber(value: VocalSeparator.segment)], dataType: .float32),
+                  let spec = try? MLMultiArray(shape: [1, 4, NSNumber(value: DemucsSpectrogram.bins), NSNumber(value: DemucsSpectrogram.frames)], dataType: .float32) else { return nil }
+            self.mix = mix
+            self.spec = spec
+        }
+
+        deinit {
+            for buffer in [left, right, freq, time] { buffer.deallocate() }
+        }
+    }
+
     func run(_ track: StageTrack, from time: TimeInterval, progress: @escaping (Double) -> Void) {
         let length = track.count
         let chunkCount = (length + Self.stride - 1) / Self.stride
-        guard chunkCount > 0,
-              let mix = try? MLMultiArray(shape: [1, 2, NSNumber(value: Self.segment)], dataType: .float32),
-              let spec = try? MLMultiArray(shape: [1, 4, NSNumber(value: DemucsSpectrogram.bins), NSNumber(value: DemucsSpectrogram.frames)], dataType: .float32) else { return }
+        guard chunkCount > 0, let scratch = Scratch() else { return }
 
         let (mean, std) = track.statistics()
         let first = min(chunkCount - 1, max(0, Int(time * StageTrack.sampleRate) / Self.stride))
         var order = Array(max(0, first - 1)..<chunkCount)
         order += Array(0..<max(0, first - 1))
         var done = [Bool](repeating: false, count: chunkCount)
-        let segment = Self.segment
-        let left = UnsafeMutablePointer<Float>.allocate(capacity: segment)
-        let right = UnsafeMutablePointer<Float>.allocate(capacity: segment)
-        let freqBuffer = UnsafeMutablePointer<Float>.allocate(capacity: DemucsSpectrogram.spectrumCount)
-        let timeBuffer = UnsafeMutablePointer<Float>.allocate(capacity: 2 * segment)
-        defer {
-            for buffer in [left, right, freqBuffer, timeBuffer] { buffer.deallocate() }
-        }
-
         for (step, chunk) in order.enumerated() {
             if Task.isCancelled { return }
-            let offset = chunk * Self.stride
-            let chunkLength = min(segment, length - offset)
-            // The last window is padded on both sides with what's around it.
-            let lead = (segment - chunkLength) / 2
-            let start = offset - lead
-            let mixL = mix.dataPointer.assumingMemoryBound(to: Float.self)
-            let mixR = mixL + segment
-            // The song's own normalization (zeros where the window overhangs).
-            mixL.update(repeating: 0, count: 2 * segment)
-            let from = max(0, start)
-            let to = min(length, start + segment)
-            var centering = -mean
-            var scaling = 1 / std
-            vDSP_vsadd(track.left + from, 1, &centering, mixL + (from - start), 1, vDSP_Length(to - from))
-            vDSP_vsadd(track.right + from, 1, &centering, mixR + (from - start), 1, vDSP_Length(to - from))
-            vDSP_vsmul(mixL + (from - start), 1, &scaling, mixL + (from - start), 1, vDSP_Length(to - from))
-            vDSP_vsmul(mixR + (from - start), 1, &scaling, mixR + (from - start), 1, vDSP_Length(to - from))
-            // The model's own normalization, done here: its statistics
-            // overflow in half precision.
-            let specData = spec.dataPointer.assumingMemoryBound(to: Float.self)
-            spectrogram.spectrogram(left: mixL, right: mixR, into: specData)
-            let (specMean, specStd) = Self.normalize(specData, count: DemucsSpectrogram.spectrumCount)
-            let (timeMean, timeStd) = Self.normalize(mixL, count: 2 * segment)
-            let input = try? MLDictionaryFeatureProvider(dictionary: ["mix": mix, "spec": spec])
-            // In the background iOS refuses the GPU: the CPU takes over.
-            var prediction = input.flatMap { try? model.prediction(from: $0) }
-            if prediction == nil, let input { prediction = try? cpuModel?.prediction(from: input) }
-            guard let output = prediction,
-                  let freq = output.featureValue(for: "freq")?.multiArrayValue,
-                  let time = output.featureValue(for: "time")?.multiArrayValue else { return }
-            Self.copy(freq, into: freqBuffer, count: DemucsSpectrogram.spectrumCount)
-            Self.copy(time, into: timeBuffer, count: 2 * segment)
-            var scale = specStd
-            var shift = specMean
-            vDSP_vsmsa(freqBuffer, 1, &scale, &shift, freqBuffer, 1, vDSP_Length(DemucsSpectrogram.spectrumCount))
-            spectrogram.waveform(from: freqBuffer, left: left, right: right)
-            // Vocals = frequency branch + time branch, back to the song's
-            // scale, weighted into the running sums.
-            scale = timeStd
-            shift = timeMean
-            vDSP_vsmsa(timeBuffer, 1, &scale, &shift, timeBuffer, 1, vDSP_Length(2 * segment))
-            vDSP_vadd(left + lead, 1, timeBuffer + lead, 1, left + lead, 1, vDSP_Length(chunkLength))
-            vDSP_vadd(right + lead, 1, timeBuffer + segment + lead, 1, right + lead, 1, vDSP_Length(chunkLength))
-            Self.weights.withUnsafeBufferPointer { weights in
-                vDSP_vmul(left + lead, 1, weights.baseAddress!, 1, left + lead, 1, vDSP_Length(chunkLength))
-                vDSP_vmul(right + lead, 1, weights.baseAddress!, 1, right + lead, 1, vDSP_Length(chunkLength))
-            }
-            var trackStd = std
-            vDSP_vsma(left + lead, 1, &trackStd, track.vocalsLeft + offset, 1, track.vocalsLeft + offset, 1, vDSP_Length(chunkLength))
-            vDSP_vsma(right + lead, 1, &trackStd, track.vocalsRight + offset, 1, track.vocalsRight + offset, 1, vDSP_Length(chunkLength))
-            done[chunk] = true
-            // A block (one stride) is final once its window and the one
-            // before it are in.
-            for block in [chunk, chunk + 1] where block < chunkCount && done[block] && (block == 0 || done[block - 1]) {
-                track.finish(block: block, mean: mean)
-            }
+            guard separate(chunk: chunk, of: track, mean: mean, std: std, scratch: scratch) else { return }
+            Self.mark(chunk, done: &done, in: track, mean: mean)
             progress(Double(step + 1) / Double(order.count))
         }
+    }
+
+    /// A block (one stride) is final once its window and the one before it
+    /// are in.
+    static func mark(_ chunk: Int, done: inout [Bool], in track: StageTrack, mean: Float) {
+        done[chunk] = true
+        for block in [chunk, chunk + 1] where block < done.count && done[block] && (block == 0 || done[block - 1]) {
+            track.finish(block: block, mean: mean)
+        }
+    }
+
+    /// One window through the model, added to the track's running sums.
+    /// False if the model gave nothing back.
+    func separate(chunk: Int, of track: StageTrack, mean: Float, std: Float, scratch: Scratch) -> Bool {
+        let length = track.count
+        let segment = Self.segment
+        let mix = scratch.mix
+        let spec = scratch.spec
+        let left = scratch.left
+        let right = scratch.right
+        let freqBuffer = scratch.freq
+        let timeBuffer = scratch.time
+        let offset = chunk * Self.stride
+        let chunkLength = min(segment, length - offset)
+        // The last window is padded on both sides with what's around it.
+        let lead = (segment - chunkLength) / 2
+        let start = offset - lead
+        let mixL = mix.dataPointer.assumingMemoryBound(to: Float.self)
+        let mixR = mixL + segment
+        // The song's own normalization (zeros where the window overhangs).
+        mixL.update(repeating: 0, count: 2 * segment)
+        let from = max(0, start)
+        let to = min(length, start + segment)
+        var centering = -mean
+        var scaling = 1 / std
+        vDSP_vsadd(track.left + from, 1, &centering, mixL + (from - start), 1, vDSP_Length(to - from))
+        vDSP_vsadd(track.right + from, 1, &centering, mixR + (from - start), 1, vDSP_Length(to - from))
+        vDSP_vsmul(mixL + (from - start), 1, &scaling, mixL + (from - start), 1, vDSP_Length(to - from))
+        vDSP_vsmul(mixR + (from - start), 1, &scaling, mixR + (from - start), 1, vDSP_Length(to - from))
+        // The model's own normalization, done here: its statistics
+        // overflow in half precision.
+        let specData = spec.dataPointer.assumingMemoryBound(to: Float.self)
+        spectrogram.spectrogram(left: mixL, right: mixR, into: specData)
+        let (specMean, specStd) = Self.normalize(specData, count: DemucsSpectrogram.spectrumCount)
+        let (timeMean, timeStd) = Self.normalize(mixL, count: 2 * segment)
+        let input = try? MLDictionaryFeatureProvider(dictionary: ["mix": mix, "spec": spec])
+        // In the background iOS refuses the GPU: the CPU takes over.
+        var prediction = input.flatMap { try? model.prediction(from: $0) }
+        if prediction == nil, let input { prediction = try? cpuModel?.prediction(from: input) }
+        guard let output = prediction,
+              let freq = output.featureValue(for: "freq")?.multiArrayValue,
+              let time = output.featureValue(for: "time")?.multiArrayValue else { return false }
+        Self.copy(freq, into: freqBuffer, count: DemucsSpectrogram.spectrumCount)
+        Self.copy(time, into: timeBuffer, count: 2 * segment)
+        var scale = specStd
+        var shift = specMean
+        vDSP_vsmsa(freqBuffer, 1, &scale, &shift, freqBuffer, 1, vDSP_Length(DemucsSpectrogram.spectrumCount))
+        spectrogram.waveform(from: freqBuffer, left: left, right: right)
+        // Vocals = frequency branch + time branch, back to the song's
+        // scale, weighted into the running sums.
+        scale = timeStd
+        shift = timeMean
+        vDSP_vsmsa(timeBuffer, 1, &scale, &shift, timeBuffer, 1, vDSP_Length(2 * segment))
+        vDSP_vadd(left + lead, 1, timeBuffer + lead, 1, left + lead, 1, vDSP_Length(chunkLength))
+        vDSP_vadd(right + lead, 1, timeBuffer + segment + lead, 1, right + lead, 1, vDSP_Length(chunkLength))
+        Self.weights.withUnsafeBufferPointer { weights in
+            vDSP_vmul(left + lead, 1, weights.baseAddress!, 1, left + lead, 1, vDSP_Length(chunkLength))
+            vDSP_vmul(right + lead, 1, weights.baseAddress!, 1, right + lead, 1, vDSP_Length(chunkLength))
+        }
+        var trackStd = std
+        vDSP_vsma(left + lead, 1, &trackStd, track.vocalsLeft + offset, 1, track.vocalsLeft + offset, 1, vDSP_Length(chunkLength))
+        vDSP_vsma(right + lead, 1, &trackStd, track.vocalsRight + offset, 1, track.vocalsRight + offset, 1, vDSP_Length(chunkLength))
+        return true
     }
 }
 
@@ -541,11 +570,117 @@ extension VocalSeparator {
         return true
     }
 
+    /// The model's memory back, unless Sing Along is on (it would load it
+    /// again at the next song).
+    @MainActor
+    static func releaseModel() {
+        guard !SingAlong.shared.isOn else { return }
+        Task { await SeparationModels.shared.unload() }
+    }
+
     /// A short excerpt's vocals, separated now and not kept.
     static func separateExcerpt(_ track: StageTrack) async -> Bool {
         guard let model = await SeparationModels.shared.load(), !Task.isCancelled else { return false }
         VocalSeparator(model: model.model).run(track, from: 0) { _ in }
         return track.isComplete
+    }
+}
+
+/// A song separated one window at a time, from where it's wanted first:
+/// two songs can take turns (the Mashup).
+final class SeparationJob: @unchecked Sendable {
+    let track: StageTrack
+    let id: UUID
+    /// The sample wanted next: windows from there go first.
+    let focus = Atomic<Int>(0)
+    private let mean: Float
+    private let std: Float
+    // The separation's task only.
+    private var done: [Bool]
+    private let remaining: Atomic<Int>
+
+    init(track: StageTrack, id: UUID) {
+        self.track = track
+        self.id = id
+        (mean, std) = track.statistics()
+        let count = (track.count + VocalSeparator.stride - 1) / VocalSeparator.stride
+        done = [Bool](repeating: false, count: count)
+        remaining = Atomic(count)
+    }
+
+    var isDone: Bool { remaining.load(ordering: .relaxed) == 0 }
+    var fraction: Double { 1 - Double(remaining.load(ordering: .relaxed)) / Double(max(done.count, 1)) }
+    /// Not separated where it's wanted.
+    var isBehind: Bool { !track.isReady(sample: min(track.count - 1, max(0, focus.load(ordering: .relaxed)))) }
+
+    /// Not separated for the next 20 seconds from where it's wanted.
+    var isShort: Bool {
+        let from = min(track.count - 1, max(0, focus.load(ordering: .relaxed)))
+        let to = min(track.count - 1, from + Int(20 * StageTrack.sampleRate))
+        return !track.isReady(sample: from) || !track.isReady(sample: to)
+    }
+
+    /// The next window. False if the model failed.
+    fileprivate func step(with separator: VocalSeparator, scratch: VocalSeparator.Scratch) -> Bool {
+        guard !isDone else { return true }
+        let wanted = min(done.count - 1, max(0, focus.load(ordering: .relaxed) / VocalSeparator.stride - 1))
+        guard let chunk = done[wanted...].firstIndex(of: false) ?? done.firstIndex(of: false) else { return true }
+        guard separator.separate(chunk: chunk, of: track, mean: mean, std: std, scratch: scratch) else { return false }
+        VocalSeparator.mark(chunk, done: &done, in: track, mean: mean)
+        remaining.subtract(1, ordering: .relaxed)
+        return true
+    }
+}
+
+extension VocalSeparator {
+    /// Separates the songs taking turns, the one behind where it's wanted
+    /// first; each is kept once done. False without the model, if
+    /// cancelled or if the model failed.
+    /// Full speed while it's needed (`hurry`, or not far enough ahead of
+    /// where it's heard); then the rest at a gentler pace, a pause after
+    /// each window, so the screen and the battery have room.
+    static func separate(_ jobs: [SeparationJob], hurry: @escaping @Sendable () -> Bool = { true }, progress: @escaping @Sendable () -> Void) async -> Bool {
+        guard jobs.contains(where: { !$0.isDone }) else { return true }
+        guard let model = await SeparationModels.shared.load(), !Task.isCancelled,
+              let scratch = Scratch() else { return false }
+        let work = Work(separator: VocalSeparator(model: model.model), scratch: scratch)
+        var turn = 0
+        while !Task.isCancelled {
+            let pending = jobs.filter { !$0.isDone }
+            guard !pending.isEmpty else { return true }
+            let behind = pending.filter(\.isBehind)
+            let queue = behind.isEmpty ? pending : behind
+            let job = queue[turn % queue.count]
+            turn += 1
+            let urgent = hurry() || pending.contains(where: \.isShort)
+            let started = ContinuousClock.now
+            let stepped = await Task.detached(priority: urgent ? .userInitiated : .utility) {
+                job.step(with: work.separator, scratch: work.scratch)
+            }.value
+            guard stepped else { return false }
+            if job.isDone {
+                // Kept on the side: the other song goes on meanwhile.
+                Task.detached(priority: .utility) { VocalsCache.save(job.track, for: job.id) }
+            }
+            progress()
+            if !urgent, !job.isDone {
+                // As long a break as the window took.
+                let took = ContinuousClock.now - started
+                try? await Task.sleep(for: min(took, .seconds(1)))
+            }
+        }
+        return false
+    }
+
+    /// The model and its buffers, used by one window at a time.
+    private final class Work: @unchecked Sendable {
+        let separator: VocalSeparator
+        let scratch: Scratch
+
+        init(separator: VocalSeparator, scratch: Scratch) {
+            self.separator = separator
+            self.scratch = scratch
+        }
     }
 }
 
@@ -567,21 +702,26 @@ final class StageTrack: @unchecked Sendable {
     private let ready = UnsafeMutablePointer<UInt8>.allocate(capacity: maxBlocks)
     private let readyCount = Atomic<Int>(0)
 
-    private init(count: Int) {
+    /// Takes `left` and `right` (from `zeroed(_:)`); the vocals start silent.
+    private init(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         self.count = count
-        left = .allocate(capacity: count)
-        right = .allocate(capacity: count)
-        vocalsLeft = .allocate(capacity: count)
-        vocalsRight = .allocate(capacity: count)
-        vocalsLeft.initialize(repeating: 0, count: count)
-        vocalsRight.initialize(repeating: 0, count: count)
+        self.left = left
+        self.right = right
+        vocalsLeft = Self.zeroed(count)
+        vocalsRight = Self.zeroed(count)
         blockCount = min(Self.maxBlocks, (count + VocalSeparator.stride - 1) / VocalSeparator.stride)
         ready.initialize(repeating: 0, count: Self.maxBlocks)
     }
 
     deinit {
-        for buffer in [left, right, vocalsLeft, vocalsRight] { buffer.deallocate() }
+        for buffer in [left, right, vocalsLeft, vocalsRight] { free(buffer) }
         ready.deallocate()
+    }
+
+    /// Zeros that take no memory until they're written (a song is tens of
+    /// megabytes per channel). Freed with `free`.
+    static func zeroed(_ count: Int) -> UnsafeMutablePointer<Float> {
+        calloc(max(count, 1), MemoryLayout<Float>.stride)!.assumingMemoryBound(to: Float.self)
     }
 
     var isComplete: Bool { readyCount.load(ordering: .acquiring) >= blockCount }
@@ -634,10 +774,23 @@ final class StageTrack: @unchecked Sendable {
     func statistics() -> (Float, Float) {
         var sum = 0.0
         var squares = 0.0
-        for i in 0..<count {
-            let mono = Double(left[i] + right[i]) / 2
-            sum += mono
-            squares += mono * mono
+        let block = 4096
+        var mono = [Float](repeating: 0, count: block)
+        var half: Float = 0.5
+        var start = 0
+        while start < count {
+            let n = min(block, count - start)
+            var blockSum: Float = 0
+            var blockSquares: Float = 0
+            mono.withUnsafeMutableBufferPointer { buffer in
+                let out = buffer.baseAddress!
+                vDSP_vasm(left + start, 1, right + start, 1, &half, out, 1, vDSP_Length(n))
+                vDSP_sve(out, 1, &blockSum, vDSP_Length(n))
+                vDSP_svesq(out, 1, &blockSquares, vDSP_Length(n))
+            }
+            sum += Double(blockSum)
+            squares += Double(blockSquares)
+            start += n
         }
         let n = Double(max(count, 2))
         let mean = sum / n
@@ -666,28 +819,62 @@ final class StageTrack: @unchecked Sendable {
                                            end: CMTime(seconds: range.upperBound, preferredTimescale: 44_100))
         }
         guard reader.startReading() else { return nil }
-        var interleaved: [Float] = []
+        var capacity = 0
         if let range {
-            interleaved.reserveCapacity(Int((range.upperBound - range.lowerBound) * sampleRate * 2) + 4096)
+            capacity = Int((range.upperBound - range.lowerBound) * sampleRate) + 4096
         } else if let duration = try? await asset.load(.duration), duration.seconds.isFinite {
-            interleaved.reserveCapacity(Int(duration.seconds * sampleRate * 2) + 4096)
+            capacity = Int(duration.seconds * sampleRate) + Int(sampleRate)
+        }
+        capacity = max(capacity, Int(sampleRate))
+        var left = zeroed(capacity)
+        var right = zeroed(capacity)
+        var count = 0
+        var ok = false
+        defer {
+            if !ok {
+                free(left)
+                free(right)
+            }
         }
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { return nil }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            let previous = interleaved.count
-            interleaved.append(contentsOf: repeatElement(0, count: length / 4))
-            interleaved.withUnsafeMutableBytes { raw in
-                _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress! + previous * 4)
+            let frames = CMBlockBufferGetDataLength(block) / 8
+            guard frames > 0 else { continue }
+            if count + frames > capacity {
+                // Longer than it said: room for a minute more.
+                let grown = count + frames + Int(sampleRate) * 60
+                guard let l = realloc(left, grown * 4) else { return nil }
+                left = l.assumingMemoryBound(to: Float.self)
+                guard let r = realloc(right, grown * 4) else { return nil }
+                right = r.assumingMemoryBound(to: Float.self)
+                capacity = grown
             }
+            var length = 0
+            var pointer: UnsafeMutablePointer<CChar>?
+            if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length, totalLengthOut: nil, dataPointerOut: &pointer) == kCMBlockBufferNoErr,
+               length >= frames * 8, let pointer {
+                // Contiguous: split the pairs where they are.
+                var split = DSPSplitComplex(realp: left + count, imagp: right + count)
+                vDSP_ctoz(UnsafeRawPointer(pointer).assumingMemoryBound(to: DSPComplex.self), 2, &split, 1, vDSP_Length(frames))
+            } else {
+                var pairs = [Float](repeating: 0, count: frames * 2)
+                pairs.withUnsafeMutableBytes { raw in
+                    _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: frames * 8, destination: raw.baseAddress!)
+                    var split = DSPSplitComplex(realp: left + count, imagp: right + count)
+                    vDSP_ctoz(UnsafeRawPointer(raw.baseAddress!).assumingMemoryBound(to: DSPComplex.self), 2, &split, 1, vDSP_Length(frames))
+                }
+            }
+            count += frames
         }
-        guard reader.status == .completed, interleaved.count >= 4 else { return nil }
-        let track = StageTrack(count: interleaved.count / 2)
-        for i in 0..<track.count {
-            track.left[i] = interleaved[2 * i]
-            track.right[i] = interleaved[2 * i + 1]
+        guard reader.status == .completed, count >= 2 else { return nil }
+        // What it said was a little long: the rest goes back.
+        if capacity > count {
+            if let l = realloc(left, count * 4) { left = l.assumingMemoryBound(to: Float.self) }
+            if let r = realloc(right, count * 4) { right = r.assumingMemoryBound(to: Float.self) }
         }
+        ok = true
+        let track = StageTrack(left: left, right: right, count: count)
         return track
     }
 }
@@ -704,13 +891,25 @@ enum VocalsCache {
     }
 
     static func load(_ id: UUID, into track: StageTrack) -> Bool {
+        let piece = 1 << 16
         guard let file = try? AVAudioFile(forReading: url(for: id), commonFormat: .pcmFormatFloat32, interleaved: false),
-              Int(file.length) == track.count,
-              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
-              (try? file.read(into: buffer)) != nil,
-              let channels = buffer.floatChannelData, buffer.format.channelCount == 2 else { return false }
-        track.vocalsLeft.update(from: channels[0], count: track.count)
-        track.vocalsRight.update(from: channels[1], count: track.count)
+              Int(file.length) == track.count, file.processingFormat.channelCount == 2,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(piece)),
+              let channels = buffer.floatChannelData else { return false }
+        var done = 0
+        while done < track.count {
+            let wanted = min(piece, track.count - done)
+            let n = (try? file.read(into: buffer, frameCount: AVAudioFrameCount(wanted))) != nil ? min(Int(buffer.frameLength), track.count - done) : 0
+            guard n > 0 else {
+                // Separated again from silence, not over half a song.
+                track.vocalsLeft.update(repeating: 0, count: done)
+                track.vocalsRight.update(repeating: 0, count: done)
+                return false
+            }
+            (track.vocalsLeft + done).update(from: channels[0], count: n)
+            (track.vocalsRight + done).update(from: channels[1], count: n)
+            done += n
+        }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url(for: id).path)
         return true
     }
@@ -739,14 +938,31 @@ enum VocalsCache {
             AVNumberOfChannelsKey: 2,
             AVEncoderBitDepthHintKey: 16
         ]
+        let piece = 1 << 16
         guard let file = try? AVAudioFile(forWriting: url(for: id), settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false),
-              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(track.count)),
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(piece)),
               let channels = buffer.floatChannelData else { return }
-        buffer.frameLength = AVAudioFrameCount(track.count)
-        channels[0].update(from: track.vocalsLeft, count: track.count)
-        channels[1].update(from: track.vocalsRight, count: track.count)
-        try? file.write(from: buffer)
+        var done = 0
+        while done < track.count {
+            let n = min(piece, track.count - done)
+            buffer.frameLength = AVAudioFrameCount(n)
+            channels[0].update(from: track.vocalsLeft + done, count: n)
+            channels[1].update(from: track.vocalsRight + done, count: n)
+            do {
+                try file.write(from: buffer)
+            } catch {
+                // Half a song isn't kept.
+                try? FileManager.default.removeItem(at: url(for: id))
+                return
+            }
+            done += n
+        }
         trim()
+    }
+
+    /// Already separated: ready at once.
+    static func contains(_ id: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: url(for: id).path)
     }
 
     static func clear() {

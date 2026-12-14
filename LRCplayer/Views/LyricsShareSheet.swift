@@ -583,7 +583,7 @@ private struct LyricsCardDesigner: View {
                 // A streamed song's audio is downloaded for the video.
                 guard await SubsonicDownloads.shared.ensureLocal(song) else {
                     exporting = nil
-                    errorMessage = String(localized: "Couldn't download “\(song.title)”")
+                    errorMessage = String(localized: "Couldn't download “\(song.title.titleDisplay)”")
                     return
                 }
                 do {

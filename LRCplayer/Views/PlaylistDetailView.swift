@@ -96,7 +96,7 @@ struct PlaylistDetailView: View {
                         Button("Reorder Songs", systemImage: "arrow.up.arrow.down") {
                             withAnimation { isEditing = true }
                         }
-                        Menu("Sort By", systemImage: "line.3.horizontal.decrease") {
+                        Menu {
                             Picker("Sort By", selection: Binding(
                                 get: { playlist.sortOrder },
                                 set: { libraryVM.setPlaylistSortOrder(playlist, order: $0) }
@@ -105,6 +105,10 @@ struct PlaylistDetailView: View {
                                     Label(order.title, systemImage: order.systemImage).tag(order)
                                 }
                             }
+                        } label: {
+                            Text("Sort By")
+                            Text(playlist.sortOrder.title)
+                            Image(systemName: "line.3.horizontal.decrease")
                         }
                         filterMenu
                         if playlist.importSource?.service == "spotify" {
@@ -115,15 +119,8 @@ struct PlaylistDetailView: View {
                         }
                     }
                     Section {
-                        Menu("Add to Playlist", systemImage: "text.badge.plus") {
-                            Button("New Playlist…", systemImage: "plus") {
-                                libraryVM.requestNewPlaylist(adding: libraryVM.songs(in: playlist))
-                            }
-                            ForEach(libraryVM.editablePlaylists.filter { $0.id != playlist.id }) { target in
-                                Button(target.name) {
-                                    libraryVM.addToPlaylist(songs: libraryVM.songs(in: playlist), playlistId: target.id)
-                                }
-                            }
+                        Button("Add to Playlist…", systemImage: "text.badge.plus") {
+                            libraryVM.playlistPicker = .playlist(playlist, in: libraryVM)
                         }
                         Button("Share Playlist…", systemImage: "square.and.arrow.up") {
                             isSharing = true
@@ -438,7 +435,7 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         filterRow.isUserInteractionEnabled = !editing
         UIView.animate(withDuration: 0.25) { self.filterRow.alpha = editing ? 0.4 : 1 }
         // The "Add Songs" row hides while reordering.
-        guard playlist?.isAutolist == false else { return }
+        guard playlist?.takesSongs == true else { return }
         // Only when it really changes: a swipe ending (or the table going
         // away mid-swipe) also lands here, with the row already in place.
         guard addRowHidden != editing else { return }
@@ -509,8 +506,8 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         }
     }
 
-    /// Manual playlists end with an "Add Songs" row; Autolists fill themselves.
-    private var showsAddRow: Bool { !addRowHidden && playlist?.isAutolist == false }
+    /// Manual playlists end with an "Add Songs" row; Autolists and Mashups fill themselves.
+    private var showsAddRow: Bool { !addRowHidden && playlist?.takesSongs == true }
     /// Hidden while reordering (not during a row's swipe).
     private var addRowHidden = false
 
@@ -619,9 +616,7 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
     }
 
     private static func detailText(for songs: [Song]) -> String {
-        let minutes = Int(songs.reduce(0) { $0 + max(0, $1.duration) }) / 60
-        let duration = minutes >= 60 ? String(localized: "\(minutes / 60) hr \(minutes % 60) min") : String(localized: "\(minutes) min")
-        return String(localized: "\(songs.count) songs · \(duration)")
+        String(localized: "\(songs.count) songs · \(ListDuration.text(of: songs))")
     }
 
     private func refreshVisibleCells() {
@@ -709,7 +704,8 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
         guard let song = songs[safe: indexPath.row] else { return nil }
-        let playlistID = playlist?.isAutolist == false ? playlist?.id : nil
+        // Songs leave the playlists they were added to by hand.
+        let playlistID = playlist?.takesSongs == true ? playlist?.id : nil
         return fixedContextMenu(identifier: song.id as NSUUID, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             return SongMenuBuilder.menu(for: song, libraryVM: self.libraryVM, playerVM: self.playerVM, router: self.router, playlistContext: playlistID, tint: .contentTint(from: self.accentColor))
@@ -916,7 +912,7 @@ final class PlaylistSongPickerViewController: UITableViewController, UISearchRes
         let cell = tableView.dequeueReusableCell(withIdentifier: SongTableCell.reuseID, for: indexPath) as! SongTableCell
         let song = filtered[indexPath.row]
         let alreadyIn = existingIDs.contains(song.id)
-        cell.configure(song: song, isCurrent: false, isPlaying: false, lyricsBadge: nil, subtitle: alreadyIn ? String(localized: "\(song.artist) · In Playlist") : song.artist)
+        cell.configure(song: song, isCurrent: false, isPlaying: false, lyricsBadge: nil, subtitle: alreadyIn ? String(localized: "\(song.artist.artistDisplay) · In Playlist") : song.artist)
         cell.accessoryType = selectedIDs.contains(song.id) ? .checkmark : .none
         cell.tintColor = AppTint.current.uiColor
         return cell

@@ -1225,7 +1225,7 @@ private struct ProgramSourceResults: View {
         if !artists.isEmpty {
             Section("Artists") {
                 ForEach(Array(artists), id: \.name) { artist in
-                    SourceRow(title: artist.name, subtitle: ProgramSourcePicker.songCount(artist.songs.count)) {
+                    SourceRow(title: artist.name.artistDisplay, subtitle: ProgramSourcePicker.songCount(artist.songs.count)) {
                         ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 44)
                     } action: {
                         var step = ProgramStep(kind: .artist)
@@ -1238,7 +1238,7 @@ private struct ProgramSourceResults: View {
         if !albums.isEmpty {
             Section("Albums") {
                 ForEach(Array(albums), id: \.id) { album in
-                    SourceRow(title: album.title, subtitle: album.artist) {
+                    SourceRow(title: album.title.titleDisplay, subtitle: album.artist.artistDisplay) {
                         ArtworkImage(source: album.artworkSource, cornerRadius: 6, points: 44)
                     } action: {
                         var step = ProgramStep(kind: .album)
@@ -1251,7 +1251,7 @@ private struct ProgramSourceResults: View {
         if !songs.isEmpty {
             Section("Songs") {
                 ForEach(Array(songs)) { song in
-                    SourceRow(title: song.title, subtitle: song.artist) {
+                    SourceRow(title: song.title.titleDisplay, subtitle: song.artist.artistDisplay) {
                         ArtworkImage(source: song.artworkSource, cornerRadius: 6, points: 44)
                     } action: {
                         var step = ProgramStep(kind: .song)
@@ -1353,19 +1353,19 @@ struct ProgramSourcePicker: View {
         switch kind {
         case .song:
             ForEach(libraryVM.songs.filter { matches($0.title) || matches($0.artist) }) { song in
-                SourceRow(title: song.title, subtitle: song.artist) {
+                SourceRow(title: song.title.titleDisplay, subtitle: song.artist.artistDisplay) {
                     ArtworkImage(source: song.artworkSource, cornerRadius: 6, points: 44)
                 } action: { pick { $0.songID = song.id } }
             }
         case .album:
             ForEach(libraryVM.albums.filter { !$0.isSingle && (matches($0.title) || matches($0.artist)) }, id: \.id) { album in
-                SourceRow(title: album.title, subtitle: album.artist) {
+                SourceRow(title: album.title.titleDisplay, subtitle: album.artist.artistDisplay) {
                     ArtworkImage(source: album.artworkSource, cornerRadius: 6, points: 44)
                 } action: { pick { $0.album = album.id } }
             }
         case .artist:
             ForEach(libraryVM.artists.filter { matches($0.name) }, id: \.name) { artist in
-                SourceRow(title: artist.name, subtitle: Self.songCount(artist.songs.count)) {
+                SourceRow(title: artist.name.artistDisplay, subtitle: Self.songCount(artist.songs.count)) {
                     ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: 44)
                 } action: { pick { $0.name = artist.name } }
             }
@@ -1611,7 +1611,7 @@ struct ProgramExclusionPicker: View {
                 result[.songs] = songs.map { song in
                     // One artist's songs: their album tells them apart.
                     let detail = step.kind == .artist && !song.album.isEmpty ? song.album : song.artist
-                    return Item(exclusion: .song(song.id), title: song.title, subtitle: detail, thumbnail: .artwork(song.artworkSource))
+                    return Item(exclusion: .song(song.id), title: song.title.titleDisplay, subtitle: detail, thumbnail: .artwork(song.artworkSource))
                 }
             case .albums:
                 let albums = libraryVM.albums.filter { !$0.isSingle && $0.songs.contains(where: inPool) }
@@ -1620,7 +1620,7 @@ struct ProgramExclusionPicker: View {
                     : albums.sorted { $0.title.libraryCompare($1.title) == .orderedAscending }
                 result[.albums] = sorted.map { album in
                     let detail = step.kind == .artist && album.year > 0 ? String(album.year) : album.artist
-                    return Item(exclusion: .album(album.id), title: album.title, subtitle: detail, thumbnail: .artwork(album.artworkSource))
+                    return Item(exclusion: .album(album.id), title: album.title.titleDisplay, subtitle: detail, thumbnail: .artwork(album.artworkSource))
                 }
             case .artists:
                 result[.artists] = libraryVM.artists
@@ -1630,7 +1630,7 @@ struct ProgramExclusionPicker: View {
                     }
                     .sorted { $0.0.name.libraryCompare($1.0.name) == .orderedAscending }
                     .map { artist, count in
-                        Item(exclusion: .artist(artist.name), title: artist.name, subtitle: ProgramSourcePicker.songCount(count), thumbnail: .artist(artist.name, artist.songs))
+                        Item(exclusion: .artist(artist.name), title: artist.name.artistDisplay, subtitle: ProgramSourcePicker.songCount(count), thumbnail: .artist(artist.name, artist.songs))
                     }
             case .genres:
                 result[.genres] = libraryVM.genres

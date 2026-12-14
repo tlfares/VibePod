@@ -24,7 +24,8 @@ struct GamesTabView: View {
     private var router: AppRouter { appServices.router }
 
     var body: some View {
-        GamesMenu(songs: libraryVM.songs) { router.launchGame?($0) }
+        // Mashups are made of songs already there.
+        GamesMenu(songs: libraryVM.songs.filter { $0.mashup == nil }) { router.launchGame?($0) }
             // Counted again when the library changes.
             .id(libraryVM.songs.count)
             .ignoresSafeArea()
@@ -36,8 +37,8 @@ private struct GamesMenu: UIViewControllerRepresentable {
     let onLaunch: (GameLaunch) -> Void
 
     func makeUIViewController(context: Context) -> LibraryGamesViewController {
-        let controller = LibraryGamesViewController(songs: songs, onLaunch: onLaunch)
         // In a page: its glow shows through.
+        let controller = LibraryGamesViewController(songs: songs, glows: false, onLaunch: onLaunch)
         controller.view.backgroundColor = .clear
         return controller
     }
@@ -112,13 +113,17 @@ final class LibraryGamesViewController: UIViewController {
     }
 
     private let songs: [Song]
+    private let glows: Bool
     private let onLaunch: (GameLaunch) -> Void
     private let counts = Counts()
     private var syncedSongs: [Song]? { counts.synced }
     private var playableSongs: [Song]? { counts.playable }
 
-    init(songs: [Song], onLaunch: @escaping (GameLaunch) -> Void) {
+    /// `glows`: the page's own glow, as on Home and in Settings (the Games
+    /// tab's page has one already).
+    init(songs: [Song], glows: Bool = true, onLaunch: @escaping (GameLaunch) -> Void) {
         self.songs = songs
+        self.glows = glows
         self.onLaunch = onLaunch
         super.init(nibName: nil, bundle: nil)
     }
@@ -136,6 +141,17 @@ final class LibraryGamesViewController: UIViewController {
         title = String(localized: "Games")
         navigationItem.largeTitleDisplayMode = .always
         view.backgroundColor = .pageBackground
+
+        if glows {
+            let glow = UIHostingController(rootView: CoverGlow())
+            glow.view.backgroundColor = .clear
+            glow.view.isUserInteractionEnabled = false
+            addChild(glow)
+            glow.view.frame = view.bounds
+            glow.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(glow.view)
+            glow.didMove(toParent: self)
+        }
 
         let board = UIHostingController(rootView: GamesBoard(
             songCount: songs.count,
@@ -224,14 +240,23 @@ final class LibraryGamesViewController: UIViewController {
         case .echoes:
             guard let lyrical = counts.lyrical else { return }
             songs = lyrical
+        case .mashup:
+            guard let playable = counts.decodable, playable.count >= 2 else { return }
+            songs = playable
         }
         let host = UIHostingController(rootView: PlaygroundView(mode: mode, songs: songs, onClose: { [weak self] in
             self?.dismiss(animated: true)
         }).tint(AppTint.gamesColor)
             .environment(\.appServicesStorage, AppServices(libraryVM: AppModel.shared.libraryVM, playerVM: AppModel.shared.playerVM, router: AppRouter(), importService: AppModel.shared.importService))
             .environmentObject(AppModel.shared.libraryVM))
-        host.sheetPresentationController?.prefersGrabberVisible = true
-        host.sheetPresentationController?.detents = [.large()]
+        if mode == .mashup {
+            // A stage of its own, like the player.
+            host.modalPresentationStyle = .fullScreen
+            host.overrideUserInterfaceStyle = .dark
+        } else {
+            host.sheetPresentationController?.prefersGrabberVisible = true
+            host.sheetPresentationController?.detents = [.large()]
+        }
         present(host, animated: true)
     }
 
@@ -327,6 +352,9 @@ private struct GamesBoard: View {
             return counts.synced?.isEmpty == true ? String(localized: "Needs songs with synced lyrics") : nil
         case .echoes:
             return counts.lyrical.map { $0.count < 2 ? String(localized: "Needs the lyrics of two songs") : nil } ?? nil
+        case .mashup:
+            guard model.isInstalled else { return HiddenSettings.needsModelNote }
+            return counts.decodable.map { $0.count < 2 ? String(localized: "Needs two songs") : nil } ?? nil
         }
     }
 
@@ -337,6 +365,7 @@ private struct GamesBoard: View {
         case .aCappella: return model.isInstalled
         case .songVoice: return counts.synced?.isEmpty == false
         case .echoes: return false
+        case .mashup: return model.isInstalled && (counts.decodable?.count ?? 0) >= 2
         }
     }
 
@@ -515,6 +544,8 @@ struct GameSetupView: View {
     private struct Source: Identifiable {
         let name: String
         let songs: [Song]
+        /// Who Sings This?: the artists of its songs, counted once.
+        var artists: Set<String> = []
         var id: String { name }
     }
 
@@ -536,7 +567,6 @@ struct GameSetupView: View {
     /// Left out rather than picked: everything starts selected. Each
     /// grouping keeps its own, so switching never loses a choice.
     @State private var excludedByGrouping: [Grouping: Set<String>] = [:]
-    @State private var pageHeights: [Grouping: CGFloat] = [:]
     /// Grouped once: regrouping on every switch made it late.
     private let sources: [Grouping: [Source]]
 
@@ -548,30 +578,40 @@ struct GameSetupView: View {
         self.whoSings = whoSings
         self.onCancel = onCancel
         self.onStart = onStart
+        func source(_ group: (key: String, value: [Song])) -> Source {
+            Source(name: group.key, songs: group.value, artists: whoSings ? Set(group.value.map(LibraryIndex.artistName(for:))) : [])
+        }
         let artists = Dictionary(grouping: songs) { ArtistMerges.main(for: $0.albumArtist ?? $0.artist) }
-            .map { Source(name: $0.key, songs: $0.value) }
+            .map(source)
             // Most songs first: the artists the game will mostly be about.
             .sorted { ($0.songs.count, $1.name.lowercased()) > ($1.songs.count, $0.name.lowercased()) }
         let albums = Dictionary(grouping: songs, by: \.album)
-            .map { Source(name: $0.key, songs: $0.value) }
+            .map(source)
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         sources = [.artists: artists, .albums: albums]
     }
 
-    private static func key(_ song: Song, _ grouping: Grouping) -> String {
-        grouping == .artists ? ArtistMerges.main(for: song.albumArtist ?? song.artist) : song.album
-    }
-
     private var excluded: Set<String> { excludedByGrouping[grouping] ?? [] }
 
-    private var selectedSongs: [Song] {
+    /// The groups left in, rather than every song looked at again on each
+    /// tap (that made the panel stutter).
+    private var selectedSources: [Source] {
         let excluded = excluded
-        return songs.filter { !excluded.contains(Self.key($0, grouping)) }
+        return (sources[grouping] ?? []).filter { !excluded.contains($0.name) }
+    }
+
+    /// In the library's order, as before.
+    private var selectedSongs: [Song] {
+        let ids = Set(selectedSources.flatMap { $0.songs.map(\.id) })
+        return songs.filter { ids.contains($0.id) }
     }
 
     var body: some View {
-        let count = selectedSongs.count
-        let enough = whoSings ? WhoSingsSettings.artistCount(selectedSongs) >= WhoSingsSettings.minimumArtists : count >= minimum
+        let selected = selectedSources
+        let count = selected.reduce(0) { $0 + $1.songs.count }
+        let enough = whoSings
+            ? selected.reduce(into: Set<String>()) { $0.formUnion($1.artists) }.count >= WhoSingsSettings.minimumArtists
+            : count >= minimum
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -662,25 +702,23 @@ struct GameSetupView: View {
         }
     }
 
-    /// Both grids stay built and only slide and fade, like Stats' pages.
+    /// The pages slide and fade, like Stats'. Only the one shown is there,
+    /// built as it scrolls: both laid out in full (every avatar and cover)
+    /// made the panel late.
     private var pages: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Grouping.allCases, id: \.self) { page in
-                let position = Grouping.allCases.firstIndex(of: page)! - Grouping.allCases.firstIndex(of: grouping)!
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 14)], spacing: 18) {
-                    ForEach(sources[page] ?? []) { source in
-                        cell(source, in: page)
+                if page == grouping {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 14)], spacing: 18) {
+                        ForEach(sources[page] ?? []) { source in
+                            cell(source, in: page)
+                        }
                     }
+                    // Artists to the left of Albums.
+                    .transition(.offset(x: page == .artists ? -56 : 56).combined(with: .opacity))
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeights[page] = $0 }
-                .offset(x: CGFloat(position) * 56)
-                .opacity(page == grouping ? 1 : 0)
-                .allowsHitTesting(page == grouping)
-                .accessibilityHidden(page != grouping)
             }
         }
-        .frame(height: pageHeights[grouping], alignment: .top)
     }
 
     private func option<Content: View>(_ label: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
@@ -796,7 +834,7 @@ struct GamePauseButton: View {
 // MARK: - Playground
 
 enum PlaygroundMode: CaseIterable, Identifiable {
-    case aCappella, songVoice, echoes
+    case aCappella, mashup, songVoice, echoes
 
     var id: Self { self }
 
@@ -805,6 +843,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: String(localized: "A Cappella")
         case .songVoice: String(localized: "Song Voice")
         case .echoes: String(localized: "Echoes")
+        case .mashup: String(localized: "Mashup")
         }
     }
 
@@ -813,6 +852,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: String(localized: "Just the vocals, no music.")
         case .songVoice: String(localized: "Type anything, the singer sings it.")
         case .echoes: String(localized: "The lines your songs have in common.")
+        case .mashup: String(localized: "The vocals of one song over the music of another.")
         }
     }
 
@@ -821,6 +861,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: "music.mic"
         case .songVoice: "text.bubble.fill"
         case .echoes: EchoesView.symbol
+        case .mashup: "waveform.and.mic"
         }
     }
 
@@ -829,6 +870,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: AppTint.red.color
         case .songVoice: AppTint.yellow.color
         case .echoes: AppTint.green.color
+        case .mashup: AppTint.purple.color
         }
     }
 }
@@ -864,6 +906,8 @@ struct PlaygroundView: View {
                         }
                     }
             }
+        case .mashup:
+            MashupView(songs: songs, onClose: onClose)
         case .echoes:
             NavigationStack {
                 EchoesView(songs: songs)
@@ -1245,10 +1289,10 @@ private struct ACappellaView: View {
                 Spacer(minLength: 16)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.song.title)
+                    Text(model.song.title.titleDisplay)
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text(model.song.artist)
+                    Text(model.song.artist.artistDisplay)
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.6))
                 }
@@ -2163,8 +2207,8 @@ private struct SongVoiceView: View {
                                     .frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.title).font(.headline).foregroundStyle(.primary)
-                                    Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(song.title.titleDisplay).font(.headline).foregroundStyle(.primary)
+                                    Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 .lineLimit(1)
                             } else {
@@ -2304,8 +2348,8 @@ private struct PlaygroundSongList: View {
                         .frame(width: 48, height: 48)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title).foregroundStyle(.primary)
-                        Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
+                        Text(song.title.titleDisplay).foregroundStyle(.primary)
+                        Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
                     Spacer(minLength: 8)

@@ -94,7 +94,7 @@ struct ArtistDetailView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(pageColor)
                     ForEach(songs) { song in
-                        SongRow(song: song, subtitle: song.album, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
+                        SongRow(song: song, subtitle: song.album.albumDisplay, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
                             .onTapGesture { playerVM.play(song: song, from: songs) }
                             .contextMenu { SongContextMenu(song: song) }
                             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
@@ -180,7 +180,7 @@ struct ArtistDetailView: View {
                                         if album.title == chosen {
                                             Label(album.title, systemImage: "checkmark")
                                         } else {
-                                            Text(album.title)
+                                            Text(album.title.titleDisplay)
                                         }
                                     }
                                 }
@@ -265,8 +265,7 @@ struct ArtistDetailView: View {
     }
 
     private static func footer(for songs: [Song]) -> String {
-        let minutes = Int(songs.reduce(0) { $0 + max(0, $1.duration) }) / 60
-        let duration = minutes >= 60 ? String(localized: "\(minutes / 60) hr \(minutes % 60) min") : String(localized: "\(minutes) min")
+        let duration = ListDuration.text(of: songs)
         return String(localized: "\(songs.count) songs, \(duration)")
     }
 }
@@ -334,7 +333,7 @@ private struct ArtistHeader: View {
 
             VStack(spacing: 20) {
                 VStack(spacing: 2) {
-                    Text(artist.name)
+                    Text(artist.name.artistDisplay)
                         .font(.largeTitle.bold())
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
@@ -511,7 +510,7 @@ private struct AlbumCarousel: View {
                     let zoomID = "artist-album-\(album.id.pinKey)-\(album.id.singleSongID?.uuidString ?? "")"
                     RouteLink(.album(album.id, zoomSource: zoomID)) {
                         ArtworkTile(
-                            title: album.title,
+                            title: album.title.titleDisplay,
                             subtitle: album.year > 0 ? "\(album.year)" : (album.isSingle ? String(localized: "Single") : String(localized: "Album")),
                             artwork: album.artworkSource,
                             zoomID: zoomID,
@@ -562,7 +561,7 @@ struct AlbumCoverFlow: View {
                 .frame(height: side + 20)
             if let album {
                 VStack(spacing: 1) {
-                    Text(album.title)
+                    Text(album.title.titleDisplay)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Text(subtitle(for: album))
@@ -698,10 +697,10 @@ struct AlbumHighlightsCoverFlow: View {
                 .frame(height: side + 20)
             if let album {
                 VStack(spacing: 1) {
-                    Text(album.title)
+                    Text(album.title.titleDisplay)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(album.artist)
+                    Text(album.artist.artistDisplay)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1334,7 +1333,7 @@ struct GenreDetailView: View {
         if let genre = libraryVM.genre(named: genreName) {
             let photo = GenreStyle(genre.name).imageName.flatMap { UIImage(named: $0) }
             SongCollectionPage(
-                title: genre.name,
+                title: genre.name.genreDisplay,
                 songs: genre.songs,
                 photo: photo,
                 artwork: photo == nil ? genre.artworkSource : nil,
@@ -1567,7 +1566,7 @@ struct SongCollectionPage: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(pageColor)
                 ForEach(songs) { song in
-                    SongRow(song: song, subtitle: song.artist, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
+                    SongRow(song: song, subtitle: song.artist.artistDisplay, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
                         .onTapGesture { services.playerVM.play(song: song, from: songs) }
                         .contextMenu { SongContextMenu(song: song) }
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
@@ -1708,8 +1707,7 @@ struct SongCollectionPage: View {
     }
 
     private static func footer(for songs: [Song], albums: Int) -> String {
-        let minutes = Int(songs.reduce(0) { $0 + max(0, $1.duration) }) / 60
-        let duration = minutes >= 60 ? String(localized: "\(minutes / 60) hr \(minutes % 60) min") : String(localized: "\(minutes) min")
+        let duration = ListDuration.text(of: songs)
         guard albums > 0 else { return String(localized: "\(songs.count) songs, \(duration)") }
         return String(localized: "\(albums) albums, \(songs.count) songs, \(duration)")
     }
@@ -1917,7 +1915,7 @@ private struct GenreArtistRow: View {
                         VStack(spacing: 6) {
                             ArtistAvatarView(artistName: artist.name, songs: libraryVM.artist(named: artist.name)?.songs ?? [], size: 96)
                             VStack(spacing: 0) {
-                                Text(artist.name)
+                                Text(artist.name.artistDisplay)
                                     .font(.footnote.weight(.medium))
                                     .lineLimit(1)
                                 Text("\(artist.count) songs")
@@ -2008,12 +2006,7 @@ private struct DetailSongSortSection: View {
 
     var body: some View {
         Section("Songs") {
-            Picker(selection: $sortRawValue.animation(.smooth)) {
-                ForEach(choices, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
-            } label: {
-                Label("Sort By", systemImage: "arrow.up.arrow.down")
-            }
-            .pickerStyle(.menu)
+            SortSubmenu(selection: $sortRawValue.animation(.smooth), options: choices.map { (value: $0.rawValue, title: $0.title) })
             Toggle(isOn: $followsAlbum.animation(.smooth)) {
                 Label("Selected Album Only", systemImage: "square.stack")
             }

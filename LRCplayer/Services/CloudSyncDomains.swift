@@ -428,6 +428,9 @@ final class PlaylistsSyncDomain: SyncDomain {
     }
 
     func endApplying() {
+        // A playlist synced back by an older VibePod lost its Mashups flag,
+        // and may bring songs that aren't mashups.
+        library?.reconcileMashupsPlaylist()
         guard autolistsChanged else { return }
         autolistsChanged = false
         library?.refreshAutolists()
@@ -639,7 +642,7 @@ final class SettingsSyncDomain: SyncDomain {
         "assistantEngine", "assistantSwapPress", "assistantAutoListen", "assistantShowButton",
         "headGesturesEnabled", "headGesturesSensitivity",
         "listeningStatsEnabled", "importedHistoryShownSeparately", "libraryTransferContent",
-        "hiddenSettingsUnlocked", "hideNowPlayingArtwork", "alphaFeatures", "yearInMusicEarly",
+        "hiddenSettingsUnlocked", "hideNowPlayingArtwork", "alphaFeatures", "yearInMusicEarly", "yearInMusicHiddenYear",
         // Library data
         "artistMerges", "pinnedAlbums", "pinnedPlaylists", "recentlyPlayedEntries", "playlistFilterModes",
         "artistsWithSeparateSingles", "statsHiddenItems", "replayedLines",

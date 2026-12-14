@@ -155,9 +155,9 @@ final class SongTableCell: UITableViewCell {
         // palette (a cover decode on a cache miss, mid-scroll).
         let tint = isCurrent ? (tint ?? song.coverSheetTint) : (tint ?? AppTint.current.uiColor)
         artworkLoader.load(song.artworkSource, into: artworkView, points: 44, placeholder: Self.placeholder)
-        titleLabel.text = song.title
+        titleLabel.text = song.title.titleDisplay
         titleLabel.textColor = isCurrent ? tint : .label
-        subtitleLabel.text = subtitle ?? song.artist
+        subtitleLabel.text = subtitle ?? song.artist.artistDisplay
         lyricsBadgeView.image = lyricsBadge
         lyricsBadgeView.isHidden = lyricsBadge == nil || isCurrent
         downloadBadge.configure(song: song)

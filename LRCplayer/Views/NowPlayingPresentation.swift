@@ -1448,7 +1448,8 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         while let current = view, current !== self.view {
             if current is UISlider { return false }
             if let scrollView = current as? UIScrollView, scrollViewUnderTouch == nil,
-               scrollView.contentSize.height > scrollView.bounds.height + 1 {
+               scrollView.contentSize.height > scrollView.bounds.height + 1
+                || (scrollView as? PlayerPullDownClaiming)?.claimsPullDown == true {
                 scrollViewUnderTouch = scrollView
             }
             view = current.superview
@@ -1466,7 +1467,8 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         let velocity = pan.velocity(in: view)
         guard velocity.y > 0, velocity.y > abs(velocity.x) * 1.2 else { return false }
         if let scrollView = scrollViewUnderTouch,
-           scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 1 {
+           scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 1
+            || (scrollView as? PlayerPullDownClaiming)?.claimsPullDown == true {
             return false
         }
         return true
@@ -1475,6 +1477,13 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         other.view is UIScrollView && other.view === scrollViewUnderTouch
     }
+}
+
+/// A list with something out of sight above its resting place (Up Next's
+/// history): pulling it down brings that in instead of closing the player.
+@MainActor
+protocol PlayerPullDownClaiming: AnyObject {
+    var claimsPullDown: Bool { get }
 }
 
 /// Holds the screen at 120 Hz while something moves. On ProMotion iPhones

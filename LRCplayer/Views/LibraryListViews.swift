@@ -29,6 +29,29 @@ extension View {
     }
 }
 
+/// "Sort By" in a "…" menu: one row, its current order written under it,
+/// the choices in a submenu.
+struct SortSubmenu<Value: Hashable>: View {
+    let selection: Binding<Value>
+    let options: [(value: Value, title: String)]
+    var title: LocalizedStringKey = "Sort By"
+    var systemImage = "arrow.up.arrow.down"
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: selection) {
+                ForEach(options.indices, id: \.self) { index in
+                    Text(options[index].title).tag(options[index].value)
+                }
+            }
+        } label: {
+            Text(title)
+            Text(options.first { $0.value == selection.wrappedValue }?.title ?? "")
+            Image(systemName: systemImage)
+        }
+    }
+}
+
 struct SortMenu: View {
     @Binding var selection: String
     let options: [(id: String, title: String)]
@@ -99,18 +122,25 @@ struct AlbumLayoutPickers: View {
         self.perRowTitle = perRowTitle
     }
 
+    /// Grid and List side by side on one row; covers per row in a submenu.
     var body: some View {
-        Picker("View", selection: $layoutRawValue.animation(.smooth)) {
+        // The two icons say it: no "View" title above them (in a menu, a
+        // palette's label is shown as its section's title).
+        Picker(selection: $layoutRawValue.animation(.smooth)) {
             ForEach(AlbumLayout.allCases, id: \.rawValue) { layout in
                 Label(layout.title, systemImage: layout.symbol).tag(layout.rawValue)
             }
+        } label: {
+            EmptyView()
         }
+        .pickerStyle(.palette)
         if layoutRawValue == AlbumLayout.grid.rawValue, AlbumLayout.choosesColumns {
-            Picker(perRowTitle, selection: $columns.animation(.smooth)) {
-                ForEach(Array(AlbumLayout.columnChoices), id: \.self) { count in
-                    Text("\(count) per Row").tag(count)
-                }
-            }
+            SortSubmenu(
+                selection: $columns.animation(.smooth),
+                options: AlbumLayout.columnChoices.map { (value: $0, title: String(localized: "\($0) per Row")) },
+                title: perRowTitle,
+                systemImage: "square.grid.3x3"
+            )
         }
     }
 }
@@ -178,7 +208,7 @@ struct AlbumListRow: View {
             TileArtwork(source: album.artworkSource, zoomID: zoomID, cornerRadius: 6, points: 64, placeholderSymbol: "music.note")
                 .frame(width: 64, height: 64)
             VStack(alignment: .leading, spacing: 2) {
-                Text(album.title)
+                Text(album.title.titleDisplay)
                     .font(.body)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -349,11 +379,7 @@ struct AlbumGridView: View {
         .pageSearch(text: $searchText, prompt: "Find in Albums")
         .pageTrailingItem {
             Menu {
-                Picker("Sort By", selection: $sortModeRawValue) {
-                    ForEach(SortMode.allCases, id: \.rawValue) { mode in
-                        Text(mode.title).tag(mode.rawValue)
-                    }
-                }
+                SortSubmenu(selection: $sortModeRawValue, options: SortMode.allCases.map { (value: $0.rawValue, title: $0.title) })
                 Section { AlbumLayoutPickers() }
             } label: {
                 BarIcon("Sort and View", systemImage: "ellipsis")
@@ -476,6 +502,7 @@ struct PlaylistListView: View {
                         Section {
                             Button("New Playlist…", systemImage: "plus") { libraryVM.requestNewPlaylist() }
                             Button("New Autolist…", systemImage: "wand.and.stars") { libraryVM.requestNewAutolist() }
+                            Button("Match Spotify Playlist…", systemImage: "link") { libraryVM.requestSpotifyMatch() }
                             Button("New Program…", systemImage: "rectangle.stack.badge.play") { programs.newProgram() }
                         }
                         if pinnedCount > 1, searchText.isEmpty {
@@ -483,10 +510,8 @@ struct PlaylistListView: View {
                                 Button("Edit Pinned", systemImage: "pencil") { isRearranging = true }
                             }
                         }
-                        Picker("Sort By", selection: $sortModeRawValue) {
-                            ForEach(SortMode.allCases, id: \.rawValue) { mode in
-                                Text(mode.title).tag(mode.rawValue)
-                            }
+                        Section {
+                            SortSubmenu(selection: $sortModeRawValue, options: SortMode.allCases.map { (value: $0.rawValue, title: $0.title) })
                         }
                         Section {
                             AlbumLayoutPickers(layoutKey: Self.layoutKey, columnsKey: Self.columnsKey,

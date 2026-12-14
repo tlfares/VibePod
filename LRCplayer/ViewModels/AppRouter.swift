@@ -125,6 +125,7 @@ final class AppRouter: ObservableObject {
 
     init() {
         Self.applyLayoutDefaults()
+        Self.applyGamesShortcut()
         optionalTabs = Self.stored(Self.tabsKey, default: Self.defaultOptionalTabs, allowed: AppTab.optional)
     }
 
@@ -147,6 +148,25 @@ final class AppRouter: ObservableObject {
         if defaults.string(forKey: HomeShortcut.trailingKey) == nil {
             defaults.set(HomeShortcut.none.rawValue, forKey: HomeShortcut.trailingKey)
         }
+    }
+
+    private static let gamesShortcutKey = "homeGamesShortcutApplied"
+
+    /// Games beside Add, once, where nothing was: unless Games already sits
+    /// on the other side. Any change made after that sticks.
+    private static func applyGamesShortcut() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: gamesShortcutKey) else { return }
+        defaults.set(true, forKey: gamesShortcutKey)
+        let trailing = defaults.string(forKey: HomeShortcut.trailingKey)
+        guard trailing == nil || trailing == HomeShortcut.none.rawValue else { return }
+        let leading = [
+            defaults.string(forKey: HomeShortcut.leadingKey) ?? HomeShortcut.leadingDefault.rawValue,
+            defaults.string(forKey: HomeShortcut.leading2Key),
+            defaults.string(forKey: HomeShortcut.leading3Key)
+        ]
+        guard !leading.contains(HomeShortcut.games.rawValue) else { return }
+        defaults.set(HomeShortcut.games.rawValue, forKey: HomeShortcut.trailingKey)
     }
 
     private static func stored(_ key: String, default defaultTabs: [AppTab], allowed: [AppTab]) -> [AppTab] {

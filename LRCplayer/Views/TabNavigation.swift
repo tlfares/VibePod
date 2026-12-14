@@ -198,6 +198,8 @@ struct PageSearch: Equatable, @unchecked Sendable {
     var prompt: String
     var alwaysVisible: Bool
     let setText: (String) -> Void
+    /// Told when the field is tapped into and when it's left (Cancel).
+    var setActive: ((Bool) -> Void)?
 
     static func == (lhs: PageSearch, rhs: PageSearch) -> Bool {
         lhs.text == rhs.text && lhs.prompt == rhs.prompt && lhs.alwaysVisible == rhs.alwaysVisible
@@ -261,13 +263,18 @@ extension View {
     }
 
     @_disfavoredOverload
-    func pageSearch<S: StringProtocol>(text: Binding<String>, prompt: S, alwaysVisible: Bool = false) -> some View {
+    func pageSearch<S: StringProtocol>(text: Binding<String>, prompt: S, alwaysVisible: Bool = false, isActive: Binding<Bool>? = nil) -> some View {
         preference(key: PageSearchKey.self, value: PageSearch(
             text: text.wrappedValue,
             prompt: String(prompt),
             alwaysVisible: alwaysVisible,
-            setText: { text.wrappedValue = $0 }
+            setText: { text.wrappedValue = $0 },
+            setActive: isActive.map { binding in { binding.wrappedValue = $0 } }
         ))
+    }
+
+    func pageSearch(text: Binding<String>, prompt: LocalizedStringResource, alwaysVisible: Bool = false, isActive: Binding<Bool>) -> some View {
+        pageSearch(text: text, prompt: String(localized: prompt), alwaysVisible: alwaysVisible, isActive: isActive)
     }
 }
 
@@ -298,7 +305,7 @@ private struct PageChromeReader: View {
 }
 
 /// A page of a tab's stack: SwiftUI content with native UIKit chrome.
-class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdating {
+class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdating, UISearchControllerDelegate {
     let services: AppServices
     private var leadingHost: UIHostingController<AnyView>?
     private var trailingHost: UIHostingController<AnyView>?
@@ -420,6 +427,7 @@ class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdati
             controller = UISearchController(searchResultsController: nil)
             controller.obscuresBackgroundDuringPresentation = false
             controller.searchResultsUpdater = self
+            controller.delegate = self
             navigationItem.searchController = controller
         }
         controller.searchBar.placeholder = search.prompt
@@ -434,6 +442,14 @@ class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdati
         let text = searchController.searchBar.text ?? ""
         guard let search, search.text != text else { return }
         search.setText(text)
+    }
+
+    func willPresentSearchController(_ searchController: UISearchController) {
+        search?.setActive?(true)
+    }
+
+    func willDismissSearchController(_ searchController: UISearchController) {
+        search?.setActive?(false)
     }
 }
 
@@ -1158,7 +1174,7 @@ extension LibraryRoute {
         case .playlists: PageTitle(text: "Playlists", large: true)
         case .albums, .artistAlbums: PageTitle(text: "Albums", large: true)
         case .album, .playlist: PageTitle(text: "", large: false)
-        case let .artist(name): PageTitle(text: name, large: true)
+        case let .artist(name): PageTitle(text: name.artistDisplay, large: true)
         case let .genre(name): PageTitle(text: name, large: true)
         case .allSongs, .lyricsSongs: PageTitle(text: "", large: false)
         case .collectionAlbums: PageTitle(text: "Albums", large: true)

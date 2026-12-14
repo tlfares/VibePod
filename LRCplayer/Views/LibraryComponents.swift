@@ -194,8 +194,8 @@ struct AlbumTile: View {
 
     var body: some View {
         ArtworkTile(
-            title: album.title,
-            subtitle: album.artist,
+            title: album.title.titleDisplay,
+            subtitle: album.artist.artistDisplay,
             artwork: album.artworkSource,
             zoomID: zoomID,
             width: width
@@ -239,6 +239,8 @@ struct SongRow: View {
     /// Off where the row can't be the playing one even if it's the same song
     /// (a second copy of it later in the queue).
     var highlightsCurrent = true
+    /// Off in Up Next, kept bare.
+    var showsLyricsBadge = true
     @EnvironmentObject private var playerVM: PlayerViewModel
     @Environment(\.pageTint) private var pageTint
 
@@ -255,17 +257,17 @@ struct SongRow: View {
                     .frame(width: 44, height: 44)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.title)
+                Text(song.title.titleDisplay)
                     .font(.body)
                     .foregroundStyle(isCurrent ? Color(uiColor: pageTint ?? song.coverSheetTint) : .primary)
                     .lineLimit(1)
-                Text(subtitle ?? song.artist)
+                Text(subtitle ?? song.artist.artistDisplay)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if let badge = LyricsBadge.image(for: song.lyricsKind) {
+            if showsLyricsBadge, let badge = LyricsBadge.image(for: song.lyricsKind) {
                 Image(uiImage: badge)
                     .renderingMode(.template)
                     .foregroundStyle(.tertiary)
@@ -340,7 +342,7 @@ struct SongContextMenu: View {
                     libraryVM.libraryService.removeLRCLyrics(for: song)
                 }
             }
-            if let playlist = playlistContext, !playlist.isAutolist {
+            if let playlist = playlistContext, playlist.takesSongs {
                 Button("Remove from Playlist", destructiveImage: "minus.circle") {
                     libraryVM.removeFromPlaylist(songId: song.id, playlistId: playlist.id)
                 }
@@ -357,33 +359,32 @@ struct SongContextMenu: View {
                 }
             }
         }
+        // The queue and sharing side by side on one row.
+        Section {
+            ControlGroup {
+                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                    playerVM.addNextToQueue(song: song)
+                }
+                Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                    playerVM.addToQueue(song: song)
+                }
+                if song.isShareable {
+                    Button("Share", systemImage: "square.and.arrow.up") { SongExporter.share(song) }
+                }
+            }
+            .controlGroupStyle(.menu)
+        }
         Section {
             if song.isRemote, !song.isDownloaded, !SubsonicDownloads.shared.isPending(song) {
                 Button("Download", systemImage: "arrow.down.circle") {
                     SubsonicDownloads.shared.download([song])
                 }
             }
-            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                playerVM.addNextToQueue(song: song)
-            }
-            Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                playerVM.addToQueue(song: song)
-            }
-        }
-        Section {
-            Menu {
-                Button("New Playlist…", systemImage: "plus") {
-                    libraryVM.requestNewPlaylist(adding: song)
-                }
-                ForEach(libraryVM.editablePlaylists) { playlist in
-                    Button(playlist.name) {
-                        libraryVM.addToPlaylist(songId: song.id, playlistId: playlist.id)
-                    }
-                }
+            Button {
+                libraryVM.playlistPicker = .song(song)
             } label: {
-                // A submenu's icon ignores the tint: colour the image itself.
                 Label {
-                    Text("Add to Playlist")
+                    Text("Add to Playlist…")
                 } icon: {
                     if let image = UIImage(systemName: "text.badge.plus")?.withTintColor(tint, renderingMode: .alwaysOriginal) {
                         Image(uiImage: image)
@@ -400,16 +401,14 @@ struct SongContextMenu: View {
                     router.open(.artist(artist.name))
                 }
             }
+            if MashupLibrary.canEdit(song) {
+                Button("Open in Mashup", systemImage: "waveform.and.mic") { MashupLibrary.edit(song) }
+            }
         }
         Section {
-            if let onInfo {
-                Button("Info", systemImage: "info.circle", action: onInfo)
-            }
-            if !song.isMediaLibraryItem, !song.isRemote {
-                Button("Edit Info…", systemImage: "pencil") { libraryVM.songEditor = song }
-            }
-            if !song.isMediaLibraryItem, song.hasLocalAudio {
-                Button("Share Song…", systemImage: "square.and.arrow.up") { SongExporter.share(song) }
+            // Edit Info is in the sheet, for the songs it can rewrite.
+            Button("Info", systemImage: "info.circle") {
+                if let onInfo { onInfo() } else { libraryVM.songInfo = song }
             }
             Button("Associate LRC…", systemImage: "text.quote") {
                 libraryVM.beginLyricsAssociation(for: song)
@@ -440,6 +439,11 @@ enum SongMenuBuilder {
             }
         ]
         guard let libraryVM else { return UIMenu(children: queueActions) }
+        if song.isShareable {
+            queueActions.append(UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                SongExporter.share(song)
+            })
+        }
 
         var libraryActions: [UIMenuElement] = []
         let downloads = SubsonicDownloads.shared
@@ -454,19 +458,12 @@ enum SongMenuBuilder {
                 })
             }
         }
-        let newPlaylist = UIAction(title: String(localized: "New Playlist…"), image: UIImage(systemName: "plus")) { [weak libraryVM] _ in
-            libraryVM?.requestNewPlaylist(adding: song)
-        }
-        let playlistActions = libraryVM.editablePlaylists.map { playlist in
-            UIAction(title: playlist.name) { [weak libraryVM] _ in
-                libraryVM?.addToPlaylist(songId: song.id, playlistId: playlist.id)
-            }
-        }
-        libraryActions.append(UIMenu(
-            title: String(localized: "Add to Playlist"),
-            image: UIImage(systemName: "text.badge.plus")?.withTintColor(tint, renderingMode: .alwaysOriginal),
-            children: [UIMenu(options: .displayInline, children: [newPlaylist])] + playlistActions
-        ))
+        libraryActions.append(UIAction(
+            title: String(localized: "Add to Playlist…"),
+            image: UIImage(systemName: "text.badge.plus")?.withTintColor(tint, renderingMode: .alwaysOriginal)
+        ) { [weak libraryVM] _ in
+            libraryVM?.playlistPicker = .song(song)
+        })
         if showsAlbum, let album = libraryVM.album(containing: song), !album.isSingle {
             libraryActions.append(UIAction(title: String(localized: "Go to Album"), image: UIImage(systemName: "square.stack")) { [weak router] _ in
                 router?.open(.album(album.id))
@@ -477,18 +474,18 @@ enum SongMenuBuilder {
                 router?.open(.artist(artist.name))
             })
         }
+        if MashupLibrary.canEdit(song) {
+            libraryActions.append(UIAction(title: String(localized: "Open in Mashup"), image: UIImage(systemName: "waveform.and.mic")) { _ in
+                MashupLibrary.edit(song)
+            })
+        }
 
-        var lyricsActions: [UIMenuElement] = []
-        if !song.isMediaLibraryItem, !song.isRemote {
-            lyricsActions.append(UIAction(title: String(localized: "Edit Info…"), image: UIImage(systemName: "pencil")) { [weak libraryVM] _ in
-                libraryVM?.songEditor = song
-            })
-        }
-        if !song.isMediaLibraryItem, song.hasLocalAudio {
-            lyricsActions.append(UIAction(title: String(localized: "Share Song…"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                SongExporter.share(song)
-            })
-        }
+        // Edit Info is in the sheet, for the songs it can rewrite.
+        var lyricsActions: [UIMenuElement] = [
+            UIAction(title: String(localized: "Info"), image: UIImage(systemName: "info.circle")) { [weak libraryVM] _ in
+                libraryVM?.songInfo = song
+            }
+        ]
         lyricsActions += [
             UIAction(title: String(localized: "Associate LRC…"), image: UIImage(systemName: "text.quote")) { [weak libraryVM, weak router] _ in
                 libraryVM?.beginLyricsAssociation(for: song)
@@ -519,7 +516,8 @@ enum SongMenuBuilder {
             })
         }
 
-        queueActions = [UIMenu(options: .displayInline, children: queueActions)]
+        // The queue and sharing side by side on one row.
+        queueActions = [UIMenu(options: .displayInline, preferredElementSize: .medium, children: queueActions)]
         func tinted(_ elements: [UIMenuElement]) -> [UIMenuElement] {
             elements.map { element in
                 if let menu = element as? UIMenu {
@@ -801,10 +799,22 @@ struct SongEditorView: View {
 /// Everything known about a song: its tags, its file, its lyrics and what
 /// the app measured from its audio. Opened from Search.
 struct SongInfoView: View {
-    let song: Song
+    private let original: Song
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var coverAlbum: Album?
+    @State private var isEditing = false
+
+    init(song: Song) {
+        original = song
+    }
+
+    /// As it is now: rewritten by Edit Info while the sheet stays open.
+    private var song: Song { libraryVM.song(withID: original.id) ?? original }
+
+    /// Only an imported file's tags can be rewritten (not a Music library
+    /// item's, nor a server's).
+    private var canEdit: Bool { !song.isMediaLibraryItem && !song.isRemote }
     @State private var audio: AudioDetails?
     @State private var mix: AutoMixProfile?
     @State private var hasWordSync = false
@@ -827,8 +837,8 @@ struct SongInfoView: View {
                             .frame(width: 72, height: 72)
                             .clipShape(.rect(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(song.title).font(.headline)
-                            Text(song.artist).foregroundStyle(.secondary)
+                            Text(song.title.titleDisplay).font(.headline)
+                            Text(song.artist.artistDisplay).foregroundStyle(.secondary)
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -836,14 +846,30 @@ struct SongInfoView: View {
                     .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
                 }
 
+                if canEdit {
+                    Section {
+                        Button { isEditing = true } label: {
+                            Label {
+                                Text("Edit Info…").foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "pencil")
+                            }
+                        }
+                    }
+                }
+
                 if let album = libraryVM.album(containing: song) {
                     Section {
-                        Button(album.isSingle ? "Change Cover…" : "Change Album Cover…", systemImage: "photo.on.rectangle") {
-                            coverAlbum = album
+                        Button { coverAlbum = album } label: {
+                            Label {
+                                Text(album.isSingle ? "Change Cover…" : "Change Album Cover…").foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "photo.on.rectangle")
+                            }
                         }
                     } footer: {
                         if album.songs.count > 1 {
-                            Text("For the \(album.songs.count) songs of “\(album.title)”.")
+                            Text("For the \(album.songs.count) songs of “\(album.title.titleDisplay)”.")
                         }
                     }
                 }
@@ -930,6 +956,10 @@ struct SongInfoView: View {
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $coverAlbum) { album in AlbumCoverPicker(album: album) }
+            .sheet(isPresented: $isEditing) {
+                SongEditorView(song: song)
+                    .environmentObject(libraryVM)
+            }
             .onAppear {
                 if let text = LyricsSummaries.shared.summary(for: song.id) {
                     summary = text

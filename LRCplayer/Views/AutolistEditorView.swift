@@ -25,6 +25,10 @@ struct AutolistEditorView: View {
         let mix = libraryVM.mosaicArtwork(Playlist(name: "", songs: matchIDs))
         NavigationStack {
             Form {
+                if isNew, MashupLibrary.canMakePlaylist(in: libraryVM.libraryService) {
+                    mashupsSection
+                }
+
                 Section {
                     header(mix: mix)
                 }
@@ -140,6 +144,42 @@ struct AutolistEditorView: View {
                 Text("The songs stay in your library.")
             }
         }
+    }
+
+    // MARK: Mashups
+
+    /// The Mashups playlist, deleted: made again from here.
+    private var mashupsSection: some View {
+        let ids = libraryVM.songs.filter { $0.mashup != nil }.map(\.id)
+        return Section {
+            Button(action: makeMashupsPlaylist) {
+                HStack(spacing: 14) {
+                    CoverPreview(source: libraryVM.mosaicArtwork(Playlist(name: "", songs: ids)), side: 48, cornerRadius: 8, placeholderSymbol: "waveform.and.mic")
+                    VStack(alignment: .leading, spacing: 2) {
+                        // Not the button's tint: white, like the rows below.
+                        Text(verbatim: "Mashups")
+                            .foregroundStyle(Color.primary)
+                        Text("\(ids.count) songs")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color.secondary)
+                }
+                .contentShape(.rect)
+            }
+        } footer: {
+            Text("Makes the playlist of your mashups again. The ones you add from the Labo will go in it too.")
+        }
+    }
+
+    private func makeMashupsPlaylist() {
+        let playlist = MashupLibrary.makePlaylist(in: libraryVM.libraryService)
+        dismiss()
+        router.open(.playlist(playlist.id))
     }
 
     // MARK: Header

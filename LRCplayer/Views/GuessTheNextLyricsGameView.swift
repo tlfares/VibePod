@@ -404,11 +404,11 @@ struct GuessTheNextLyricsGameView: View {
                 }
 
                 VStack(spacing: 3) {
-                    Text(song.title)
+                    Text(song.title.titleDisplay)
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(song.artist)
+                    Text(song.artist.artistDisplay)
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)

@@ -12,11 +12,17 @@ final class LibraryViewModel: ObservableObject {
     @Published var playlistEditor: PlaylistEditorRequest?
     /// "Edit Info…" on an imported song.
     @Published var songEditor: Song?
+    /// A song's Info sheet (touch and hold › Info); Edit Info is in it.
+    @Published var songInfo: Song?
+    /// "Add to Playlist…" on a song: the playlists, ticked or not.
+    @Published var playlistPicker: PlaylistPickTarget?
     /// "Change Album Cover…" from an album's menu.
     @Published var albumCoverPicker: Album?
     @Published var songPendingLRCAssociation: Song?
     /// The Autolist editor sheet (new, or editing an existing one).
     @Published var autolistEditor: AutolistEditorRequest?
+    /// "Match Spotify Playlist…": a sheet to paste a playlist's link.
+    @Published var showsSpotifyMatch = false
     @Published var pinnedAlbums: [String: Date] = [:]
     @Published var pinnedPlaylists: [String: Date] = [:]
     @Published var coversSnakeSession: CoversSnakeSession?
@@ -115,9 +121,9 @@ final class LibraryViewModel: ObservableObject {
         playlists.first { $0.id == id }
     }
 
-    /// Playlists songs can be added to by hand (Autolists fill themselves).
+    /// Playlists songs can be added to by hand (Autolists and Mashups fill themselves).
     var editablePlaylists: [Playlist] {
-        playlists.filter { !$0.isAutolist }
+        playlists.filter(\.takesSongs)
     }
 
     func songs(in playlist: Playlist) -> [Song] {
@@ -150,7 +156,12 @@ final class LibraryViewModel: ObservableObject {
         var seenAlbums = Set<AlbumID>()
         var mosaicSongs: [UUID] = []
         for songID in playlist.songs {
-            guard let albumID = index.albumIDBySongID[songID], seenAlbums.insert(albumID).inserted else { continue }
+            if let albumID = index.albumIDBySongID[songID] {
+                guard seenAlbums.insert(albumID).inserted else { continue }
+            } else {
+                // Mashups belong to no album: each brings its own cover.
+                guard libraryService.song(withID: songID)?.mashup != nil else { continue }
+            }
             mosaicSongs.append(songID)
             if mosaicSongs.count == 4 { return .mosaic(mosaicSongs) }
         }
@@ -280,6 +291,10 @@ final class LibraryViewModel: ObservableObject {
     }
 
     // MARK: - Autolists
+
+    func requestSpotifyMatch() {
+        showsSpotifyMatch = true
+    }
 
     func requestNewAutolist() {
         var rules = AutolistRules()

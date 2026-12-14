@@ -1005,6 +1005,9 @@
         }
       }
     },
+    "%@, %@" : {
+      "shouldTranslate" : false
+    },
     "%@, by %@" : {
       "localizations" : {
         "fr" : {
@@ -4546,6 +4549,26 @@
         }
       }
     },
+    "Add to Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter à la bibliothèque"
+          }
+        }
+      }
+    },
+    "Add to Library…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter à la bibliothèque…"
+          }
+        }
+      }
+    },
     "Add to Playlist" : {
       "localizations" : {
         "fr" : {
@@ -4596,6 +4619,36 @@
         }
       }
     },
+    "Added to “%@”" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouté à « %@ »"
+          }
+        }
+      }
+    },
+    "Added to Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouté à la bibliothèque"
+          }
+        }
+      }
+    },
+    "Adding…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajout…"
+          }
+        }
+      }
+    },
     "Address" : {
       "localizations" : {
         "fr" : {
@@ -4612,6 +4665,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ajoute des morceaux à l’une des playlists LRCplayer de l’utilisateur. Sans morceaux, ajoute celui en cours de lecture."
+          }
+        }
+      }
+    },
+    "Adjusting the tempo…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajustement du tempo…"
           }
         }
       }
@@ -5727,6 +5790,16 @@
         }
       }
     },
+    "Blend" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mélange"
+          }
+        }
+      }
+    },
     "Blends at the ideal moment, on the beat." : {
       "localizations" : {
         "fr" : {
@@ -6455,6 +6528,16 @@
         }
       }
     },
+    "Clip Start" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Début de l’extrait"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "fr" : {
@@ -6793,6 +6876,16 @@
         }
       }
     },
+    "Couldn’t Add the Mashup" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’ajouter le mashup"
+          }
+        }
+      }
+    },
     "Couldn't download “%@”" : {
       "localizations" : {
         "fr" : {
@@ -6939,6 +7032,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pochette"
+          }
+        }
+      }
+    },
+    "Cover Added" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pochette ajoutée"
           }
         }
       }
@@ -7601,6 +7704,16 @@
         }
       }
     },
+    "Don’t Ask Again for This Album" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne plus me le demander pour cet album"
+          }
+        }
+      }
+    },
     "Don't Recommend" : {
       "localizations" : {
         "fr" : {
@@ -7667,6 +7780,16 @@
         }
       }
     },
+    "Drafts" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brouillons"
+          }
+        }
+      }
+    },
     "Drag a shortcut out of the bar to remove it" : {
       "localizations" : {
         "fr" : {
@@ -7718,6 +7841,16 @@
       }
     },
     "Duet" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duo"
+          }
+        }
+      }
+    },
+    "Duo" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -7972,12 +8105,32 @@
         }
       }
     },
+    "End Earlier" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finir plus tôt"
+          }
+        }
+      }
+    },
     "End Game" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Terminer la partie"
+          }
+        }
+      }
+    },
+    "End Later" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finir plus tard"
           }
         }
       }
@@ -8569,6 +8722,16 @@
         }
       }
     },
+    "Exporting… %lld%%" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exportation… %lld %%"
+          }
+        }
+      }
+    },
     "Extra in the Clip" : {
       "localizations" : {
         "fr" : {
@@ -8877,6 +9040,16 @@
         }
       }
     },
+    "Find Cover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trouver"
+          }
+        }
+      }
+    },
     "Find for %lld %@" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -9061,6 +9234,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Premier temps"
+          }
+        }
+      }
+    },
+    "Fit to the Vocals" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajuster à la voix"
           }
         }
       }
@@ -9338,6 +9521,16 @@
         }
       }
     },
+    "Full Audio" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio complet"
+          }
+        }
+      }
+    },
     "Full Library" : {
       "localizations" : {
         "fr" : {
@@ -9451,6 +9644,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Générer avec Mistral AI"
+          }
+        }
+      }
+    },
+    "Generating sends the song’s audio to %@ (beta)." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Générer envoie l’audio du morceau à %@ (bêta)."
           }
         }
       }
@@ -9711,6 +9914,16 @@
         }
       }
     },
+    "Hide Until Next December" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer jusqu’en décembre prochain"
+          }
+        }
+      }
+    },
     "Hide Video for This Album" : {
       "localizations" : {
         "fr" : {
@@ -9737,6 +9950,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Masque les paroles"
+          }
+        }
+      }
+    },
+    "Higher" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus aigu"
           }
         }
       }
@@ -9777,6 +10000,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hip-hop"
+          }
+        }
+      }
+    },
+    "History" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Historique"
           }
         }
       }
@@ -10436,6 +10669,16 @@
         }
       }
     },
+    "Keep in Drafts" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder dans les brouillons"
+          }
+        }
+      }
+    },
     "Keep Listening for Answers" : {
       "localizations" : {
         "fr" : {
@@ -10523,6 +10766,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Conservée dans le trousseau, envoyée uniquement à Speechmatics."
+          }
+        }
+      }
+    },
+    "Key" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ton"
+          }
+        }
+      }
+    },
+    "Key %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ton %@"
           }
         }
       }
@@ -10822,6 +11085,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Citron vert"
+          }
+        }
+      }
+    },
+    "Line Up" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caler automatiquement"
           }
         }
       }
@@ -11165,6 +11438,16 @@
         }
       }
     },
+    "Looking for the Cover…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche de la pochette…"
+          }
+        }
+      }
+    },
     "Looking for the music video…" : {
       "localizations" : {
         "fr" : {
@@ -11227,6 +11510,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lounge"
+          }
+        }
+      }
+    },
+    "Lower" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus grave"
           }
         }
       }
@@ -11652,6 +11945,16 @@
         }
       }
     },
+    "Made in the Labo." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créés dans le Labo."
+          }
+        }
+      }
+    },
     "Main device" : {
       "localizations" : {
         "fr" : {
@@ -11688,6 +11991,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Faire de cet appareil l’appareil principal ?"
+          }
+        }
+      }
+    },
+    "Makes the playlist of your mashups again. The ones you add from the Labo will go in it too." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recrée la playlist de vos mashups. Ceux que vous ajoutez depuis le Labo y iront aussi."
           }
         }
       }
@@ -11762,6 +12075,16 @@
         }
       }
     },
+    "Mashup" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mashup"
+          }
+        }
+      }
+    },
     "Match Again" : {
       "localizations" : {
         "fr" : {
@@ -11778,6 +12101,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trouver les paroles automatiquement"
+          }
+        }
+      }
+    },
+    "Match Spotify Playlist…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Associer une playlist Spotify…"
           }
         }
       }
@@ -12572,6 +12905,26 @@
         }
       }
     },
+    "Music: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musique : %@"
+          }
+        }
+      }
+    },
+    "Music’s Video" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clip de la musique"
+          }
+        }
+      }
+    },
     "My commute, about 25 minutes: songs I haven’t heard in a while, then recent additions." : {
       "localizations" : {
         "fr" : {
@@ -12746,6 +13099,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nécessite le modèle sur l’appareil : Réglages › Extras › Sing Along"
+          }
+        }
+      }
+    },
+    "Needs two songs" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nécessite deux morceaux"
           }
         }
       }
@@ -13051,6 +13414,26 @@
         }
       }
     },
+    "No Cover" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas de pochette"
+          }
+        }
+      }
+    },
+    "No Drafts" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun brouillon"
+          }
+        }
+      }
+    },
     "No Echoes" : {
       "localizations" : {
         "fr" : {
@@ -13158,6 +13541,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aucun contenu de paroles disponible."
+          }
+        }
+      }
+    },
+    "No lyrics for this song" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas de paroles pour ce morceau"
           }
         }
       }
@@ -13440,6 +13833,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aucune vidéo trouvée. Cherche-la ci-dessus."
+          }
+        }
+      }
+    },
+    "No vocals found in this song." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune voix trouvée dans ce morceau."
           }
         }
       }
@@ -14075,6 +14478,16 @@
         }
       }
     },
+    "On the medium widget. It only shows where the song is: widgets can't be dragged, so it can't be used to seek." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur le widget moyen. Elle indique seulement l’avancement du morceau : un widget ne se fait pas glisser, elle ne permet donc pas d’avancer dans le morceau."
+          }
+        }
+      }
+    },
     "On this iPhone: private and free." : {
       "localizations" : {
         "fr" : {
@@ -14291,6 +14704,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ouvrir dans ListenBrainz"
+          }
+        }
+      }
+    },
+    "Open in Mashup" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans Mashup"
           }
         }
       }
@@ -14876,6 +15299,16 @@
         }
       }
     },
+    "Picture in Picture" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image dans l’image"
+          }
+        }
+      }
+    },
     "Pilates" : {
       "localizations" : {
         "fr" : {
@@ -15308,6 +15741,16 @@
         }
       }
     },
+    "Playing" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lecture en cours"
+          }
+        }
+      }
+    },
     "Playing Next" : {
       "localizations" : {
         "fr" : {
@@ -15528,6 +15971,16 @@
         }
       }
     },
+    "Plays or pauses the mashup." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lance ou met en pause le mashup."
+          }
+        }
+      }
+    },
     "Plays sent show on your profile, which anyone can see. You can turn either off later, in Settings › Exclusive Features." : {
       "localizations" : {
         "fr" : {
@@ -15664,6 +16117,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Préparation du morceau…"
+          }
+        }
+      }
+    },
+    "Preparing the songs…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation des morceaux…"
           }
         }
       }
@@ -15831,6 +16294,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Progression"
+          }
+        }
+      }
+    },
+    "Progress Bar" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Barre de progression"
           }
         }
       }
@@ -16101,6 +16574,16 @@
         }
       }
     },
+    "Recently Searched" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherches récentes"
+          }
+        }
+      }
+    },
     "Recently Updated" : {
       "localizations" : {
         "fr" : {
@@ -16307,6 +16790,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Supprimer les téléchargements"
+          }
+        }
+      }
+    },
+    "Remove from Drafts" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer des brouillons"
           }
         }
       }
@@ -16836,6 +17329,16 @@
         }
       }
     },
+    "Same Tempo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Même tempo"
+          }
+        }
+      }
+    },
     "Sample Rate" : {
       "localizations" : {
         "fr" : {
@@ -17279,6 +17782,16 @@
         }
       }
     },
+    "Separating the songs… %lld%%" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Séparation des morceaux… %lld %%"
+          }
+        }
+      }
+    },
     "Separating Vocals %lld%%" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -17658,6 +18171,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Afficher la synchro mot à mot"
+          }
+        }
+      }
+    },
+    "Show Your %@ in Music on Home" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réafficher « Votre %@ en musique »"
           }
         }
       }
@@ -18129,6 +18652,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Morceau"
+          }
+        }
+      }
+    },
+    "Song · %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Morceau · %@"
           }
         }
       }
@@ -18690,6 +19223,26 @@
         }
       }
     },
+    "Start" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Début"
+          }
+        }
+      }
+    },
+    "Start and End" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Début et fin"
+          }
+        }
+      }
+    },
     "Starts at" : {
       "localizations" : {
         "fr" : {
@@ -19016,12 +19569,32 @@
     "Supprimer" : {
       "shouldTranslate" : false
     },
+    "Surprise Me" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Au hasard"
+          }
+        }
+      }
+    },
     "Swap the Order" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inverser l'ordre"
+          }
+        }
+      }
+    },
+    "Swap Vocals and Music" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échanger la voix et la musique"
           }
         }
       }
@@ -19272,6 +19845,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parler à l’assistant LRCplayer"
+          }
+        }
+      }
+    },
+    "Tap %@ to keep a mashup and come back to it later." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez %@ pour garder un mashup et y revenir plus tard."
           }
         }
       }
@@ -19897,6 +20480,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les voix entendues dans ce morceau ne correspondent pas assez à ses paroles pour les synchroniser mot à mot."
+          }
+        }
+      }
+    },
+    "The vocals of one song over the music of another." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La voix d’un morceau sur la musique d’un autre."
           }
         }
       }
@@ -20575,6 +21168,16 @@
         }
       }
     },
+    "Top Result" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meilleur résultat"
+          }
+        }
+      }
+    },
     "Top Songs" : {
       "localizations" : {
         "fr" : {
@@ -20860,6 +21463,16 @@
         }
       }
     },
+    "Try again once the songs are ready." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réessayez une fois les morceaux prêts."
+          }
+        }
+      }
+    },
     "Turn Off" : {
       "localizations" : {
         "fr" : {
@@ -21071,6 +21684,16 @@
         }
       }
     },
+    "Undo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler"
+          }
+        }
+      }
+    },
     "Unknown" : {
       "comment" : "Genre of songs without one",
       "localizations" : {
@@ -21078,6 +21701,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inconnu"
+          }
+        }
+      }
+    },
+    "Unknown Album" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Album inconnu"
+          }
+        }
+      }
+    },
+    "Unknown Artist" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Artiste inconnu"
+          }
+        }
+      }
+    },
+    "Unknown Genre" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genre inconnu"
+          }
+        }
+      }
+    },
+    "Unknown Title" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Titre inconnu"
           }
         }
       }
@@ -21388,6 +22051,26 @@
         }
       }
     },
+    "Video Clip" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extrait vidéo"
+          }
+        }
+      }
+    },
+    "Video Clip…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extrait vidéo…"
+          }
+        }
+      }
+    },
     "Video Offset" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -21455,6 +22138,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voix"
+          }
+        }
+      }
+    },
+    "Vocals and Music Balance" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Équilibre entre la voix et la musique"
+          }
+        }
+      }
+    },
+    "Vocals One Beat Earlier" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix un temps plus tôt"
+          }
+        }
+      }
+    },
+    "Vocals One Beat Later" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix un temps plus tard"
+          }
+        }
+      }
+    },
+    "Vocals Position" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position de la voix"
+          }
+        }
+      }
+    },
+    "Vocals: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix : %@"
+          }
+        }
+      }
+    },
+    "Vocals’ Video" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clip de la voix"
           }
         }
       }
@@ -21844,6 +22587,16 @@
         }
       }
     },
+    "Which Music Video?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quel clip afficher ?"
+          }
+        }
+      }
+    },
     "Which songs you play, when, and for how long will be recorded. This stays on your iPhone and is never shared." : {
       "localizations" : {
         "fr" : {
@@ -21890,6 +22643,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Qui chante ça ?"
+          }
+        }
+      }
+    },
+    "Whole Mashup" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mashup entier"
           }
         }
       }
@@ -22778,6 +23541,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "YouTube reçoit trop de recherches. Réessayez dans une minute."
+          }
+        }
+      }
+    },
+    "YouTube is holding back videos on this network for now. Try again later or without a VPN." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "YouTube bloque les clips sur ce réseau pour le moment. Réessayez plus tard ou sans VPN."
           }
         }
       }

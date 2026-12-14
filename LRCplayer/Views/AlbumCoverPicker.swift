@@ -120,7 +120,7 @@ struct AlbumCoverPicker: View {
                 Text(albumTitle)
                     .font(.headline)
                     .multilineTextAlignment(.center)
-                Text(album.isSingle ? album.artist : String(localized: "\(album.songs.count) songs · \(album.artist)"))
+                Text(album.isSingle ? album.artist.artistDisplay : String(localized: "\(album.songs.count) songs · \(album.artist.artistDisplay)"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -409,7 +409,7 @@ struct SpotifyArtistSearch: View {
                         RemoteCover(url: artist.imageURL, pixels: 150, symbol: "music.microphone")
                             .frame(width: 48, height: 48)
                             .clipShape(.circle)
-                        Text(artist.name)
+                        Text(artist.name.artistDisplay)
                             .foregroundStyle(Color.primary)
                         if artist.isVerified {
                             Image(systemName: "checkmark.seal.fill")

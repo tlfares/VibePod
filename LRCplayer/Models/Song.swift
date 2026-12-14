@@ -4,11 +4,44 @@ import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
 
+/// A mashup in the library: the song lending its voice, the one lending
+/// its music, and how they were put together (to open it again).
+struct MashupOrigin: Codable, Hashable, Sendable {
+    var vocals: UUID
+    var music: UUID
+    var settings: MashupDraft.Settings
+    /// How fast the voice plays against its own song (its clip follows).
+    var speed: Double? = nil
+}
+
 enum SongSource: String, Codable {
     case appFile
     case mediaLibrary
     /// On an OpenSubsonic server: streamed, or played from its download.
     case subsonic
+}
+
+extension String {
+    /// The placeholder kept for a song without an artist, in the language
+    /// shown: the stored value stays "Unknown Artist" (sync, stats, merges).
+    var artistDisplay: String {
+        self == "Unknown Artist" ? String(localized: "Unknown Artist") : self
+    }
+
+    /// Same for a song without a title.
+    var titleDisplay: String {
+        self == "Unknown Title" ? String(localized: "Unknown Title") : self
+    }
+
+    /// Same for a song without an album.
+    var albumDisplay: String {
+        self == "Unknown Album" ? String(localized: "Unknown Album") : self
+    }
+
+    /// Same for the genre group of untagged songs ("Unknown").
+    var genreDisplay: String {
+        self == "Unknown" ? String(localized: "Unknown Genre") : self
+    }
 }
 
 struct Song: Identifiable, Codable, Equatable {
@@ -35,6 +68,8 @@ struct Song: Identifiable, Codable, Equatable {
     var remoteID: String?
     /// The server's cover art ID (`.subsonic`).
     var remoteCoverID: String?
+    /// Made in the Labo's Mashup and added to the library.
+    var mashup: MashupOrigin?
 
     init(
         id: UUID = UUID(),
@@ -113,6 +148,9 @@ struct Song: Identifiable, Codable, Equatable {
     /// The file is here (app file, synced or downloaded), so file-based
     /// features (AutoMix, Sing, Haptics…) can use it.
     var hasLocalAudio: Bool { !isRemote || isDownloaded }
+
+    /// Its audio file can be sent (not a Music library item's).
+    var isShareable: Bool { !isMediaLibraryItem && hasLocalAudio }
 
     /// Artwork bytes for this song. Not persisted in songs.json anymore: it is
     /// served lazily from disk (one file per song) with an in-memory cache, so
@@ -215,6 +253,7 @@ struct Song: Identifiable, Codable, Equatable {
             && playCount == other.playCount && lastPlayedAt == other.lastPlayedAt
             && lrcFilePath == other.lrcFilePath
             && fileURL == other.fileURL && remoteID == other.remoteID
+            && mashup == other.mashup
     }
 
     enum CodingKeys: String, CodingKey {
@@ -222,7 +261,7 @@ struct Song: Identifiable, Codable, Equatable {
         case fileURL, artworkData, addedAt, lastPlayedAt
         case playCount, trackNumber, discNumber, year, lrcFilePath
         case fileSize, format, source, mediaLibraryPersistentID, albumArtist
-        case remoteID, remoteCoverID
+        case remoteID, remoteCoverID, mashup
     }
 
     init(from decoder: Decoder) throws {
@@ -248,6 +287,7 @@ struct Song: Identifiable, Codable, Equatable {
         albumArtist = try c.decodeIfPresent(String.self, forKey: .albumArtist)
         remoteID = try c.decodeIfPresent(String.self, forKey: .remoteID)
         remoteCoverID = try c.decodeIfPresent(String.self, forKey: .remoteCoverID)
+        mashup = try? c.decodeIfPresent(MashupOrigin.self, forKey: .mashup)
         if let legacyArtwork = try c.decodeIfPresent(Data.self, forKey: .artworkData) {
             ArtworkStore.spillLegacy(legacyArtwork, for: id)
         }
@@ -276,6 +316,7 @@ struct Song: Identifiable, Codable, Equatable {
         try c.encodeIfPresent(albumArtist, forKey: .albumArtist)
         try c.encodeIfPresent(remoteID, forKey: .remoteID)
         try c.encodeIfPresent(remoteCoverID, forKey: .remoteCoverID)
+        try c.encodeIfPresent(mashup, forKey: .mashup)
     }
 }
 
@@ -301,6 +342,12 @@ extension Song {
         UIColor(red: 0.18, green: 0.18, blue: 0.20, alpha: 1),
         UIColor(red: 0.09, green: 0.09, blue: 0.11, alpha: 1)
     ]
+
+    /// Whether `playerArtworkUIColors(for:)` answers without decoding.
+    static func hasPlayerArtworkUIColors(for source: ArtworkSource) -> Bool {
+        ArtworkPaletteCache.colors.object(forKey: "player-\(source.cacheKey)" as NSString) != nil
+            || ArtworkImageCache.shared.cachedImage(for: source, points: 32) != nil
+    }
 
     static func playerArtworkUIColors(for source: ArtworkSource?) -> [UIColor] {
         guard let source else { return fallbackArtworkUIColors }

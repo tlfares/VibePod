@@ -663,6 +663,16 @@ final class AssistantService: ObservableObject {
                     ))
                     continue
                 }
+                guard !playlist.isMashups else {
+                    receipts.append(AssistantReceipt(
+                        symbol: "waveform.and.mic",
+                        title: playlist.name,
+                        detail: french ? "Cette playlist garde tous tes mashups, et rien d’autre." : "This playlist keeps all your mashups, and nothing else.",
+                        destination: .playlist(playlist.id),
+                        isFailure: true
+                    ))
+                    continue
+                }
                 let resolution = library.resolve(queries)
                 actedSongs += resolution.songs
                 guard !resolution.songs.isEmpty else {

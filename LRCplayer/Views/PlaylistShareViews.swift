@@ -570,9 +570,9 @@ struct ShareMatchReviewView: View {
                 ArtworkImage(source: song.artworkSource, cornerRadius: 6, points: 44)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
+                    Text(song.title.titleDisplay)
                         .lineLimit(1)
-                    Text(song.artist)
+                    Text(song.artist.artistDisplay)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -625,7 +625,7 @@ struct ShareMatchPickerView: View {
                     ArtworkImage(source: song.artworkSource, cornerRadius: 6, points: 52)
                         .frame(width: 52, height: 52)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title)
+                        Text(song.title.titleDisplay)
                             .lineLimit(2)
                         Text([song.artist, song.album].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline)

@@ -18,7 +18,6 @@ struct PlayerView: View {
     /// whole player, closed or not.
     @Environment(\.appServices) private var services
     private var router: AppRouter { services.router }
-    @State private var showQueueSheet = false
     @Namespace private var controlsSpace
     @AppStorage(MusicVideoCompactControls.key) private var compactControls = MusicVideoCompactControls.fallback.rawValue
     @State private var scrubbingTime: TimeInterval?
@@ -38,6 +37,8 @@ struct PlayerView: View {
     /// The iPad's wide layout: the cover stays in sight beside the lyrics.
     @State private var isWideLayout = false
     @State private var isShortLandscapeLayout = false
+    /// The short landscape player's slider, folded away beside Up Next.
+    @State private var seekFolded = false
     @AppStorage(NowPlayingArtworkStyle.storageKey) private var fullScreenArtworkSetting = false
     @AppStorage("hiddenSettingsUnlocked") private var hiddenSettingsUnlocked = false
     /// A hidden feature: off for anyone without hidden settings showing.
@@ -45,6 +46,7 @@ struct PlayerView: View {
     @AppStorage(MotionArtworkService.storageKey) private var motionArtwork = true
     @ObservedObject private var motion = MotionArtworkState.shared
     @ObservedObject private var musicVideo = MusicVideoPlayer.shared
+    @ObservedObject private var coverPrompt = MissingCoverPrompt.shared
     @State private var videoPickerSong: Song?
     /// Sideways beside the lyrics, the song swiped to from a video: its
     /// cover stays the square it came in as (as tall as the video) until
@@ -64,21 +66,30 @@ struct PlayerView: View {
                         .allowsHitTesting(false)
                 }
 
+                // Turning, the old layout leaves at once: a still of it
+                // fades out over the new one, so it isn't drawn (and
+                // faded) a second time underneath.
                 if Self.isShortLandscape(geometry.size) {
                     shortLandscapeLayout(in: geometry)
+                        .transition(.identity)
                 } else if Self.isSideBySide(geometry.size) || Self.isTallRegular(geometry.size) {
                     // One layout either way up: turning keeps every part.
                     iPadLayout(in: geometry)
+                        .transition(.identity)
                 } else {
                     stackedLayout(in: geometry)
+                        .transition(.identity)
                 }
             }
         }
         .ignoresSafeArea()
         .overlay(alignment: .top) {
-            StatusToast(message: playerVM.playbackError ?? musicVideo.message, showsProgress: playerVM.playbackError == nil && (musicVideo.isSearching || musicVideo.isLoadingVideo),
-                        tint: playerVM.currentSong?.coverMenuTint)
-                .padding(.top, 44)
+            VStack(spacing: 8) {
+                StatusToast(message: playerVM.playbackError ?? musicVideo.message, showsProgress: playerVM.playbackError == nil && (musicVideo.isSearching || musicVideo.isLoadingVideo),
+                            tint: playerVM.currentSong?.coverMenuTint)
+                MissingCoverBanner(prompt: coverPrompt, isHidden: !playerVM.showPlayer)
+            }
+            .padding(.top, 44)
         }
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
             topOnTheRight = Self.isTopOnTheRight
@@ -97,16 +108,32 @@ struct PlayerView: View {
         }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(false)
-        .sheet(isPresented: $showQueueSheet) {
-            PlayerQueueSheet(playerVM: playerVM)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
         .sheet(item: $playlistPickerSong) { song in
             PlayerPlaylistPickerSheet(song: song)
         }
         .sheet(item: $videoPickerSong) { song in
             MusicVideoPickerSheet(song: song)
+        }
+        .sheet(item: Binding(
+            get: { playerVM.showPlayer ? coverPrompt.picker : nil },
+            set: { coverPrompt.picker = $0 }
+        )) { album in
+            AlbumCoverPicker(album: album)
+                .environmentObject(libraryVM)
+        }
+        // A mashup's cover touched: the clip of its voice's song, or its music's.
+        .confirmationDialog("Which Music Video?", isPresented: Binding(
+            get: { musicVideo.asksMashupClip != nil },
+            set: { if !$0 { musicVideo.asksMashupClip = nil } }
+        ), titleVisibility: .visible, presenting: musicVideo.asksMashupClip) { song in
+            if let origin = song.mashup {
+                if let vocals = MashupLibrary.song(of: origin, side: .vocals) {
+                    Button("Vocals: \(vocals.title)") { musicVideo.showMashupClip(.vocals, for: song) }
+                }
+                if let music = MashupLibrary.song(of: origin, side: .music) {
+                    Button("Music: \(music.title)") { musicVideo.showMashupClip(.music, for: song) }
+                }
+            }
         }
         .onChange(of: musicVideo.picksAnotherVideo) { _, picks in
             guard picks else { return }
@@ -128,7 +155,7 @@ struct PlayerView: View {
         }
         .onChange(of: isWideLayout) { updateVideoPlace() }
         .onChange(of: isShortLandscapeLayout) { updateVideoPlace() }
-        .onChange(of: playerVM.showLyrics, initial: true) { _, shows in
+        .onChange(of: playerVM.showsPanel, initial: true) { _, shows in
             updateVideoPlace()
             motion.isDimmed = shows
             updateStill()
@@ -168,7 +195,8 @@ struct PlayerView: View {
         let top = topSafePadding(from: geometry) + 20
         let bottom = max(16, insets.bottom + 4)
         let controlsWidth = min(max(geometry.size.width * 0.42, 320), 420)
-        let showsLyrics = playerVM.showLyrics
+        // The lyrics or Up Next.
+        let showsLyrics = playerVM.showsPanel
         // The cover stays on the phone's top half whichever way it turns:
         // with the top to the right, the sides swap.
         let mirrored = topOnTheRight
@@ -278,13 +306,13 @@ struct PlayerView: View {
                         .frame(maxHeight: showsLyrics ? 0 : .infinity)
                     ZStack(alignment: .top) {
                         if showsLyrics {
-                            LyricsView(playerVM: playerVM)
+                            // The lines keep their 28-point margins in
+                            // portrait; here they spread to the slider's
+                            // ends, or looked squeezed above it. Up Next's
+                            // rows line up with the slider too.
+                            PlayerPanelContent(playerVM: playerVM, lyricsReady: true, queueInset: 6, queueTop: 16, lyricsSpread: Self.landscapeLyricsSpread)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .clipped()
-                                // The lines keep their 28-point margins in
-                                // portrait; here they spread to the slider's
-                                // ends, or looked squeezed above it.
-                                .padding(.horizontal, -Self.landscapeLyricsSpread)
                                 .transition(.opacity)
                         } else {
                             VStack(spacing: 0) {
@@ -296,7 +324,9 @@ struct PlayerView: View {
                             .transition(.opacity.combined(with: .offset(y: -10)))
                         }
                     }
-                    playbackSection(compact: showsLyrics)
+                    // Beside Up Next, the slider makes way for one more
+                    // song: the list is short enough here.
+                    playbackSection(compact: showsLyrics, hidesSeek: seekFolded)
                         .padding(.horizontal, showsLyrics ? 4 : 24)
                     Spacer(minLength: 0)
                         .frame(maxHeight: showsLyrics ? 0 : .infinity)
@@ -314,6 +344,12 @@ struct PlayerView: View {
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
         .animation(.spring(duration: 0.5, bounce: 0.1), value: showsLyrics)
+        .onAppear { seekFolded = playerVM.showsQueue }
+        .onChange(of: playerVM.showsQueue) { _, shows in
+            // Its own transaction: only the slider and the room it leaves
+            // move, with the panel's spring.
+            withAnimation(.spring(duration: 0.5, bounce: 0.1)) { seekFolded = shows }
+        }
     }
 
     /// How far the cover's shadow reaches sideways (see `PathShadow`): the
@@ -430,13 +466,13 @@ struct PlayerView: View {
             // the cover (and a video landing on it) never moves.
             ZStack(alignment: .bottom) {
                 NativePlayerModeTransition(
-                    showsLyrics: playerVM.showLyrics,
+                    showsLyrics: playerVM.showsPanel,
                     contentID: PlayerModeContentID(
                         songID: playerVM.currentSong?.id,
                         previousSongID: playerVM.previousSongPreview?.id,
                         nextSongID: playerVM.nextSongPreview?.id,
                         isPlaying: playerVM.isPlaying,
-                        showsLyrics: playerVM.showLyrics,
+                        showsLyrics: playerVM.showsPanel,
                         lyricsSurfaceReady: lyricsSurfaceReady,
                         songTitle: playerVM.currentSong?.title,
                         hasLRC: playerVM.currentSongHasLRC,
@@ -503,7 +539,7 @@ struct PlayerView: View {
     /// title, except on a wide screen, where the large one stays in sight.
     private func updateVideoPlace() {
         // Sideways the video keeps its place beside the lyrics too.
-        musicVideo.isSuppressed = playerVM.showLyrics && !isWideLayout && !isShortLandscapeLayout
+        musicVideo.isSuppressed = playerVM.showsPanel && !isWideLayout && !isShortLandscapeLayout
     }
 
     /// Full-Screen Artwork on an iPhone, under the lyrics: the cover stays
@@ -535,7 +571,7 @@ struct PlayerView: View {
     /// bottom and the lyrics take the width between.
     private func iPadLayout(in geometry: GeometryProxy) -> some View {
         let size = geometry.size
-        let shows = playerVM.showLyrics
+        let shows = playerVM.showsPanel
         let metrics = iPadMetrics(for: size, in: geometry)
         // Drawn once at the largest size the screen allows, then only
         // scaled: nothing is redrawn as the iPad turns, a window is resized
@@ -550,13 +586,7 @@ struct PlayerView: View {
         let pagesCover = rendered * coverScale >= 240
         let anchor = coverAnchorSize(rendered * artworkScale)
 
-        let lyrics = Group {
-            if lyricsSurfaceReady || shows {
-                LyricsView(playerVM: playerVM)
-            } else {
-                Color.clear
-            }
-        }
+        let lyrics = PlayerPanelContent(playerVM: playerVM, lyricsReady: lyricsSurfaceReady || shows)
         let cover = FullscreenCoverPager(
             previousSong: playerVM.previousSongPreview,
             currentSong: playerVM.currentSong,
@@ -911,7 +941,7 @@ struct PlayerView: View {
                 artworkSize: artworkSize,
                 artworkScale: artworkScale,
                 allowsPaging: true,
-                resetID: playerVM.showLyrics ? 1 : 0,
+                resetID: playerVM.showsPanel ? 1 : 0,
                 transitionAnchors: transitionAnchors,
                 onPrevious: { playerVM.previousTrack() },
                 onNext: { playerVM.next() }
@@ -976,14 +1006,8 @@ struct PlayerView: View {
                     .padding(.horizontal, 24)
             }
 
-            Group {
-                if lyricsSurfaceReady || playerVM.showLyrics {
-                    LyricsView(playerVM: playerVM)
-                } else {
-                    Color.clear
-                }
-            }
-            .padding(.top, 10)
+            PlayerPanelContent(playerVM: playerVM, lyricsReady: lyricsSurfaceReady || playerVM.showsPanel)
+                .padding(.top, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
@@ -1062,7 +1086,7 @@ struct PlayerView: View {
 
     private func songText(titleFont: Font, artistFont: Font) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(playerVM.currentSong?.title ?? String(localized: "Not Playing"))
+            Text(playerVM.currentSong?.title.titleDisplay ?? String(localized: "Not Playing"))
                 .font(titleFont)
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -1070,7 +1094,7 @@ struct PlayerView: View {
             Button {
                 goToArtist()
             } label: {
-                Text(playerVM.currentSong?.artist ?? "")
+                Text(playerVM.currentSong?.artist.artistDisplay ?? "")
                     .font(artistFont)
                     .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
@@ -1098,7 +1122,7 @@ struct PlayerView: View {
     }
 
     private var foldsControls: Bool {
-        guard playerVM.showLyrics, showsVideoHeader else { return false }
+        guard playerVM.showsPanel, showsVideoHeader else { return false }
         let mode = MusicVideoCompactControls(rawValue: compactControls) ?? .fallback
         return mode.folds(aspect: musicVideo.aspect)
     }
@@ -1112,7 +1136,7 @@ struct PlayerView: View {
         static let foldGain = row + rowTop + lowerRow + lowerRowTop - foldedRow - foldedRowTop
     }
 
-    private func playbackSection(compact: Bool) -> some View {
+    private func playbackSection(compact: Bool, hidesSeek: Bool = false) -> some View {
         VStack(spacing: 0) {
             PlayerSeekSection(
                 playerService: playerVM.playerService,
@@ -1120,6 +1144,11 @@ struct PlayerView: View {
                 onSeek: { playerVM.seek(to: $0) }
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seekHeight = $0 }
+            // Folded away, it fades where it is (held by its foot) while
+            // what's above takes its room.
+            .frame(height: hidesSeek ? 0 : nil, alignment: .bottom)
+            .opacity(hidesSeek ? 0 : 1)
+            .allowsHitTesting(!hidesSeek)
 
             HStack(spacing: 0) {
                 if compact {
@@ -1195,10 +1224,11 @@ struct PlayerView: View {
     private var lyricsToggle: some View {
         playerToggleButton("quote.bubble", activeSymbol: "quote.bubble.fill", isActive: playerVM.showLyrics, label: "Lyrics") {
             // The line under the title grows into the lyrics, and their
-            // current line shrinks back into it as they close.
+            // current line shrinks back into it as they close. From Up
+            // Next, the header stays: the pages only cross-fade.
             if playerVM.showLyrics {
                 LyricPreviewFlight.shared.armReturn()
-            } else {
+            } else if !playerVM.showsQueue {
                 LyricPreviewFlight.shared.arm()
             }
             playerVM.showLyrics.toggle()
@@ -1207,8 +1237,10 @@ struct PlayerView: View {
     }
 
     private var queueToggle: some View {
-        playerToggleButton("list.bullet", activeSymbol: "list.bullet", isActive: showQueueSheet, label: "Up Next") {
-            showQueueSheet = true
+        // Where the lyrics go, under the same small header (as in Music).
+        playerToggleButton("list.bullet", activeSymbol: "list.bullet", isActive: playerVM.showsQueue, label: "Up Next") {
+            playerVM.showsQueue.toggle()
+            if playerVM.showsQueue { lyricsSurfaceReady = true }
         }
     }
 
@@ -1269,6 +1301,9 @@ struct PlayerView: View {
                     }
                     if currentArtist != nil {
                         Button("Go to Artist", systemImage: "music.microphone") { goToArtist() }
+                    }
+                    if MashupLibrary.canEdit(song) {
+                        Button("Open in Mashup", systemImage: "waveform.and.mic") { MashupLibrary.edit(song) }
                     }
                 }
                 Section {
@@ -1370,58 +1405,183 @@ struct PlayerView: View {
     }
 }
 
-/// "Add to Playlist" sheet (player, mini player). Creating a playlist happens
-/// inline so it works while the player is covering the app.
+/// What the "Add to Playlist" sheet adds: a song, or an album's or a
+/// playlist's songs.
+struct PlaylistPickTarget: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artwork: ArtworkSource?
+    let songs: [Song]
+    /// The playlist the songs come from: not offered.
+    var excluding: UUID?
+
+    static func song(_ song: Song) -> PlaylistPickTarget {
+        PlaylistPickTarget(id: "song-\(song.id)", title: song.title.titleDisplay, subtitle: song.artist.artistDisplay,
+                           artwork: song.artworkSource, songs: [song])
+    }
+
+    static func album(_ album: Album) -> PlaylistPickTarget {
+        PlaylistPickTarget(id: "album-\(album.id)", title: album.title.titleDisplay, subtitle: album.artist.artistDisplay,
+                           artwork: album.artworkSource, songs: album.songs)
+    }
+
+    @MainActor static func playlist(_ playlist: Playlist, in libraryVM: LibraryViewModel) -> PlaylistPickTarget {
+        let songs = libraryVM.songs(in: playlist)
+        return PlaylistPickTarget(id: "playlist-\(playlist.id)", title: playlist.name,
+                                  subtitle: songs.isEmpty ? String(localized: "No Songs") : String(localized: "\(songs.count) songs"),
+                                  artwork: libraryVM.playlistArtwork(playlist), songs: songs, excluding: playlist.id)
+    }
+}
+
+/// "Add to Playlist" for one song (player, mini player, song menus).
 struct PlayerPlaylistPickerSheet: View {
     let song: Song
-    @EnvironmentObject private var libraryVM: LibraryViewModel
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        PlaylistPickerSheet(target: .song(song))
+    }
+}
+
+/// "Add to Playlist" sheet: every playlist, ticked when it holds the song
+/// (or all of an album's), half-ticked when it holds some of them.
+/// Ticking and unticking are only applied with the check button, so a song
+/// moves from one playlist to another in one go. Creating a playlist
+/// happens inline so it works while the player is covering the app.
+struct PlaylistPickerSheet: View {
+    let target: PlaylistPickTarget
+    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @Environment(\.dismiss) private var dismiss
+    /// The playlists ticked now; `nil` until read from the library.
+    @State private var ticked: Set<UUID>?
+
+    private var playlists: [Playlist] {
+        libraryVM.editablePlaylists.filter { $0.id != target.excluding }
+    }
+
+    private var songIDs: Set<UUID> { Set(target.songs.map(\.id)) }
+
+    /// Playlists holding every song.
+    private var holding: Set<UUID> {
+        let ids = songIDs
+        guard !ids.isEmpty else { return [] }
+        return Set(playlists.filter { ids.isSubset(of: $0.songs) }.map(\.id))
+    }
+
+    /// Playlists holding some of the songs, not all.
+    private var holdingSome: Set<UUID> {
+        let ids = songIDs
+        return Set(playlists.filter { !ids.isDisjoint(with: $0.songs) && !ids.isSubset(of: $0.songs) }.map(\.id))
+    }
+
+    private var selection: Set<UUID> { ticked ?? holding }
+
+    var body: some View {
+        let some = holdingSome
         NavigationStack {
             List {
-                NavigationLink {
-                    PlaylistEditorView(request: PlaylistEditorRequest(playlistID: nil, song: song), isPushed: true) {
-                        dismiss()
+                Section {
+                    HStack(spacing: 12) {
+                        ArtworkImage(source: target.artwork, cornerRadius: 6, points: 56)
+                            .frame(width: 56, height: 56)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(target.title)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text(target.subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                } label: {
-                    Label("New Playlist…", systemImage: "plus")
+                    .accessibilityElement(children: .combine)
                 }
 
-                if !libraryVM.editablePlaylists.isEmpty {
-                    Section {
-                        ForEach(libraryVM.editablePlaylists) { playlist in
-                            let contains = playlist.songs.contains(song.id)
-                            Button {
-                                libraryVM.addToPlaylist(songId: song.id, playlistId: playlist.id)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ArtworkImage(source: libraryVM.playlistArtwork(playlist), cornerRadius: 5, points: 44, placeholderSymbol: "music.note.list")
-                                        .frame(width: 44, height: 44)
-                                    Text(playlist.name)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if contains {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(.tint)
-                                    }
-                                }
-                            }
-                            .disabled(contains)
+                Section {
+                    NavigationLink {
+                        PlaylistEditorView(request: PlaylistEditorRequest(playlistID: nil, songs: target.songs), isPushed: true) {
+                            apply()
+                            dismiss()
                         }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus")
+                                .font(.title3.weight(.medium))
+                                .frame(width: 48, height: 48)
+                                .background(.quaternary, in: .rect(cornerRadius: 6))
+                            Text("New Playlist…")
+                        }
+                        .foregroundStyle(.primary)
+                    }
+
+                    ForEach(playlists) { playlist in
+                        let isTicked = selection.contains(playlist.id)
+                        // A playlist holding part of the songs says so; a
+                        // tap ticks it (the rest is added), another leaves
+                        // it as it was.
+                        let isPartial = !isTicked && some.contains(playlist.id)
+                        Button {
+                            var next = selection
+                            if isTicked { next.remove(playlist.id) } else { next.insert(playlist.id) }
+                            ticked = next
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkImage(source: libraryVM.playlistArtwork(playlist), cornerRadius: 6, points: 48, placeholderSymbol: "music.note.list")
+                                    .frame(width: 48, height: 48)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.name)
+                                        .lineLimit(1)
+                                    (playlist.songs.isEmpty ? Text("No Songs") : Text("\(playlist.songs.count) songs"))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: isTicked ? "checkmark.circle.fill" : isPartial ? "minus.circle.fill" : "circle")
+                                    .font(.title2)
+                                    .foregroundStyle(isTicked || isPartial ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                            .foregroundStyle(.primary)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isTicked ? .isSelected : [])
                     }
                 }
             }
+            .sensoryFeedback(.selection, trigger: ticked)
             .navigationTitle("Add to Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { dismiss() }
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") {
+                        apply()
+                        dismiss()
+                    }
+                    .disabled(ticked == nil || ticked == holding)
+                }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Adds the songs where they were ticked (only those missing), takes
+    /// them out where they were unticked.
+    private func apply() {
+        guard let ticked else { return }
+        let before = holding
+        for id in ticked.subtracting(before) {
+            let held = libraryVM.editablePlaylists.first { $0.id == id }.map { Set($0.songs) } ?? []
+            for song in target.songs where !held.contains(song.id) {
+                libraryVM.addToPlaylist(songId: song.id, playlistId: id)
+            }
+        }
+        for id in before.subtracting(ticked) {
+            for song in target.songs { libraryVM.removeFromPlaylist(songId: song.id, playlistId: id) }
+        }
     }
 }
 
@@ -1885,6 +2045,12 @@ private final class NativePlayerModeTransitionController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // Built while the phone turns (each layout has its own), its pages'
+        // default dark backgrounds faded out over the turn as a block.
+        UIView.performWithoutAnimation { setUp() }
+    }
+
+    private func setUp() {
         view.backgroundColor = .clear
 
         coverBottom = install(coverController)
@@ -3069,6 +3235,12 @@ struct FullscreenCoverPager: UIViewControllerRepresentable {
         }
 
         private func ensurePageControllerCount(_ count: Int) {
+            // Built inside an animation (a turn), a page faded its default
+            // dark background out and grew into its scale.
+            UIView.performWithoutAnimation { addPageControllers(upTo: count) }
+        }
+
+        private func addPageControllers(upTo count: Int) {
             while pageControllers.count < count {
                 let controller = UIHostingController(rootView: AnyView(FullscreenCoverPage(song: nil, artworkSize: 240)))
                 // Centered on the page, not on its safe area (see the cover
@@ -4026,6 +4198,14 @@ private struct MusicVideoMenu: ViewModifier {
             if let song, musicVideo.isWanted(for: song) {
                 Button("Show Cover", systemImage: "photo") {
                     MusicVideoPlayer.shared.toggle(for: song)
+                }
+                // A mashup: the clip of its other song.
+                if let side = musicVideo.otherMashupSide(of: song) {
+                    if side == .vocals {
+                        Button("Vocals’ Video", systemImage: "music.mic") { MusicVideoPlayer.shared.showMashupClip(.vocals, for: song) }
+                    } else {
+                        Button("Music’s Video", systemImage: "music.note") { MusicVideoPlayer.shared.showMashupClip(.music, for: song) }
+                    }
                 }
                 Button("Wrong Video?", systemImage: "rectangle.stack.badge.play") {
                     MusicVideoPlayer.shared.picksAnotherVideo = true

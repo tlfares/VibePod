@@ -9,6 +9,9 @@ import SwiftUI
 @MainActor
 enum YearInMusic {
     static let earlyKey = "yearInMusicEarly"
+    /// The year whose Home banner was hidden: the next December's shows
+    /// again. Undone at the bottom of Stats.
+    static let hiddenYearKey = "yearInMusicHiddenYear"
 
     /// The year to tell, or nil out of season. In season it's December's
     /// year (still last year's on January 1st); early, the year so far
@@ -440,12 +443,28 @@ final class StorySnippets {
 
 // MARK: - Home banner
 
-/// The colored band under the home suggestions that opens the story.
+/// The colored band under the home suggestions that opens the story. Its
+/// colors follow the accent: the playing cover's with Infused, else the
+/// accent's own.
 struct YearInMusicBanner: View {
     let year: Int
     let action: () -> Void
 
-    private static let cornerRadius: CGFloat = 22
+    static let cornerRadius: CGFloat = 22
+    @AppTintSelection private var appTint
+    /// The cover's from the first frame, not faded in after.
+    @State private var cover: ArtworkSource? = MusicPlayerService.shared.currentSong?.artworkSource
+
+    private var palette: YearBannerPalette {
+        switch appTint {
+        case .infused: .cover(cover)
+        case .blue: .blue
+        case .purple: .purple
+        case .green: .green
+        case .gray: .graphite
+        case .red, .orange, .yellow: .warm
+        }
+    }
 
     var body: some View {
         Button(action: action) {
@@ -476,17 +495,145 @@ struct YearInMusicBanner: View {
                 MeshGradient(width: 3, height: 2, points: [
                     [0, 0], [0.5, 0], [1, 0],
                     [0, 1], [0.55, 1], [1, 1]
-                ], colors: [
-                    Color(red: 0.98, green: 0.24, blue: 0.42), Color(red: 0.96, green: 0.42, blue: 0.22), Color(red: 0.99, green: 0.66, blue: 0.24),
-                    Color(red: 0.55, green: 0.2, blue: 0.86), Color(red: 0.86, green: 0.2, blue: 0.56), Color(red: 0.98, green: 0.36, blue: 0.3)
-                ])
+                ], colors: palette.colors)
             }
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
             .overlay { GlassRim(cornerRadius: Self.cornerRadius, intensity: 1.5) }
-            .shadow(color: Color(red: 0.9, green: 0.25, blue: 0.4).opacity(0.3), radius: 14, y: 6)
+            .shadow(color: palette.shadow.opacity(0.3), radius: 14, y: 6)
             .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+            .animation(.smooth(duration: 0.8), value: palette)
         }
         .buttonStyle(PressScaleStyle())
+        .onReceive(MusicPlayerService.shared.$currentSong.removeDuplicates { $0?.id == $1?.id }.dropFirst()) { song in
+            cover = song?.artworkSource
+        }
+    }
+}
+
+/// The banner's six mesh colors (top row, then bottom) and its shadow.
+/// Each accent has a band drawn for it; a cover's is built the same way
+/// from its hue, so it looks as designed.
+struct YearBannerPalette: Equatable {
+    let colors: [Color]
+    let shadow: Color
+
+    /// Pink, red, orange and gold over violet: red, orange and yellow, and
+    /// a cover without artwork.
+    static let warm = YearBannerPalette(colors: [
+        Color(red: 0.98, green: 0.24, blue: 0.42), Color(red: 0.96, green: 0.42, blue: 0.22), Color(red: 0.99, green: 0.66, blue: 0.24),
+        Color(red: 0.55, green: 0.2, blue: 0.86), Color(red: 0.86, green: 0.2, blue: 0.56), Color(red: 0.98, green: 0.36, blue: 0.3)
+    ], shadow: Color(red: 0.9, green: 0.25, blue: 0.4))
+
+    /// Blue to sky over violet.
+    static let blue = YearBannerPalette(colors: [
+        Color(red: 0.22, green: 0.46, blue: 1.0), Color(red: 0.24, green: 0.62, blue: 1.0), Color(red: 0.36, green: 0.80, blue: 1.0),
+        Color(red: 0.50, green: 0.26, blue: 0.94), Color(red: 0.34, green: 0.30, blue: 0.98), Color(red: 0.22, green: 0.54, blue: 1.0)
+    ], shadow: Color(red: 0.25, green: 0.4, blue: 0.95))
+
+    /// Violet to pink over indigo.
+    static let purple = YearBannerPalette(colors: [
+        Color(red: 0.60, green: 0.34, blue: 1.0), Color(red: 0.80, green: 0.36, blue: 0.96), Color(red: 0.98, green: 0.44, blue: 0.74),
+        Color(red: 0.30, green: 0.24, blue: 0.88), Color(red: 0.52, green: 0.24, blue: 0.92), Color(red: 0.88, green: 0.30, blue: 0.72)
+    ], shadow: Color(red: 0.6, green: 0.3, blue: 0.95))
+
+    /// Emerald to lime over deep teal.
+    static let green = YearBannerPalette(colors: [
+        Color(red: 0.10, green: 0.70, blue: 0.48), Color(red: 0.24, green: 0.80, blue: 0.52), Color(red: 0.58, green: 0.84, blue: 0.34),
+        Color(red: 0.04, green: 0.44, blue: 0.58), Color(red: 0.05, green: 0.58, blue: 0.58), Color(red: 0.16, green: 0.72, blue: 0.44)
+    ], shadow: Color(red: 0.1, green: 0.6, blue: 0.45))
+
+    /// Graphite to silver: Gray, and grey covers.
+    static let graphite = YearBannerPalette(colors: [
+        Color(red: 0.34, green: 0.36, blue: 0.42), Color(red: 0.48, green: 0.50, blue: 0.56), Color(red: 0.62, green: 0.64, blue: 0.70),
+        Color(red: 0.18, green: 0.19, blue: 0.24), Color(red: 0.28, green: 0.30, blue: 0.36), Color(red: 0.44, green: 0.46, blue: 0.52)
+    ], shadow: Color(white: 0.3))
+
+    /// The playing cover's band: warm with nothing playing or no artwork,
+    /// graphite for a grey cover.
+    static func cover(_ source: ArtworkSource?) -> YearBannerPalette {
+        guard let source else { return .warm }
+        let accent = Song.accentUIColor(for: source)
+        // No artwork: the album color behind it is plain black.
+        if accent == .black { return .warm }
+        var hue = CGFloat(0), saturation = CGFloat(0), brightness = CGFloat(0), alpha = CGFloat(0)
+        accent.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        guard saturation >= 0.12 else { return .graphite }
+        return cover(hue: Double(hue))
+    }
+
+    /// Built like the drawn bands: the cover's hue top-left, a neighbor that
+    /// pairs well with it top-right, a deeper one bottom-left.
+    static func cover(hue raw: Double) -> YearBannerPalette {
+        let h = settle(raw)
+        let (partnerOffset, deepOffset) = offsets(near: h)
+        let partner = h + partnerOffset
+        let deep = h + deepOffset
+        func color(_ hue: Double, top: Bool) -> Color {
+            let hue = (hue.truncatingRemainder(dividingBy: 1) + 1).truncatingRemainder(dividingBy: 1)
+            return Color(
+                hue: hue,
+                saturation: min(saturation(hue) * (top ? 1 : 1.05), 0.9),
+                brightness: brightness(hue) * (top ? 1 : 0.88)
+            )
+        }
+        return YearBannerPalette(colors: [
+            color(h, top: true), color(mix(h, partner, 0.5), top: true), color(partner, top: true),
+            color(deep, top: false), color(mix(h, deep, 0.5), top: false), color(mix(h, partner, 0.3), top: false)
+        ], shadow: color(h, top: true))
+    }
+
+    /// Yellow-greens look sickly under white text: they lean to gold or green.
+    private static func settle(_ h: Double) -> Double {
+        switch h {
+        case 0.14..<0.2: 0.12 + (h - 0.14) / 0.06 * 0.015
+        case 0.2..<0.27: 0.3 + (h - 0.2) / 0.07 * 0.03
+        default: h
+        }
+    }
+
+    /// (partner, deep corner) offsets of the nearest hue family. Nearest,
+    /// not blended: families that turn opposite ways would blend to a flat
+    /// band of one color.
+    private static func offsets(near h: Double) -> (Double, Double) {
+        let families: [(hue: Double, partner: Double, deep: Double)] = [
+            (0.0, 0.1, -0.14),     // red: orange, magenta
+            (0.05, 0.07, -0.1),    // orange: gold, red
+            (0.11, -0.07, -0.15),  // gold: orange, red
+            (0.32, 0.12, 0.22),    // green: teal, blue
+            (0.44, 0.12, -0.08),   // teal: blue, green
+            (0.54, 0.09, 0.18),    // cyan: blue, violet
+            (0.615, -0.065, 0.11), // blue: sky, violet
+            (0.73, 0.175, -0.05),  // violet: pink, indigo
+            (0.83, 0.12, -0.1),    // magenta: pink-red, violet
+            (0.92, 0.12, -0.14),   // pink: orange-red, violet
+            (1.0, 0.1, -0.14)
+        ]
+        let nearest = families.min { abs($0.hue - h) < abs($1.hue - h) } ?? families[0]
+        return (nearest.partner, nearest.deep)
+    }
+
+    /// From `a` toward `b` by `t`, the short way round the wheel.
+    private static func mix(_ a: Double, _ b: Double, _ t: Double) -> Double {
+        var d = b - a
+        if d > 0.5 { d -= 1 } else if d < -0.5 { d += 1 }
+        return a + d * t
+    }
+
+    private static func interpolate(_ anchors: [(Double, Double)], at h: Double) -> Double {
+        for i in 0..<(anchors.count - 1) where h >= anchors[i].0 && h <= anchors[i + 1].0 {
+            let t = (h - anchors[i].0) / (anchors[i + 1].0 - anchors[i].0)
+            return anchors[i].1 + (anchors[i + 1].1 - anchors[i].1) * t
+        }
+        return anchors.last?.1 ?? 0.9
+    }
+
+    /// Greens and cyans glare at the brightness reds and blues need.
+    private static func brightness(_ h: Double) -> Double {
+        interpolate([(0.0, 0.97), (0.1, 0.97), (0.14, 0.93), (0.3, 0.68), (0.4, 0.68), (0.47, 0.72), (0.55, 0.86), (0.62, 0.98), (0.75, 0.95), (0.85, 0.95), (1.0, 0.97)], at: h)
+    }
+
+    private static func saturation(_ h: Double) -> Double {
+        interpolate([(0.0, 0.76), (0.12, 0.76), (0.3, 0.84), (0.5, 0.86), (0.62, 0.78), (0.75, 0.68), (0.88, 0.74), (1.0, 0.76)], at: h)
     }
 }
 

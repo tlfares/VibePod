@@ -666,6 +666,7 @@ struct VibePodCommands: Commands {
                 .keyboardShortcut("n")
             Button("New Autolist…") { AppModel.shared.libraryVM.requestNewAutolist() }
                 .keyboardShortcut("n", modifiers: [.command, .option])
+            Button("Match Spotify Playlist…") { AppModel.shared.libraryVM.requestSpotifyMatch() }
             Divider()
             Button("Import Files…") { router?.importer = .audio }
                 .keyboardShortcut("o")
@@ -768,6 +769,7 @@ private struct PlaybackMenu: View {
             .disabled(!state.isPlayerOpen)
         Button("Now Playing") {
             playerVM.showLyrics = false
+            playerVM.showsQueue = false
             playerVM.showPlayer = true
         }
         .keyboardShortcut("p", modifiers: [.command, .shift])

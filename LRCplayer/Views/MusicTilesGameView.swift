@@ -1327,7 +1327,7 @@ struct MusicTilesGameView: View {
                 Text(game.song.title)
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.white)
-                Text(game.song.artist)
+                Text(game.song.artist.artistDisplay)
                     .font(.system(size: 17))
                     .foregroundStyle(.white.opacity(0.6))
             }
@@ -1687,14 +1687,63 @@ struct MusicTilesPickerView: View {
     }
     @State private var query = ""
     @State private var path = NavigationPath()
+    @State private var cache = Cache()
     @EnvironmentObject private var libraryVM: LibraryViewModel
 
     private var difficulty: MusicTilesDifficulty { MusicTilesDifficulty(rawValue: difficultyRawValue) ?? .normal }
 
+    /// The artists and suggestions, sorted once for the songs given rather
+    /// than each time the page is drawn.
+    private final class Cache {
+        var artistsKey: SongsKey?
+        var artists: [Artist] = []
+        var suggestionsKey: SongsKey?
+        var suggestionsRecent: String?
+        var suggestions: [Song] = []
+        var playlistsKey: SongsKey?
+        var playlistsSource: [Playlist] = []
+        var playlists: [Playlist] = []
+    }
+
+    /// Stands for the songs: how many, the first and the last.
+    private struct SongsKey: Equatable {
+        var count: Int
+        var first: UUID?
+        var last: UUID?
+    }
+
+    private var songsKey: SongsKey { SongsKey(count: songs.count, first: songs.first?.id, last: songs.last?.id) }
+
+    private var cachedArtists: [Artist] {
+        let key = songsKey
+        if cache.artistsKey != key {
+            cache.artists = artists
+            cache.artistsKey = key
+        }
+        return cache.artists
+    }
+
+    private var cachedSuggestions: [Song] {
+        let key = songsKey
+        if cache.suggestionsKey != key || cache.suggestionsRecent != recentRaw {
+            cache.suggestions = suggestedSongs
+            cache.suggestionsKey = key
+            cache.suggestionsRecent = recentRaw
+        }
+        return cache.suggestions
+    }
+
     /// Playlists with at least one playable song.
     private var playlists: [Playlist] {
-        let playable = Set(songs.map(\.id))
-        return libraryVM.playlists.filter { $0.songs.contains(where: playable.contains) }
+        let key = songsKey
+        let all = libraryVM.playlists
+        if cache.playlistsKey != key || cache.playlistsSource != all {
+            let playable = Set(songs.map(\.id))
+            cache.playlists = all.filter { $0.songs.contains(where: playable.contains) }
+            cache.playlistsKey = key
+            cache.playlistsSource = all
+        }
+        return cache.playlists
     }
 
     /// The artists with the most playable songs first.
@@ -1744,7 +1793,7 @@ struct MusicTilesPickerView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             if showsDifficulty { difficultyPicker }
-                            let recent = suggestedSongs
+                            let recent = cachedSuggestions
                             if !recent.isEmpty {
                                 Text("Suggestions")
                                     .font(.title2.bold())
@@ -1773,7 +1822,7 @@ struct MusicTilesPickerView: View {
                                 .padding(.top, 28)
                                 .padding(.bottom, 12)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 14)], spacing: 14) {
-                                ForEach(artists) { artist in
+                                ForEach(cachedArtists) { artist in
                                     NavigationLink(value: artist) {
                                         ArtistCard(artist: artist)
                                     }
@@ -1786,10 +1835,13 @@ struct MusicTilesPickerView: View {
                     }
                     .scrollDismissesKeyboard(.immediately)
                 } else {
+                    let results = results
                     List(results) { song in
-                        MusicTilesSongRow(song: song, difficulty: difficulty) { onStart(song, difficulty) }
+                        MusicTilesSongRow(song: song, difficulty: difficulty, isFirst: song.id == results.first?.id) { onStart(song, difficulty) }
                     }
                     .listStyle(.plain)
+                    // On the sheet's own background, like the page above.
+                    .scrollContentBackground(.hidden)
                     .scrollDismissesKeyboard(.immediately)
                     .overlay {
                         if results.isEmpty { ContentUnavailableView.search(text: query) }
@@ -1810,10 +1862,12 @@ struct MusicTilesPickerView: View {
             .navigationDestination(for: UUID.self) { id in
                 if let playlist = libraryVM.playlist(withID: id) {
                     let byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                    List(playlist.songs.compactMap { byID[$0] }) { song in
-                        MusicTilesSongRow(song: song, difficulty: difficulty) { onStart(song, difficulty) }
+                    let rows = playlist.songs.compactMap { byID[$0] }
+                    List(rows) { song in
+                        MusicTilesSongRow(song: song, difficulty: difficulty, isFirst: song.id == rows.first?.id) { onStart(song, difficulty) }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                     .navigationTitle(playlist.name)
                 }
             }
@@ -1876,6 +1930,7 @@ private struct MusicTilesArtistPage: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
             .animation(.smooth(duration: 0.25), value: centered)
         }
@@ -1897,7 +1952,7 @@ private struct MusicTilesRecentCard: View {
                 ArtworkImage(source: song.artworkSource, points: 56)
                     .frame(width: 56, height: 56)
                     .clipped()
-                Text(song.title)
+                Text(song.title.titleDisplay)
                     .font(.footnote.weight(.semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -1923,6 +1978,7 @@ private struct MusicTilesRecentCard: View {
 private struct MusicTilesSongRow: View {
     let song: Song
     let difficulty: MusicTilesDifficulty
+    var isFirst = false
     let action: () -> Void
 
     var body: some View {
@@ -1932,8 +1988,8 @@ private struct MusicTilesSongRow: View {
                     .frame(width: 48, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title).foregroundStyle(.primary)
-                    Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
+                    Text(song.title.titleDisplay).foregroundStyle(.primary)
+                    Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 8)
@@ -1948,6 +2004,9 @@ private struct MusicTilesSongRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+        // No line above the first row; the ones between rows stay.
+        .listRowSeparator(isFirst ? .hidden : .automatic, edges: .top)
     }
 }
 

@@ -338,7 +338,7 @@ struct WhatSongIsThatGameView: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.green)
                         } else {
-                            Text("Nope — \(song.title) by \(song.artist)")
+                            Text("Nope — \(song.title.titleDisplay) by \(song.artist.artistDisplay)")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.6))
                                 .multilineTextAlignment(.center)
@@ -491,7 +491,7 @@ struct WhatSongIsThatGameView: View {
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(choiceTextColor(revealed: revealed, selected: isSelected, correct: isCorrectChoice))
                         .lineLimit(1)
-                    Text(choice.artist)
+                    Text(choice.artist.artistDisplay)
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
@@ -954,10 +954,10 @@ struct WhoSingsGameView: View {
             Group {
                 if revealed {
                     VStack(spacing: 2) {
-                        Text(game.isCorrect ? "Correct!" : "It's \(q.artist)")
+                        Text(game.isCorrect ? "Correct!" : "It's \(q.artist.artistDisplay)")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(game.isCorrect ? .green : .white)
-                        Text(q.song.title)
+                        Text(q.song.title.titleDisplay)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(1)

@@ -38,11 +38,7 @@ struct Album: Identifiable, Hashable {
     var artworkSource: ArtworkSource? { songs.first?.artworkSource }
 
     var formattedDuration: String {
-        let minutes = Int(duration) / 60
-        if minutes >= 60 {
-            return String(localized: "\(minutes / 60) hr \(minutes % 60) min")
-        }
-        return String(localized: "\(minutes) min")
+        ListDuration.text(duration)
     }
 
     static func == (lhs: Album, rhs: Album) -> Bool {
@@ -129,6 +125,8 @@ struct LibraryIndex {
     init() {}
 
     init(songs: [Song]) {
+        // Mashups have their playlist; they're no artist's or album's.
+        let songs = songs.filter { $0.mashup == nil }
         var singles: [Album] = []
         var byName: [String: [Song]] = [:]
         for song in songs {
@@ -296,5 +294,21 @@ enum ArtistMerges {
         store.withLock { [merges] in $0 = merges }
         UserDefaults.standard.set(merges, forKey: key)
         NotificationCenter.default.post(name: didChange, object: nil)
+    }
+}
+
+/// A list's total length: "1 h 12 min", "43 min", and seconds under a minute,
+/// never "0 min".
+enum ListDuration {
+    static func text(_ seconds: TimeInterval) -> String {
+        let total = Int(max(0, seconds))
+        let minutes = total / 60
+        if minutes >= 60 { return String(localized: "\(minutes / 60) hr \(minutes % 60) min") }
+        guard minutes > 0 else { return String(localized: "\(total) s") }
+        return String(localized: "\(minutes) min")
+    }
+
+    static func text(of songs: [Song]) -> String {
+        text(songs.reduce(0) { $0 + max(0, $1.duration) })
     }
 }

@@ -72,6 +72,10 @@
 		55798C4608EF30D4591F1A79 /* AppRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248DB17F2AA12DF3AE1CC0F9 /* AppRouter.swift */; };
 		55B92420DFBE74093F816070 /* LRCplayerWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C7967F02FA65922620A5BC0C /* LRCplayerWidget.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		59BD66B48D0FD2B4F641BE76 /* GamesMenuViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D7902595ECD7D863BDC504F /* GamesMenuViews.swift */; };
+		E6B0B6E28FAE27AFC6B5442E /* MashupClip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E184C54C712B556243F75C /* MashupClip.swift */; };
+		704B00121D192536914E2F88 /* MissingCoverPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = C708CF3696608028ECB3A703 /* MissingCoverPrompt.swift */; };
+		5AE66DD2E2FF7781E2F2D049 /* MashupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F889AA9C7DBD9FC86D2E1732 /* MashupView.swift */; };
+		DB5F5CCD9870667B986CCB1A /* MashupLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 261D11F91696FB036FFB7FC6 /* MashupLibrary.swift */; };
 		5AE99ABD21FC47D3AC8D3D5F /* AssistantParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DFB2809A1114F96851FF35F /* AssistantParser.swift */; };
 		614FF3F110234909B11C77F1 /* DemucsSpectrogram.swift in Sources */ = {isa = PBXBuildFile; fileRef = B116364994BB4A73B26F5848 /* DemucsSpectrogram.swift */; };
 		61BAF5F98415ECD8F7421F63 /* LibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31204BD48221895072D3906 /* LibraryService.swift */; };
@@ -240,6 +244,10 @@
 		7846A78DC54548F58C2401AE /* AssistantVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantVoice.swift; sourceTree = "<group>"; };
 		7C4E93B1F2A6D8E0C3579B1A4F /* PlayerQueueSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerQueueSheet.swift; sourceTree = "<group>"; };
 		7D7902595ECD7D863BDC504F /* GamesMenuViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamesMenuViews.swift; sourceTree = "<group>"; };
+		55E184C54C712B556243F75C /* MashupClip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MashupClip.swift; sourceTree = "<group>"; };
+		C708CF3696608028ECB3A703 /* MissingCoverPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MissingCoverPrompt.swift; sourceTree = "<group>"; };
+		261D11F91696FB036FFB7FC6 /* MashupLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MashupLibrary.swift; sourceTree = "<group>"; };
+		F889AA9C7DBD9FC86D2E1732 /* MashupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MashupView.swift; sourceTree = "<group>"; };
 		7E11E5000000000000000002 /* MusicTilesGameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTilesGameView.swift; sourceTree = "<group>"; };
 		7EC5FB59871BC7610E787D85 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		8063AEAB41227F736EB69FD5 /* LibraryComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryComponents.swift; sourceTree = "<group>"; };
@@ -337,6 +345,10 @@
 				CFCA36AB6A8841BF92C4DC55 /* PlaylistFilterRow.swift */,
 				8483CB1A8C575329E9403DAD /* IndexedSongTable.swift */,
 				7D7902595ECD7D863BDC504F /* GamesMenuViews.swift */,
+				55E184C54C712B556243F75C /* MashupClip.swift */,
+				C708CF3696608028ECB3A703 /* MissingCoverPrompt.swift */,
+				261D11F91696FB036FFB7FC6 /* MashupLibrary.swift */,
+				F889AA9C7DBD9FC86D2E1732 /* MashupView.swift */,
 				274BC60F85C05DE314D69BA9 /* ArtistAvatar.swift */,
 				E7C41A2B9D3F4E5A8B6C1D22 /* ArtistDetailView.swift */,
 				B11DA871932E67279AFA2029 /* AlbumDetailView.swift */,
@@ -635,6 +647,10 @@
 				65DFAA4CAE5D43B3846FF21E /* PlaylistFilterRow.swift in Sources */,
 				04C416E24921EB86102EC794 /* IndexedSongTable.swift in Sources */,
 				59BD66B48D0FD2B4F641BE76 /* GamesMenuViews.swift in Sources */,
+				E6B0B6E28FAE27AFC6B5442E /* MashupClip.swift in Sources */,
+				704B00121D192536914E2F88 /* MissingCoverPrompt.swift in Sources */,
+				DB5F5CCD9870667B986CCB1A /* MashupLibrary.swift in Sources */,
+				5AE66DD2E2FF7781E2F2D049 /* MashupView.swift in Sources */,
 				B1B74289CA5268411B6B8C23 /* ArtistAvatar.swift in Sources */,
 				7552C4B2778013EB425C6DEC /* AlbumDetailView.swift in Sources */,
 				55798C4608EF30D4591F1A79 /* AppRouter.swift in Sources */,

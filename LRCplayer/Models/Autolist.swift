@@ -344,7 +344,8 @@ enum AutolistEngine {
 
     static func songIDs(for rules: AutolistRules, in songs: [Song], history: HistoryCounts, now: Date = Date()) -> [UUID] {
         let filters = Filters(rules)
-        let candidates = songs.filter(filters.matches)
+        // Mashups stay in their own playlist.
+        let candidates = songs.filter { $0.mashup == nil && filters.matches($0) }
         var picked: [Song]
 
         switch rules.selection {

@@ -58,7 +58,9 @@ final class MusicPlayerService: NSObject, ObservableObject {
     private var nowPlayingInfo: [String: Any] = [:]
     private var lastWidgetSongID: UUID?
     private var lastWidgetIsPlaying: Bool?
-    private let widgetQueue = DispatchQueue(label: "com.fares.lrc.player.widget", qos: .utility)
+    /// Coalesces the widget writes of a scrub into one.
+    private var widgetPositionWork: DispatchWorkItem?
+    private let widgetQueue = DispatchQueue(label: "com.fares.lrc.player.widget", qos: .userInitiated)
 
     /// Exact playback position, read straight from the player.
     var preciseCurrentTime: TimeInterval {
@@ -203,13 +205,20 @@ final class MusicPlayerService: NSObject, ObservableObject {
 
     // MARK: - Widget
 
-    func updateWidgetState() {
+    /// `positionChanged` after a seek: the widget's progress bar runs from
+    /// the position written here.
+    func updateWidgetState(positionChanged: Bool = false) {
         let song = currentSong
         let playing = song != nil && isPlaying
         let songChanged = song?.id != lastWidgetSongID
-        guard songChanged || playing != lastWidgetIsPlaying else { return }
+        guard songChanged || playing != lastWidgetIsPlaying || positionChanged else { return }
         lastWidgetSongID = song?.id
         lastWidgetIsPlaying = playing
+        widgetPositionWork?.cancel()
+        widgetPositionWork = nil
+        let anchor = Date().timeIntervalSince1970
+        let length = duration > 0 ? duration : (song?.duration ?? 0)
+        let elapsed = song == nil ? nil : min(max(preciseCurrentTime, 0), length > 0 ? length : .greatestFiniteMagnitude)
 
         let title = song?.title ?? "VibePod"
         let artist = song?.artist ?? String(localized: "Nothing playing")
@@ -218,13 +227,23 @@ final class MusicPlayerService: NSObject, ObservableObject {
         // Artwork downsampling and file writes stay off the main thread.
         widgetQueue.async {
             let artwork: Data?
-            if song == nil {
-                artwork = nil
-            } else if songChanged {
-                artwork = artworkData.flatMap { ArtworkImageCache.downsample($0, maxPixelSize: 240) }?
-                    .jpegData(compressionQuality: 0.7)
+            let colors: [[Double]]?
+            if let song, songChanged {
+                // Sharp at the medium widget's size (about 140 points).
+                artwork = artworkData.flatMap { ArtworkImageCache.downsample($0, maxPixelSize: 440) }?
+                    .jpegData(compressionQuality: 0.8)
+                colors = Song.playerArtworkUIColors(for: song.artworkSource).map { color in
+                    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                    color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+                    return [red, green, blue].map { Double(min(max($0, 0), 1)) }
+                }
+            } else if song != nil {
+                let previous = WidgetStateStore.read()
+                artwork = previous?.artworkData
+                colors = previous?.colors
             } else {
-                artwork = WidgetStateStore.read()?.artworkData
+                artwork = nil
+                colors = nil
             }
             let snapshot = WidgetNowPlayingSnapshot(
                 hasTrack: song != nil,
@@ -232,7 +251,11 @@ final class MusicPlayerService: NSObject, ObservableObject {
                 artist: artist,
                 isPlaying: playing,
                 artworkData: artwork,
-                updatedAt: Date().timeIntervalSince1970
+                updatedAt: anchor,
+                songID: song?.id.uuidString,
+                colors: colors,
+                elapsed: elapsed,
+                duration: length > 0 ? length : nil
             )
             WidgetStateStore.write(snapshot)
             if let defaults = WidgetAppGroup.defaults, let data = try? JSONEncoder().encode(snapshot) {
@@ -244,7 +267,29 @@ final class MusicPlayerService: NSObject, ObservableObject {
         }
     }
 
+    /// Returns once the widget's state is on disk: a widget button's intent
+    /// waits for it, so the reload that follows shows the change at once.
+    func widgetStateWritten() async {
+        await withCheckedContinuation { continuation in
+            widgetQueue.async { continuation.resume() }
+        }
+    }
+
+    /// After a seek, once the scrub settles.
+    private func scheduleWidgetPositionUpdate() {
+        guard currentSong != nil,
+              WidgetAppGroup.defaults?.bool(forKey: WidgetStateKey.showsProgress) == true else { return }
+        widgetPositionWork?.cancel()
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated { MusicPlayerService.shared.updateWidgetState(positionChanged: true) }
+        }
+        widgetPositionWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
     private func clearWidgetState() {
+        widgetPositionWork?.cancel()
+        widgetPositionWork = nil
         lastWidgetSongID = nil
         lastWidgetIsPlaying = nil
         let snapshot = WidgetNowPlayingSnapshot(
@@ -904,6 +949,7 @@ final class MusicPlayerService: NSObject, ObservableObject {
         updateNowPlayingPlaybackInfo()
         SingAlong.shared.playerDidChange()
         MusicVideoPlayer.shared.playerDidSeek()
+        scheduleWidgetPositionUpdate()
     }
 
     func toggleRepeat() {
@@ -1089,9 +1135,9 @@ final class MusicPlayerService: NSObject, ObservableObject {
             return
         }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.title,
-            MPMediaItemPropertyArtist: song.artist,
-            MPMediaItemPropertyAlbumTitle: song.album,
+            MPMediaItemPropertyTitle: song.title.titleDisplay,
+            MPMediaItemPropertyArtist: song.artist.artistDisplay,
+            MPMediaItemPropertyAlbumTitle: song.album.albumDisplay,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: preciseCurrentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,

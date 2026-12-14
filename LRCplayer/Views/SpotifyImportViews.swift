@@ -3,9 +3,30 @@ import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// "Match Spotify Playlist…" from the "+" menus: the link page in a sheet,
+/// closed once the playlist is made.
+struct SpotifyMatchSheet: UIViewControllerRepresentable {
+    let libraryService: LibraryService
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let page = SpotifyImportViewController(libraryService: libraryService)
+        let close = dismiss
+        page.onFinish = { close() }
+        page.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { _ in close() })
+        let navigation = UINavigationController(rootViewController: page)
+        navigation.navigationBar.tintColor = AppTint.current.uiColor
+        return navigation
+    }
+
+    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
+}
+
 @MainActor
 final class SpotifyImportViewController: UIViewController, UITextFieldDelegate {
     private let libraryService: LibraryService
+    /// In a sheet: closes it once the playlist is made.
+    var onFinish: (() -> Void)?
     private let linkContainer = UIVisualEffectView()
     private let linkField = UITextField()
     /// System paste control: unlike reading `UIPasteboard` programmatically it
@@ -33,7 +54,7 @@ final class SpotifyImportViewController: UIViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
-        title = String(localized: "Spotify (Beta)")
+        title = String(localized: "Spotify Playlist")
         navigationItem.largeTitleDisplayMode = .never
 
         let descriptionLabel = UILabel()
@@ -224,7 +245,11 @@ final class SpotifyImportViewController: UIViewController, UITextFieldDelegate {
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
-            self?.navigationController?.popViewController(animated: true)
+            if let finish = self?.onFinish {
+                finish()
+            } else {
+                self?.navigationController?.popViewController(animated: true)
+            }
         })
         present(alert, animated: true)
     }

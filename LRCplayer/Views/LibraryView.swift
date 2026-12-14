@@ -71,6 +71,7 @@ struct LibraryView: View {
     @State private var showFirstImportPrompt = false
     @AppStorage(YearInMusic.earlyKey) private var yearInMusicEarly = false
     @AppStorage("hiddenSettingsUnlocked") private var hiddenSettingsUnlocked = false
+    @AppStorage(YearInMusic.hiddenYearKey) private var yearInMusicHiddenYear = 0
     @State private var yearInMusicHasPlays = false
     @State private var yearInMusic: YearInMusicData?
 
@@ -162,9 +163,15 @@ struct LibraryView: View {
                         .padding(.horizontal, 16)
                 }
 
-                if let year = yearInMusicYear, yearInMusicHasPlays {
+                if let year = yearInMusicYear, yearInMusicHasPlays, yearInMusicHiddenYear != year {
                     YearInMusicBanner(year: year) {
                         yearInMusic = YearInMusicData(year: year)
+                    }
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: YearInMusicBanner.cornerRadius, style: .continuous))
+                    .contextMenu {
+                        Button("Hide Until Next December", systemImage: "eye.slash") {
+                            withAnimation(.smooth) { yearInMusicHiddenYear = year }
+                        }
                     }
                     .padding(.horizontal, 16)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -357,6 +364,9 @@ struct ImportMenuItems: View {
         Button("New Autolist…", systemImage: "wand.and.stars") {
             libraryVM.requestNewAutolist()
         }
+        Button("Match Spotify Playlist…", systemImage: "link") {
+            libraryVM.requestSpotifyMatch()
+        }
         Section {
             Button("Import Files", systemImage: "folder.badge.plus") {
                 router.importer = .audio
@@ -417,8 +427,8 @@ enum HomeShortcut: String, CaseIterable, Identifiable {
     static var leadingDefault: HomeShortcut {
         UserDefaults.standard.bool(forKey: "showHomeGamesButton") ? .games : .musicHaptics
     }
-    /// The assistant has its tab: nothing by default.
-    static var trailingDefault: HomeShortcut { .none }
+    /// Beside Add: the games (the assistant has its tab).
+    static var trailingDefault: HomeShortcut { .games }
 
     var id: Self { self }
 
@@ -722,7 +732,7 @@ private struct SuggestionCard: View {
             }
         case let .artist(artist):
             RouteLink(.artist(artist.name)) {
-                card(title: artist.name) {
+                card(title: artist.name.artistDisplay) {
                     ArtistAvatarView(artistName: artist.name, songs: artist.songs, size: Self.side - 10)
                         .frame(width: Self.side, height: Self.side)
                 }
@@ -1222,14 +1232,11 @@ struct HomeItemMenu: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
 
-    private func addToPlaylistMenu(_ songs: [Song], excluding: UUID? = nil) -> some View {
-        Menu("Add to Playlist", systemImage: "text.badge.plus") {
-            Button("New Playlist…", systemImage: "plus") {
-                libraryVM.requestNewPlaylist(adding: songs)
-            }
-            ForEach(libraryVM.editablePlaylists.filter { $0.id != excluding }) { target in
-                Button(target.name) { libraryVM.addToPlaylist(songs: songs, playlistId: target.id) }
-            }
+    /// The same sheet as for a song: covers, and the playlists already
+    /// holding the songs ticked.
+    private func addToPlaylistButton(_ target: PlaylistPickTarget) -> some View {
+        Button("Add to Playlist…", systemImage: "text.badge.plus") {
+            libraryVM.playlistPicker = target
         }
     }
 
@@ -1248,11 +1255,11 @@ struct HomeItemMenu: View {
                     libraryVM.toggleAlbumPin(album.id)
                 }
                 Button("Covers Snake", systemImage: "square.grid.3x3") {
-                    libraryVM.presentCoversSnake(title: album.title, songs: album.songs)
+                    libraryVM.presentCoversSnake(title: album.title.titleDisplay, songs: album.songs)
                 }
             }
             DownloadMenuSection(songs: album.songs)
-            Section { addToPlaylistMenu(album.songs) }
+            Section { addToPlaylistButton(.album(album)) }
             Section {
                 Button(album.isSingle ? "Change Cover…" : "Change Album Cover…", systemImage: "photo.on.rectangle") {
                     libraryVM.albumCoverPicker = album
@@ -1272,7 +1279,7 @@ struct HomeItemMenu: View {
                 }
             }
             DownloadMenuSection(songs: libraryVM.songs(in: playlist))
-            Section { addToPlaylistMenu(libraryVM.songs(in: playlist), excluding: playlist.id) }
+            Section { addToPlaylistButton(.playlist(playlist, in: libraryVM)) }
             Section {
                 if playlist.isAutolist {
                     Button("Edit Autolist", systemImage: "slider.horizontal.3") {
@@ -1622,9 +1629,9 @@ private struct HomeSongCarousel: View {
                     .frame(width: Self.side, height: Self.side)
                     .clipped()
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
+                    Text(song.title.titleDisplay)
                         .font(.footnote.weight(.semibold))
-                    Text(song.artist)
+                    Text(song.artist.artistDisplay)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

@@ -84,7 +84,7 @@ final class LRCLIBResultsViewController: UITableViewController {
 
         if indexPath.section == Section.searched.rawValue {
             var config = cell.defaultContentConfiguration()
-            config.text = "\(song.title) — \(song.artist)"
+            config.text = "\(song.title.titleDisplay) — \(song.artist.artistDisplay)"
             config.secondaryText = song.album
             config.secondaryTextProperties.color = .secondaryLabel
             config.secondaryTextProperties.font = .preferredFont(forTextStyle: .footnote)

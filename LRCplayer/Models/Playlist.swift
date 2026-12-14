@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum PlaylistSortOrder: String, Codable, CaseIterable {
     case manual
@@ -67,6 +68,9 @@ struct Playlist: Identifiable, Codable, Equatable {
     /// The cover the user picked; `nil`: the imported artwork if there is one,
     /// else the mosaic.
     var cover: PlaylistCover?
+    /// Set on the Labo's Mashups playlist: it keeps every mashup of the
+    /// library, in the order the user picks, and nothing else.
+    var mashupsOnly: Bool?
 
     init(
         id: UUID = UUID(),
@@ -99,6 +103,24 @@ struct Playlist: Identifiable, Codable, Equatable {
     }
 
     var isAutolist: Bool { autolist != nil }
+    var isMashups: Bool { mashupsOnly == true || id == Self.localMashupsID }
+
+    /// This device's Mashups playlist. Known here as well as by
+    /// `mashupsOnly`: an older VibePod on another device drops the flag when
+    /// it syncs the playlist back.
+    static var localMashupsID: UUID? {
+        get { localMashupsIDStore.withLock { $0 } }
+        set {
+            localMashupsIDStore.withLock { $0 = newValue }
+            UserDefaults.standard.set(newValue?.uuidString, forKey: localMashupsIDKey)
+        }
+    }
+    private static let localMashupsIDKey = "mashupsPlaylistLocalID"
+    private static let localMashupsIDStore = OSAllocatedUnfairLock<UUID?>(
+        initialState: UserDefaults.standard.string(forKey: localMashupsIDKey).flatMap(UUID.init(uuidString:))
+    )
+    /// Songs can be added by hand (Autolists and Mashups fill themselves).
+    var takesSongs: Bool { !isAutolist && !isMashups }
 
     /// The generated cover in a given palette (playlists use their name).
     func generatedCover(_ palette: CoverPalette, style: CoverStyle = .classic) -> GeneratedCover {
@@ -120,6 +142,6 @@ struct Playlist: Identifiable, Codable, Equatable {
     }
 
     static func == (lhs: Playlist, rhs: Playlist) -> Bool {
-        lhs.id == rhs.id && lhs.songs == rhs.songs && lhs.name == rhs.name && lhs.artworkData == rhs.artworkData && lhs.sortOrder == rhs.sortOrder && lhs.importSource == rhs.importSource && lhs.autolist == rhs.autolist && lhs.cover == rhs.cover
+        lhs.id == rhs.id && lhs.songs == rhs.songs && lhs.name == rhs.name && lhs.artworkData == rhs.artworkData && lhs.sortOrder == rhs.sortOrder && lhs.importSource == rhs.importSource && lhs.autolist == rhs.autolist && lhs.cover == rhs.cover && lhs.mashupsOnly == rhs.mashupsOnly
     }
 }

@@ -27,6 +27,8 @@ enum WidgetStateKey {
     static let isPlaying = "widgetIsPlaying"
     static let artworkData = "widgetArtworkData"
     static let lastWriteAt = "widgetLastWriteAt"
+    /// Off by default: the medium widget's progress bar, set in Settings.
+    static let showsProgress = "widgetShowsProgress"
 }
 
 struct WidgetNowPlayingSnapshot: Codable {
@@ -36,6 +38,15 @@ struct WidgetNowPlayingSnapshot: Codable {
     let isPlaying: Bool
     let artworkData: Data?
     let updatedAt: TimeInterval
+    /// Tells a new song from a pause: only a new song changes the cover.
+    var songID: String? = nil
+    /// The player's own colors for the cover (red, green, blue, 0...1), so
+    /// the widget glows like the player.
+    var colors: [[Double]]? = nil
+    /// Position in seconds at `updatedAt`, and the song's length: the widget
+    /// runs its progress bar from these on its own.
+    var elapsed: Double? = nil
+    var duration: Double? = nil
 }
 
 enum WidgetStateStore {
@@ -85,13 +96,23 @@ enum WidgetStateStore {
 
     static func updatePlayback(isPlaying: Bool) {
         guard let snapshot = read(), snapshot.hasTrack else { return }
+        let now = Date().timeIntervalSince1970
+        // A pause keeps the position reached since the last write.
+        let elapsed = snapshot.elapsed.map { elapsed in
+            let reached = snapshot.isPlaying ? elapsed + now - snapshot.updatedAt : elapsed
+            return min(reached, snapshot.duration ?? reached)
+        }
         let updated = WidgetNowPlayingSnapshot(
             hasTrack: snapshot.hasTrack,
             title: snapshot.title,
             artist: snapshot.artist,
             isPlaying: isPlaying,
             artworkData: snapshot.artworkData,
-            updatedAt: Date().timeIntervalSince1970
+            updatedAt: now,
+            songID: snapshot.songID,
+            colors: snapshot.colors,
+            elapsed: elapsed,
+            duration: snapshot.duration
         )
         write(updated)
         if let defaults = WidgetAppGroup.defaults,
@@ -110,25 +131,43 @@ struct WidgetNowPlayingState {
     var artist = String(localized: "Nothing playing")
     var isPlaying = false
     var artwork: UIImage?
+    var songID = ""
+    /// Position at `anchor`, and the song's length (0 when unknown).
+    var elapsed: Double = 0
+    var duration: Double = 0
+    var anchor = Date()
+    var showsProgress = false
+    /// The player's glow, one color per corner.
     var palette: [Color] = WidgetPalette.fallback
 
     static func read() -> WidgetNowPlayingState {
         var state = WidgetNowPlayingState()
         let ud = WidgetAppGroup.defaults
+        state.showsProgress = ud?.bool(forKey: WidgetStateKey.showsProgress) ?? false
 
-        let snapshotFromDefaults: WidgetNowPlayingSnapshot? = {
-            guard let data = ud?.data(forKey: WidgetStateKey.snapshot) else { return nil }
-            return try? JSONDecoder().decode(WidgetNowPlayingSnapshot.self, from: data)
-        }()
+        // The defaults copy is only for when the file can't be read.
+        let snapshot = WidgetStateStore.read() ?? ud?.data(forKey: WidgetStateKey.snapshot).flatMap {
+            try? JSONDecoder().decode(WidgetNowPlayingSnapshot.self, from: $0)
+        }
 
-        if let snapshot = WidgetStateStore.read() ?? snapshotFromDefaults {
+        if let snapshot {
             state.hasTrack = snapshot.hasTrack
             state.title = snapshot.title
             state.artist = snapshot.artist
             state.isPlaying = snapshot.isPlaying
+            state.songID = snapshot.songID ?? snapshot.title + snapshot.artist
+            state.elapsed = snapshot.elapsed ?? 0
+            state.duration = snapshot.duration ?? 0
+            state.anchor = Date(timeIntervalSince1970: snapshot.updatedAt)
+            let colors = snapshot.colors?.filter { $0.count >= 3 } ?? []
             if let data = snapshot.artworkData, let image = UIImage(data: data) {
                 state.artwork = image
-                state.palette = WidgetPalette.palette(from: image)
+                if colors.isEmpty {
+                    state.palette = WidgetPalette.palette(from: image)
+                }
+            }
+            if !colors.isEmpty {
+                state.palette = colors.map { Color(red: $0[0], green: $0[1], blue: $0[2]) }
             }
         } else {
             // Keep reading the original keys so existing installs migrate cleanly.
@@ -151,9 +190,11 @@ struct WidgetNowPlayingState {
 }
 
 enum WidgetPalette {
+    /// The player's, for a song without a cover.
     static let fallback: [Color] = [
         Color(red: 0.34, green: 0.34, blue: 0.36),
         Color(red: 0.22, green: 0.22, blue: 0.24),
+        Color(red: 0.18, green: 0.18, blue: 0.20),
         Color(red: 0.09, green: 0.09, blue: 0.11)
     ]
 
