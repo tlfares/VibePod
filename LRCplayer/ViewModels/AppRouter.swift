@@ -115,11 +115,16 @@ final class AppRouter: ObservableObject {
     @Published var settingsDestination: SettingsDestination?
     /// Which file picker the root `fileImporter` shows.
     @Published var importer: ImporterKind?
+    /// Photos' picker, for a video to import.
+    @Published var picksVideoFromPhotos = false
+    /// A video being made a song.
+    @Published var videoImport: VideoImportRequest?
 
     enum ImporterKind: Identifiable {
         case audio
         case lyricsFolder
         case lyricsFile
+        case video
         var id: Self { self }
     }
 
@@ -230,6 +235,22 @@ final class AppRouter: ObservableObject {
     /// Pops the current tab's top page.
     func pop() {
         navigators[selectedTab]?.controller?.popViewController(animated: true)
+    }
+
+    /// The Playlists page, where the Programs are: its tab when it's in the
+    /// bar, else from Library (the Programs widget).
+    func openPlaylists() {
+        showSettings = false
+        if visibleTabs.contains(.playlists) {
+            selectedTab = .playlists
+            if let navigator = navigators[.playlists]?.controller {
+                navigator.popToRootViewController(animated: false)
+            } else {
+                paths[.playlists] = []
+            }
+        } else {
+            openInLibrary(.playlists)
+        }
     }
 
     /// Like `open`, but jumps to the Library tab first (widget deep links).

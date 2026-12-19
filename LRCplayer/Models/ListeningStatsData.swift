@@ -166,6 +166,10 @@ final class ListeningStatsService {
     func recordPlay(song: Song, durationPlayed: TimeInterval) {
         guard isEnabled else { return }
         guard durationPlayed >= 10 else { return }
+        if StatsExcludedSongs.contains(song.id) {
+            recordUnlisted(seconds: min(durationPlayed, song.duration))
+            return
+        }
 
         let entry = ListeningStatsEntry(
             songID: song.id,
@@ -207,10 +211,15 @@ final class ListeningStatsService {
     }
 
     /// Plays from another device; ones already here (same ID) are skipped.
+    /// An excluded song's keep their time only.
     func merge(_ entries: [ListeningStatsEntry]) {
         var data = loadOrCreate()
         let known = Set(data.entries.map(\.id))
-        let new = entries.filter { !known.contains($0.id) }
+        let excluded = StatsExcludedSongs.ids
+        let arriving = entries.filter { !known.contains($0.id) }
+        let unlisted = arriving.filter { excluded.contains($0.songID) }
+        if !unlisted.isEmpty { addUnlisted(unlisted.map { UnlistedPlay(timestamp: $0.timestamp, seconds: $0.durationPlayed) }) }
+        let new = arriving.filter { !excluded.contains($0.songID) }
         guard !new.isEmpty else { return }
         data.entries.append(contentsOf: new)
         data.entries.sort { $0.timestamp < $1.timestamp }
@@ -242,7 +251,8 @@ final class ListeningStatsService {
     private func combinedEntries() -> (all: [ListeningStatsEntry], imported: [ListeningStatsEntry]) {
         if let combined { return combined }
         let own = ownEntries()
-        let imported = ImportedHistory.shared.entries(own: own)
+        let excluded = StatsExcludedSongs.ids
+        let imported = ImportedHistory.shared.entries(own: own).filter { !excluded.contains($0.songID) }
         let result = (all: imported.isEmpty ? own : (imported + own).sorted { $0.timestamp < $1.timestamp }, imported: imported)
         combined = result
         return result
@@ -262,7 +272,9 @@ final class ListeningStatsService {
         let entries = self.entries(in: range, source: source)
         guard !entries.isEmpty else { return .empty }
 
-        let totalListeningTime = entries.reduce(0) { $0 + $1.durationPlayed }
+        // With the excluded songs' time, which counts with nothing else.
+        let ownTime = (source ?? defaultSource) == .imported ? 0 : unlistedTime(since: Date().addingTimeInterval(-range.interval))
+        let totalListeningTime = entries.reduce(0) { $0 + $1.durationPlayed } + ownTime
         let totalSongsPlayed = entries.count
 
         var artistCounts: [String: Int] = [:]
@@ -377,6 +389,54 @@ final class ListeningStatsService {
         loadOrCreate().entries.count
     }
 
+    // MARK: Excluded songs' time
+
+    /// A play of a song never included in the stats: its time, nothing else.
+    struct UnlistedPlay: Codable {
+        let timestamp: Date
+        let seconds: TimeInterval
+    }
+
+    private lazy var unlistedURL = fileURL.deletingLastPathComponent().appendingPathComponent("unlisted_time.json")
+    private var unlistedCache: [UnlistedPlay]?
+
+    private func unlisted() -> [UnlistedPlay] {
+        if let unlistedCache { return unlistedCache }
+        let plays = (try? Data(contentsOf: unlistedURL)).flatMap { try? decoder.decode([UnlistedPlay].self, from: $0) } ?? []
+        unlistedCache = plays
+        return plays
+    }
+
+    private func addUnlisted(_ plays: [UnlistedPlay]) {
+        let all = unlisted() + plays
+        unlistedCache = all
+        if let data = try? encoder.encode(all) { try? data.write(to: unlistedURL, options: .atomic) }
+    }
+
+    func recordUnlisted(seconds: TimeInterval) {
+        guard isEnabled, seconds >= 10 else { return }
+        addUnlisted([UnlistedPlay(timestamp: Date(), seconds: seconds)])
+        NotificationCenter.default.post(name: Self.historyDidChange, object: nil)
+    }
+
+    /// The excluded songs' listening time since a date (until another).
+    func unlistedTime(since start: Date, until end: Date = .distantFuture) -> TimeInterval {
+        unlisted().reduce(0) { $1.timestamp >= start && $1.timestamp < end ? $0 + $1.seconds : $0 }
+    }
+
+    /// Takes these songs' plays out of the history, keeping only their time.
+    func forgetPlays(of ids: Set<UUID>) {
+        var data = loadOrCreate()
+        let gone = data.entries.filter { ids.contains($0.songID) }
+        guard !gone.isEmpty else { return }
+        data.entries.removeAll { ids.contains($0.songID) }
+        save(data)
+        cachedData = data
+        combined = nil
+        addUnlisted(gone.map { UnlistedPlay(timestamp: $0.timestamp, seconds: $0.durationPlayed) })
+        NotificationCenter.default.post(name: Self.historyDidChange, object: nil)
+    }
+
     private func loadOrCreate() -> ListeningStatsData {
         if let cached = cachedData { return cached }
         let read = prefetched.map { $0.take() } ?? Self.read(fileURL)
@@ -482,6 +542,39 @@ enum StatsHidden {
     static func showAll() {
         UserDefaults.standard.removeObject(forKey: key)
         NotificationCenter.default.post(name: didChange, object: nil)
+    }
+}
+
+// MARK: - Never included
+
+/// Songs never included in the stats ("Never Include in Stats", at the
+/// bottom of a song's Info; off by default). Their plays add to the total
+/// listening time only: no entry, no play count, nothing for Year in Music,
+/// the Assistant or ListenBrainz. Synced as a setting.
+@MainActor
+enum StatsExcludedSongs {
+    static let key = "statsExcludedSongs"
+
+    static var ids: Set<UUID> {
+        Set((UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    static func contains(_ id: UUID) -> Bool { ids.contains(id) }
+
+    static func set(_ excluded: Bool, for id: UUID) {
+        var all = ids
+        if excluded { all.insert(id) } else { all.remove(id) }
+        UserDefaults.standard.set(all.map(\.uuidString).sorted(), forKey: key)
+        if excluded { apply() }
+    }
+
+    /// Forgets what was kept of the excluded songs: their plays become time
+    /// alone, their play counts go. Also run when the list arrives by sync.
+    static func apply() {
+        let ids = ids
+        guard !ids.isEmpty else { return }
+        ListeningStatsService.shared.forgetPlays(of: ids)
+        AppModel.shared.libraryService.clearPlays(of: ids)
     }
 }
 

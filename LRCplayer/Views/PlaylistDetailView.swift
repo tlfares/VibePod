@@ -343,6 +343,7 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         tableView.allowsSelectionDuringEditing = false
         tableView.register(SongTableCell.self, forCellReuseIdentifier: SongTableCell.reuseID)
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.addSongsCellID)
+        tableView.dragDelegate = self
 
         let play: () -> Void = { [weak self] in
             guard let self, !self.songs.isEmpty else { return }
@@ -924,5 +925,24 @@ final class PlaylistSongPickerViewController: UITableViewController, UISearchRes
         if selectedIDs.remove(id) == nil { selectedIDs.insert(id) }
         tableView.cellForRow(at: indexPath)?.accessoryType = selectedIDs.contains(id) ? .checkmark : .none
         updateAddButton()
+    }
+}
+
+// MARK: - Drag
+
+/// Songs picked up to drop on another playlist or on the player.
+extension PlaylistDetailViewController: UITableViewDragDelegate {
+    func tableView(_ tableView: UITableView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+        dragItems(at: indexPath)
+    }
+
+    /// Tapped while dragging: joins the others.
+    func tableView(_ tableView: UITableView, itemsForAddingTo session: UIDragSession, at indexPath: IndexPath, point: CGPoint) -> [UIDragItem] {
+        dragItems(at: indexPath)
+    }
+
+    private func dragItems(at indexPath: IndexPath) -> [UIDragItem] {
+        guard SongDragPayload.isEnabled, !isReordering, let song = songs[safe: indexPath.row] else { return [] }
+        return [SongDragPayload(ids: [song.id]).dragItem()]
     }
 }

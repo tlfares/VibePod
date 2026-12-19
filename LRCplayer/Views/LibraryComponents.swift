@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import UIKit
 import AVFoundation
+import UniformTypeIdentifiers
 
 // MARK: - Services
 
@@ -170,6 +171,9 @@ struct ArtworkTile: View {
         VStack(alignment: .leading, spacing: 6) {
             TileArtwork(source: artwork, zoomID: zoomID, cornerRadius: 8, points: width ?? 180, placeholderSymbol: placeholderSymbol)
                 .aspectRatio(1, contentMode: .fit)
+                // The pointer lifts the cover, as in Music on iPad.
+                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .hoverEffect(.lift)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
@@ -280,6 +284,9 @@ struct SongRow: View {
             }
         }
         .contentShape(Rectangle())
+        // The pointer's rounded highlight, a little wider than the row.
+        .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 12, style: .continuous).inset(by: -6))
+        .hoverEffect(.highlight)
     }
 }
 
@@ -344,7 +351,7 @@ struct SongContextMenu: View {
             }
             if let playlist = playlistContext, playlist.takesSongs {
                 Button("Remove from Playlist", destructiveImage: "minus.circle") {
-                    libraryVM.removeFromPlaylist(songId: song.id, playlistId: playlist.id)
+                    libraryVM.removeFromPlaylist(songId: song.id, playlistId: playlist.id, undoable: true)
                 }
             }
             if song.isDownloaded {
@@ -501,7 +508,7 @@ enum SongMenuBuilder {
 
         if let playlistContext {
             destructive.append(UIAction(title: String(localized: "Remove from Playlist"), image: UIImage(systemName: "minus.circle")?.withTintColor(.menuDestructive, renderingMode: .alwaysOriginal), attributes: .destructive) { [weak libraryVM] _ in
-                libraryVM?.removeFromPlaylist(songId: song.id, playlistId: playlistContext)
+                libraryVM?.removeFromPlaylist(songId: song.id, playlistId: playlistContext, undoable: true)
             })
         }
         if song.isDownloaded {
@@ -803,10 +810,14 @@ struct SongInfoView: View {
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var coverAlbum: Album?
+    @State private var choosesMashupCover = false
     @State private var isEditing = false
+    @State private var isExcluded: Bool
+    @State private var confirmsExclusion = false
 
     init(song: Song) {
         original = song
+        _isExcluded = State(initialValue: StatsExcludedSongs.contains(song.id))
     }
 
     /// As it is now: rewritten by Edit Info while the sheet stays open.
@@ -858,7 +869,18 @@ struct SongInfoView: View {
                     }
                 }
 
-                if let album = libraryVM.album(containing: song) {
+                if song.mashup != nil {
+                    // Its own covers, drawn from its two songs.
+                    Section {
+                        Button { choosesMashupCover = true } label: {
+                            Label {
+                                Text("Change Cover…").foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "photo.on.rectangle")
+                            }
+                        }
+                    }
+                } else if let album = libraryVM.album(containing: song) {
                     Section {
                         Button { coverAlbum = album } label: {
                             Label {
@@ -952,10 +974,32 @@ struct SongInfoView: View {
                 } header: {
                     Text("Analysis")
                 }
+
+                Section {
+                    Toggle("Never Include in Stats", isOn: Binding(get: { isExcluded }, set: { excluded in
+                        if excluded, song.playCount > 0 || song.lastPlayedAt != nil {
+                            confirmsExclusion = true
+                        } else {
+                            setExcluded(excluded)
+                        }
+                    }))
+                    .confirmationDialog("Remove this song’s plays from your stats?", isPresented: $confirmsExclusion, titleVisibility: .visible) {
+                        Button("Remove from Stats", role: .destructive) { setExcluded(true) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Its past plays are removed from your stats for good. Their time stays in your total listening time.")
+                    }
+                } footer: {
+                    Text("Its plays still add to your total listening time, but the song never appears in your stats or Year in Music, keeps no play count, and is never shared with the Assistant.")
+                }
             }
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $coverAlbum) { album in AlbumCoverPicker(album: album) }
+            .sheet(isPresented: $choosesMashupCover) {
+                MashupCoverPicker(song: song)
+                    .environmentObject(libraryVM)
+            }
             .sheet(isPresented: $isEditing) {
                 SongEditorView(song: song)
                     .environmentObject(libraryVM)
@@ -977,6 +1021,11 @@ struct SongInfoView: View {
             }
             .task { await load() }
         }
+    }
+
+    private func setExcluded(_ excluded: Bool) {
+        withAnimation(.smooth) { isExcluded = excluded }
+        StatsExcludedSongs.set(excluded, for: song.id)
     }
 
     private var lyricsSource: String {
@@ -1128,5 +1177,111 @@ struct SwipeLeftButtons: View {
             }
             .tint(Color(uiColor: target.color))
         }
+    }
+}
+
+// MARK: - Drag and drop
+
+/// Songs picked up in the app, on iPad and Mac: dropped on a playlist of the
+/// Playlists page they're added to it, on the player they're played last.
+struct SongDragPayload: Codable, Transferable {
+    let ids: [UUID]
+
+    static let contentType = UTType(exportedAs: "com.fares.lrc.player.songs")
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: contentType)
+            .visibility(.ownProcess)
+    }
+
+    /// Not on iPhone: a long press there is for the menu.
+    static var isEnabled: Bool { UIDevice.current.userInterfaceIdiom != .phone }
+
+    /// The UIKit lists' drag item, with the same data as `.draggable`.
+    func dragItem() -> UIDragItem {
+        let data = try? JSONEncoder().encode(self)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: Self.contentType.identifier, visibility: .ownProcess) { completion in
+            completion(data, nil)
+            return nil
+        }
+        let item = UIDragItem(itemProvider: provider)
+        item.localObject = self
+        return item
+    }
+
+    @MainActor
+    static func canHandle(_ session: UIDropSession) -> Bool {
+        session.hasItemsConforming(toTypeIdentifiers: [contentType.identifier])
+    }
+
+    /// A UIKit drop's songs, in the order they were picked up.
+    @MainActor
+    static func ids(in session: UIDropSession, completion: @escaping @MainActor ([UUID]) -> Void) {
+        let picked = session.items.map { ($0.localObject as? SongDragPayload, $0.itemProvider) }
+        if picked.allSatisfy({ $0.0 != nil }) {
+            completion(picked.flatMap { $0.0?.ids ?? [] })
+            return
+        }
+        // Picked up in a SwiftUI list: read from the data.
+        Task { @MainActor in
+            var ids: [UUID] = []
+            for (local, provider) in picked {
+                if let local { ids += local.ids } else { ids += await load(provider) }
+            }
+            completion(ids)
+        }
+    }
+
+    @MainActor
+    private static func load(_ provider: NSItemProvider) async -> [UUID] {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: contentType.identifier) { data, _ in
+                let payload = data.flatMap { try? JSONDecoder().decode(SongDragPayload.self, from: $0) }
+                continuation.resume(returning: payload?.ids ?? [])
+            }
+        }
+    }
+}
+
+extension View {
+    /// Picked up and dropped on a playlist or on the player (iPad, Mac).
+    @ViewBuilder
+    func songsDraggable(_ ids: @autoclosure @escaping () -> [UUID]) -> some View {
+        if SongDragPayload.isEnabled {
+            draggable(SongDragPayload(ids: ids()))
+        } else {
+            self
+        }
+    }
+}
+
+/// Songs dropped on the player are played last; it swells a little while
+/// they're held over it.
+struct PlayLaterDrop: ViewModifier {
+    // Not observed: the player changes many times a second.
+    @Environment(\.appServices) private var appServices
+    @State private var isTargeted = false
+    @State private var dropped = 0
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isTargeted ? 1.04 : 1)
+            .animation(.smooth(duration: 0.25), value: isTargeted)
+            .dropDestination(for: SongDragPayload.self) { items, _ in
+                let songs = items.flatMap(\.ids).compactMap(appServices.libraryVM.song(withID:))
+                guard !songs.isEmpty else { return false }
+                for song in songs { appServices.playerVM.addToQueue(song: song) }
+                dropped += 1
+                return true
+            } isTargeted: { isTargeted = $0 }
+            .sensoryFeedback(.success, trigger: dropped)
+    }
+}
+
+extension UITableViewCell {
+    /// The pointer's rounded highlight, inside the row's margins (iPad).
+    func adoptsRowHover(inset: CGFloat = 8) {
+        hoverStyle = UIHoverStyle(effect: .highlight, shape: UIShape.rect(cornerRadius: 12).inset(by: UIEdgeInsets(top: 2, left: inset, bottom: 2, right: inset)))
     }
 }

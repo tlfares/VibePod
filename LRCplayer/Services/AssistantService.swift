@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import SwiftUI
 
 /// A message of the assistant's single conversation.
 struct AssistantMessage: Identifiable, Codable, Equatable {
@@ -15,6 +16,110 @@ struct AssistantMessage: Identifiable, Codable, Equatable {
     var viaVoice = false
     /// The answer asked something back: voice mode listens again.
     var expectsAnswer = false
+}
+
+/// The answer being written. The model sends text in bursts; it's shown at
+/// an even pace that follows it, each character fading in as it's reached,
+/// so words come in smoothly however the model sends them.
+@MainActor
+final class AssistantLiveReply: ObservableObject, Identifiable {
+    /// The message's, once it's done.
+    let id = UUID()
+    let questionID: UUID
+    @Published private(set) var text = ""
+    /// As shown: Markdown, with what's half written left out.
+    @Published private(set) var styled = AttributedString()
+    private(set) var isFinished = false
+    /// When each character started fading in, in order. Counted in UTF-16,
+    /// like the character indices of `Text.Layout`.
+    private(set) var revealed: [TimeInterval] = []
+    /// Where each paragraph starts in the text (SwiftUI counts characters
+    /// from zero again in each one).
+    private(set) var paragraphStarts = [0]
+    private var length = 0
+    private var cursor: Double = 0
+    private var lastStep: TimeInterval?
+
+    nonisolated static let fadeDuration: TimeInterval = 0.6
+
+    init(questionID: UUID) {
+        self.questionID = questionID
+    }
+
+    func update(_ text: String) {
+        guard !isFinished, text != self.text else { return }
+        self.text = text
+        restyle(AssistantMarkdown.styled(text, isStreaming: true))
+    }
+
+    /// The whole answer, styled as its message will be.
+    func finish(with text: String) {
+        isFinished = true
+        self.text = text
+        restyle(AssistantMarkdown.styled(text))
+    }
+
+    private func restyle(_ new: AttributedString) {
+        // Caught up: the next characters start now, not at the last step.
+        if cursor >= Double(length) { lastStep = nil }
+        var starts = [0]
+        var offset = 0
+        for unit in String(new.characters).utf16 {
+            offset += 1
+            if unit == 10 { starts.append(offset) }
+        }
+        paragraphStarts = starts
+        styled = new
+        length = offset
+        if revealed.count > length {
+            revealed.removeLast(revealed.count - length)
+        }
+        cursor = min(cursor, Double(length))
+    }
+
+    /// Moves the reveal on to `now`. Never slower than a quick read, faster
+    /// the further behind: a burst comes in within a fraction of a second.
+    func advance(to now: TimeInterval) {
+        let step = lastStep.map { min(max(now - $0, 0), 0.1) } ?? 1.0 / 60
+        lastStep = now
+        let backlog = Double(length) - cursor
+        guard backlog > 0 else { return }
+        cursor = min(Double(length), cursor + max(50, backlog / 0.25) * step)
+        let reached = Int(cursor)
+        let from = revealed.count
+        guard reached > from else { return }
+        // Spread over the step, so a fast catch-up still ripples.
+        for index in from..<reached {
+            let fraction = Double(index - from + 1) / Double(reached - from)
+            revealed.append(now - step * (1 - fraction))
+        }
+    }
+
+    /// How many characters, from the start, are shown in full.
+    func settledCount(at now: TimeInterval) -> Int {
+        var low = 0
+        var high = revealed.count
+        while low < high {
+            let middle = (low + high) / 2
+            if now - revealed[middle] >= Self.fadeDuration { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    /// Everything written is shown in full: nothing to draw until more comes.
+    func isIdle(at now: TimeInterval) -> Bool {
+        revealed.count >= length && settledCount(at: now) >= length
+    }
+
+    /// Waits for the last characters to show (the view may be gone: the
+    /// reveal moves on by itself).
+    func settle() async {
+        let deadline = Date.timeIntervalSinceReferenceDate + 4
+        while !isIdle(at: Date.timeIntervalSinceReferenceDate), Date.timeIntervalSinceReferenceDate < deadline {
+            advance(to: Date.timeIntervalSinceReferenceDate)
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+    }
 }
 
 /// A card for something the assistant did (or waits to do).
@@ -68,6 +173,10 @@ final class AssistantService: ObservableObject {
     @Published private(set) var stopsAtEndOfSong = false
     /// Which model answered last, for the sheet's subtitle.
     @Published private(set) var lastEngine: AssistantEngineKind?
+    /// The last library question the app counted, for a follow-up.
+    private var lastLibraryAsk: LibraryAsk?
+    /// The answer being written, shown as it comes (text mode only).
+    @Published private(set) var live: AssistantLiveReply?
 
     private var pending: AssistantAction?
     private var pendingReceiptID: UUID?
@@ -123,6 +232,7 @@ final class AssistantService: ObservableObject {
     func delete(_ id: UUID) {
         guard let index = messages.firstIndex(where: { $0.id == id && $0.role == .user }) else { return }
         if isWorking, index == messages.lastIndex(where: { $0.role == .user }) { cancel() }
+        if live?.questionID == id { live = nil }
         messages.removeSubrange(index..<turnEnd(after: index))
         save()
     }
@@ -158,20 +268,63 @@ final class AssistantService: ObservableObject {
 
         var answer = localAnswer(to: trimmed)
         if answer == nil {
-            let task = Task { await self.answer(trimmed, history: history, viaVoice: viaVoice) }
+            let task = Task { await self.answer(trimmed, history: history, viaVoice: viaVoice, questionID: question.id) }
             currentTask = task
             answer = await task.value
             currentTask = nil
         }
+        // Stopped midway: what was written stays.
+        if answer == nil, let live, !live.text.isEmpty {
+            answer = AssistantMessage(id: live.id, role: .assistant, text: live.text)
+        }
+        if let live {
+            if let answer, answer.id == live.id {
+                // The last words fade in before the message takes its place.
+                live.finish(with: answer.text)
+                await live.settle()
+            } else {
+                withAnimation(.smooth(duration: 0.3)) { self.live = nil }
+            }
+        }
         // Taken back meanwhile: nothing to answer.
-        guard let answer, let at = messages.firstIndex(where: { $0.id == question.id }) else { return nil }
-        if index == nil {
-            append(answer)
-        } else {
-            messages.insert(answer, at: at + 1)
-            save()
+        guard let answer, let at = messages.firstIndex(where: { $0.id == question.id }) else {
+            live = nil
+            return nil
+        }
+        // The written answer becomes the message, drawn the same: no
+        // animation, nothing moves.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if index == nil {
+                append(answer)
+            } else {
+                messages.insert(answer, at: at + 1)
+                save()
+            }
+            live = nil
         }
         return answer
+    }
+
+    /// The reply so far, from a model that writes it out.
+    private func show(_ text: String, for questionID: UUID) {
+        let text = String(text.drop { $0.isWhitespace || $0.isNewline })
+        guard !text.isEmpty else { return }
+        if let live, live.questionID == questionID {
+            live.update(text)
+        } else {
+            let reply = AssistantLiveReply(questionID: questionID)
+            reply.update(text)
+            withAnimation(.smooth(duration: 0.3)) { live = reply }
+        }
+    }
+
+    /// A reply shown as it came that won't be the answer (the model failed
+    /// midway, or it was only a preamble to lookups).
+    private func dropLiveReply() {
+        guard live != nil else { return }
+        withAnimation(.smooth(duration: 0.3)) { live = nil }
     }
 
     /// Stops waiting for the model (the sheet closed, or the user tapped stop).
@@ -179,9 +332,36 @@ final class AssistantService: ObservableObject {
         currentTask?.cancel()
     }
 
+    /// Words that only tie a message to the previous one: "et pour",
+    /// "pareil", "ça donne quoi".
+    static let followUpWords: Set<String> = [
+        "et", "and", "pour", "for", "chez", "pareil", "idem", "meme", "chose", "same", "thing", "what", "about", "how", "aussi", "also", "too",
+        "alors", "then", "puis", "maintenant", "now", "ok", "okay", "quoi", "ca", "donne", "fait", "est", "c", "si", "if", "y", "t", "ya"
+    ]
+
+    /// A name the message gives that the library doesn't have: its
+    /// capitalized words after the first ("et pour Radiohead").
+    static func unknownName(in text: String) -> String? {
+        let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted.subtracting(CharacterSet(charactersIn: "'’-"))).filter { !$0.isEmpty }
+        var runs: [[String]] = []
+        var run: [String] = []
+        for word in words.dropFirst() {
+            if word.first?.isUppercase == true {
+                run.append(word)
+            } else if !run.isEmpty {
+                runs.append(run)
+                run = []
+            }
+        }
+        if !run.isEmpty { runs.append(run) }
+        return runs.max { $0.count < $1.count }.map { $0.joined(separator: " ") }
+    }
+
     /// Deletes the conversation.
     func clear() {
         cancel()
+        lastLibraryAsk = nil
+        live = nil
         messages = []
         pending = nil
         pendingReceiptID = nil
@@ -232,7 +412,7 @@ final class AssistantService: ObservableObject {
 
     // MARK: Model rounds
 
-    private func answer(_ text: String, history: [AssistantTurn], viaVoice: Bool) async -> AssistantMessage? {
+    private func answer(_ text: String, history: [AssistantTurn], viaVoice: Bool, questionID: UUID) async -> AssistantMessage? {
         let engines = AssistantEngines.available()
         guard !engines.isEmpty else {
             return AssistantMessage(role: .assistant, text: Self.setupHint, isError: true)
@@ -242,6 +422,9 @@ final class AssistantService: ObservableObject {
         var lookupResults: String?
         var engineIndex = 0
         let parse = AssistantLibrary(libraryService: libraryService, player: player).parse(text)
+        // Only the question just before can be followed up on.
+        let previousAsk = lastLibraryAsk
+        lastLibraryAsk = nil
         let facts = engines.contains { $0.kind == .onDevice } ? await facts(for: text, parse: parse) : nil
         let aboutTaste = OnDeviceEngine.isAboutTaste(text)
         var plan: AssistantPlan?
@@ -259,7 +442,7 @@ final class AssistantService: ObservableObject {
                 let library = AssistantLibrary(libraryService: libraryService, player: player)
                 // The small on-device context has no room to spare.
                 let budget = aboutTaste && engine.kind != .onDevice ? engine.budget.talking : engine.budget
-                let prompt = AssistantPrompt(
+                var prompt = AssistantPrompt(
                     context: library.context(budget: budget) + extraContext(),
                     history: engine.kind == .onDevice ? Array(history.suffix(3)) : Array(history.suffix(AIProvider.current.assistantHistory)),
                     message: text,
@@ -269,6 +452,66 @@ final class AssistantService: ObservableObject {
                     facts: facts,
                     isAboutTaste: aboutTaste
                 )
+                if !viaVoice {
+                    prompt.onReply = { [weak self] reply in self?.show(reply, for: questionID) }
+                }
+                // Questions about the library are counted by the app, for any
+                // shape the small model picks.
+                if engine.kind == .onDevice, !Self.asksAboutLyrics(AssistantText.normalize(text)) {
+                    let named = LibraryFilter(parse)
+                    let period = OnDeviceEngine.period(in: AssistantText.normalize(text))
+                    let french = AssistantLanguage.of(text, earlier: history.map(\.user)) == .french
+                    prompt.libraryQuestions = LibraryQuestions(previous: previousAsk?.message) { [weak self] question in
+                        var ask = LibraryAsk(message: text, filter: named, period: period, question: question)
+                        if let previous = previousAsk {
+                            var relation = question.relation
+                            // "Et pour TMBG", "pareil pour Stromae": a name and
+                            // nothing else is the same question about it.
+                            if !named.namesNothing, Set(parse.leftover).isSubset(of: Self.followUpWords) {
+                                relation = .sameQuestionOtherSongs
+                            }
+                            switch relation {
+                            case .newQuestion:
+                                break
+                            case .moreOfTheRanking where named.namesNothing:
+                                // The next places of the same ranking ("and
+                                // before 2010?" names songs: it's no "rest").
+                                ask = previous
+                                ask.skip = previous.skip + previous.shown
+                                ask.question.limit = max(previous.question.limit, 10)
+                            case .sameQuestionOtherSongs where named.namesNothing:
+                                // Other songs the library doesn't have ("et
+                                // pour Radiohead"): said so, not the previous
+                                // ones again.
+                                ask.period = period ?? previous.period
+                                if let unknown = Self.unknownName(in: text) {
+                                    ask.filter = LibraryFilter(artists: [unknown])
+                                    ask.question = previous.question
+                                } else {
+                                    // No name at all: the same songs, asked
+                                    // differently.
+                                    ask.filter = previous.filter
+                                }
+                            case .sameQuestionOtherSongs:
+                                // The same question, the names it gives in
+                                // place of the previous ones.
+                                ask.filter = previous.filter.overridden(by: named)
+                                ask.question = previous.question
+                                ask.period = period ?? previous.period
+                                ask.message = (previous.message.components(separatedBy: " / ").last ?? previous.message) + " / " + text
+                            default:
+                                // What it leaves out comes from the previous one.
+                                ask.filter = previous.filter.overridden(by: named)
+                                ask.period = period ?? previous.period
+                                ask.message = (previous.message.components(separatedBy: " / ").last ?? previous.message) + " / " + text
+                            }
+                        }
+                        guard let answer = library.answer(ask.question, filter: ask.filter, skip: ask.skip, period: ask.period, french: french) else { return nil }
+                        ask.shown = answer.shown
+                        self?.lastLibraryAsk = ask
+                        return answer
+                    }
+                }
                 do {
                     plan = try await engine.plan(for: prompt).repaired()
                     lastEngine = engine.kind
@@ -282,6 +525,7 @@ final class AssistantService: ObservableObject {
                     // a quota): fall through to it.
                     lastError = error
                     engineIndex += 1
+                    dropLiveReply()
                 }
             }
             guard answered, let current = plan else {
@@ -291,6 +535,7 @@ final class AssistantService: ObservableObject {
                 break
             }
             guard round < lastRound, let lookups = current.lookups?.nonEmpty else { break }
+            dropLiveReply()
             // Actions on songs wait for the results (the final answer picks
             // the songs); the others (pause, skip…) can run with it.
             earlyActions += (current.actions ?? []).filter { $0.songs?.nonEmpty == nil }
@@ -319,7 +564,11 @@ final class AssistantService: ObservableObject {
             plan.actions = earlyActions
         }
         await loadLyricsIndex(if: (plan.actions ?? []).contains { $0.songs?.contains { $0.about?.isEmpty == false } == true })
+        if lastEngine == .onDevice, let actions = plan.actions {
+            plan.actions = await readingSubjects(in: actions, subjects: parse.subjects)
+        }
         let receipts = execute(plan.actions ?? [])
+        AssistantLibrary.readSubjects = [:]
         var reply = plan.reply.trimmingCharacters(in: .whitespacesAndNewlines)
         if reply.isEmpty {
             reply = receipts.isEmpty ? (Self.prefersFrench ? "Je n'ai pas compris." : "I didn't get that.") : Self.reply(for: receipts)
@@ -334,7 +583,34 @@ final class AssistantService: ObservableObject {
             reply = receipts.map(\.detail).joined(separator: " ")
         }
         let asks = plan.expectsAnswer == true || receipts.contains(where: \.awaitsConfirmation)
-        return AssistantMessage(role: .assistant, text: reply, receipts: receipts, viaVoice: viaVoice, expectsAnswer: asks)
+        // Shown as it was written: the message takes the place of what's on screen.
+        return AssistantMessage(id: live?.id ?? UUID(), role: .assistant, text: reply, receipts: receipts, viaVoice: viaVoice, expectsAnswer: asks)
+    }
+
+    /// The on-device model finds songs about a subject by its words, which
+    /// also mean other things: it then reads a line of each and keeps those
+    /// that really talk about it.
+    private func readingSubjects(in actions: [AssistantAction], subjects: [String]) async -> [AssistantAction] {
+        var actions = actions
+        for a in actions.indices {
+            guard var queries = actions[a].songs else { continue }
+            for q in queries.indices {
+                guard let words = queries[q].about, let first = words.first else { continue }
+                let evidence = AssistantLibrary(libraryService: libraryService, player: player).subjectEvidence(for: queries[q])
+                guard !evidence.isEmpty else { continue }
+                activity = Self.prefersFrench ? "Je lis les paroles…" : "Reading the lyrics…"
+                let subject = subjects.isEmpty ? first : subjects.joined(separator: ", ")
+                guard let kept = await OnDeviceEngine.keep(about: subject, evidence.map { ($0.song.title, $0.text) }) else { continue }
+                if kept.isEmpty {
+                    // None reads as being about it: the closest few.
+                    queries[q].limit = min(queries[q].limit ?? 10, 10)
+                } else {
+                    AssistantLibrary.readSubjects[AssistantLibrary.subjectKey(words)] = Set(kept.map { evidence[$0].song.id })
+                }
+            }
+            actions[a].songs = queries
+        }
+        return actions
     }
 
     /// What the on-device model can't look up by itself: the named artists'
@@ -342,9 +618,7 @@ final class AssistantService: ObservableObject {
     private func facts(for text: String, parse: AssistantParse) async -> String? {
         let library = AssistantLibrary(libraryService: libraryService, player: player)
         let words = AssistantText.normalize(text)
-        let period: StatsPeriod? = ["semaine", "week"].contains { AssistantText.containsWords(words, $0) } ? .week
-            : ["mois", "month"].contains { AssistantText.containsWords(words, $0) } ? .month
-            : ["annee", "year"].contains { AssistantText.containsWords(words, $0) } ? .year : nil
+        let period = OnDeviceEngine.period(in: words)
         var parts: [String] = []
         // "Analyse les paroles de ce son": the small model gets the words
         // themselves, shorter, its context being small.
@@ -423,19 +697,45 @@ final class AssistantService: ObservableObject {
 
     private static func describe(_ error: Error?) -> String {
         let french = prefersFrench
-        if let error = error as? LanguageModelSession.GenerationError {
+        let key = AIProvider.current.name
+        let refused = french ? "Apple Intelligence a refusé de répondre à ça. Ajoute une clé \(key) pour aller plus loin." : "Apple Intelligence wouldn't answer that one. A \(key) key lets me go further."
+        let tooLong = french ? "Ta bibliothèque est trop grande pour le modèle sur l'appareil. Une clé \(key) m'aiderait." : "Your library is too big for the on-device model. A \(key) key would help."
+        let busy = french ? "Apple Intelligence est occupé, réessaie dans un instant." : "Apple Intelligence is busy, try again in a moment."
+        if #available(iOS 27.0, *) {
+            if let error = error as? LanguageModelError {
+                switch error {
+                case .guardrailViolation, .refusal: return refused
+                case .contextSizeExceeded: return tooLong
+                case .rateLimited, .timeout: return busy
+                case .unsupportedLanguageOrLocale:
+                    return french ? "Apple Intelligence ne parle pas encore cette langue." : "Apple Intelligence doesn't speak this language yet."
+                default: break
+                }
+            }
+            if let error = error as? PrivateCloudComputeLanguageModel.Error {
+                switch error {
+                case let .quotaLimitReached(quota):
+                    let back = quota.resetDate.map { $0.formatted(date: .omitted, time: .shortened) }
+                    if french {
+                        return "Tu as atteint la limite du jour d’Apple Intelligence" + (back.map { ", elle revient à \($0)." } ?? ".")
+                    }
+                    return "You've reached today's Apple Intelligence limit" + (back.map { ". It resets at \($0)." } ?? ".")
+                case .networkFailure, .serviceUnavailable:
+                    return french ? "Apple Intelligence n'est pas joignable pour l'instant. Vérifie ta connexion." : "Apple Intelligence can't be reached right now. Check your connection."
+                @unknown default: break
+                }
+            }
+        } else if let error = error as? LanguageModelSession.GenerationError {
+            // Before iOS 27, the session's own errors.
             switch error {
-            case .guardrailViolation, .refusal:
-                return french ? "Apple Intelligence a refusé de répondre à ça. Ajoute une clé \(AIProvider.current.name) pour aller plus loin." : "Apple Intelligence wouldn't answer that one. A \(AIProvider.current.name) key lets me go further."
-            case .exceededContextWindowSize:
-                return french ? "Ta bibliothèque est trop grande pour le modèle sur l'appareil. Une clé \(AIProvider.current.name) m'aiderait." : "Your library is too big for the on-device model. A \(AIProvider.current.name) key would help."
-            case .rateLimited:
-                return french ? "Apple Intelligence est occupé, réessaie dans un instant." : "Apple Intelligence is busy, try again in a moment."
+            case .guardrailViolation, .refusal: return refused
+            case .exceededContextWindowSize: return tooLong
+            case .rateLimited: return busy
             default: break
             }
         }
         if let error = error as? MistralError, case .rateLimited = error {
-            return french ? "\(AIProvider.current.name) limite les requêtes pour l'instant. Réessaie dans une minute." : MistralError.rateLimited.localizedDescription
+            return french ? "\(key) limite les requêtes pour l'instant. Réessaie dans une minute." : MistralError.rateLimited.localizedDescription
         }
         return error?.localizedDescription ?? (french ? "Je n'ai pas pu répondre." : "I couldn't answer.")
     }
@@ -471,6 +771,17 @@ final class AssistantService: ObservableObject {
         for (phrases, type, frenchReply, englishReply) in commands where phrases.contains(words) {
             let receipts = execute([AssistantAction(type: type)])
             return AssistantMessage(role: .assistant, text: french ? frenchReply : englishReply, receipts: receipts)
+        }
+
+        // "Who are you": the small model took itself for the artist playing.
+        let asksWho: [(Set<String>, Bool)] = [
+            (["t es qui", "tu es qui", "qui es tu", "qui t es", "t es quoi", "tu es quoi", "c est quoi toi", "tu t appelles comment", "comment tu t appelles", "tu sers a quoi", "tu fais quoi", "tu peux faire quoi", "qu est ce que tu sais faire"], true),
+            (["who are you", "who r u", "what are you", "what s your name", "what is your name", "what can you do", "what do you do"], false),
+        ]
+        for (phrases, isFrench) in asksWho where phrases.contains(words) {
+            return AssistantMessage(role: .assistant, text: isFrench
+                ? "Je suis l’assistant de VibePod, une IA qui connaît ta bibliothèque. Je peux lancer des sons, faire des playlists, gérer la file d’attente et te parler de tes écoutes."
+                : "I’m VibePod’s assistant, an AI that knows your library. I can play songs, make playlists, manage the queue and talk about your listening.")
         }
         return nil
     }

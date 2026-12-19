@@ -77,6 +77,9 @@ struct AssistantView: View {
     @State private var showsTips = false
     /// The question being rewritten in the input bar.
     @State private var editingID: UUID?
+    /// The view keeps the answer being written in sight, until the user
+    /// scrolls away from the bottom.
+    @State private var followsReply = true
     @FocusState private var isInputFocused: Bool
 
     /// Shown as a tab's page rather than a sheet: no close button, and voice
@@ -219,8 +222,18 @@ struct AssistantView: View {
                                 insertion: .offset(y: 24).combined(with: .opacity),
                                 removal: .opacity
                             ))
+                        // The answer as it's written, under its question.
+                        if let live = assistant.live, live.questionID == message.id {
+                            LiveReplyRow(reply: live) {
+                                // Called within the row's own animation: both move together.
+                                if followsReply { proxy.scrollTo(live.id, anchor: .bottom) }
+                            }
+                                .id(live.id)
+                                .padding(.top, 12)
+                                .transition(.opacity)
+                        }
                     }
-                    if assistant.isWorking {
+                    if assistant.isWorking, assistant.live == nil {
                         ShimmerText(text: assistant.activity ?? "…")
                             .padding(.top, 14)
                             .id("thinking")
@@ -240,7 +253,17 @@ struct AssistantView: View {
             .onChange(of: assistant.messages.count) {
                 // Only a sent question jumps down (when scrolled up to read).
                 guard assistant.messages.last?.role == .user else { return }
+                followsReply = true
                 proxy.scrollTo(assistant.messages.last?.id, anchor: .bottom)
+            }
+            .onScrollPhaseChange { _, phase, context in
+                if phase == .interacting {
+                    followsReply = false
+                } else if phase == .idle {
+                    // Back at the bottom: it follows again.
+                    let geometry = context.geometry
+                    followsReply = geometry.visibleRect.maxY >= geometry.contentSize.height - 40
+                }
             }
             .safeAreaBar(edge: .bottom) { inputBar }
         }
@@ -592,43 +615,174 @@ private struct MessageRow: View {
         }
     }
 
-    /// Markdown line by line: headings get a bigger bold font, list markers
-    /// become bullets, rules disappear, the rest keeps its inline styles.
     static func markdown(_ text: String) -> AttributedString {
+        AssistantMarkdown.styled(text)
+    }
+}
+
+/// Markdown line by line: headings get a bigger bold font, list markers
+/// become bullets, rules disappear, the rest keeps its inline styles.
+@MainActor
+enum AssistantMarkdown {
+    /// `isStreaming`: the text is still being written. Its last line may be
+    /// half a marker (`#`, `-`, a `**` not closed yet): left out or closed,
+    /// so no stray symbol flashes before it's complete.
+    static func styled(_ text: String, isStreaming: Bool = false) -> AttributedString {
         // Each message's text is parsed once: the whole list redraws with
         // every update of the conversation (a question sent, a step shown).
-        if let cached = markdownCache[text] { return cached }
-        let result = parseMarkdown(text)
-        if markdownCache.count >= 300 { markdownCache.removeAll(keepingCapacity: true) }
-        markdownCache[text] = result
-        return result
-    }
-
-    private static var markdownCache: [String: AttributedString] = [:]
-
-    private static func parseMarkdown(_ text: String) -> AttributedString {
+        if !isStreaming, let cached = cache[text] { return cached }
         var result = AttributedString()
         let lines = text.components(separatedBy: "\n")
         for (index, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            var body = line
-            var font: Font?
-            if let hashes = trimmed.firstIndex(where: { $0 != "#" }), trimmed.hasPrefix("#"), trimmed[hashes] == " " {
-                let level = trimmed.distance(from: trimmed.startIndex, to: hashes)
-                body = String(trimmed[hashes...]).trimmingCharacters(in: .whitespaces)
-                font = level <= 2 ? .title3.bold() : .headline
-            } else if trimmed.allSatisfy({ "-*_".contains($0) }), trimmed.count >= 3 {
-                continue
-            } else if let marker = ["- ", "* ", "+ "].first(where: { trimmed.hasPrefix($0) }) {
-                let indent = line.prefix { $0 == " " }.count >= 2 ? "    " : ""
-                body = indent + "• " + trimmed.dropFirst(marker.count)
+            let isLast = index == lines.count - 1
+            let part: AttributedString?
+            if isStreaming, isLast {
+                part = partialLine(line)
+            } else if let cached = lineCache[line] {
+                part = cached
+            } else {
+                part = styledLine(line)
+                if lineCache.count >= 600 { lineCache.removeAll(keepingCapacity: true) }
+                lineCache[line] = part
             }
-            var part = (try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
-            if let font { part.font = font }
+            guard let part else { continue }
             result += part
-            if index < lines.count - 1 { result += AttributedString("\n") }
+            if !isLast { result += AttributedString("\n") }
+        }
+        if !isStreaming {
+            if cache.count >= 300 { cache.removeAll(keepingCapacity: true) }
+            cache[text] = result
         }
         return result
+    }
+
+    private static var cache: [String: AttributedString] = [:]
+    /// Lines already written don't change: a reply being written parses
+    /// only its last line again.
+    private static var lineCache: [String: AttributedString?] = [:]
+
+    /// nil for a line that isn't shown (a rule).
+    private static func styledLine(_ line: String) -> AttributedString? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        var body = line
+        var font: Font?
+        if let hashes = trimmed.firstIndex(where: { $0 != "#" }), trimmed.hasPrefix("#"), trimmed[hashes] == " " {
+            let level = trimmed.distance(from: trimmed.startIndex, to: hashes)
+            body = String(trimmed[hashes...]).trimmingCharacters(in: .whitespaces)
+            font = level <= 2 ? .title3.bold() : .headline
+        } else if trimmed.allSatisfy({ "-*_".contains($0) }), trimmed.count >= 3 {
+            return nil
+        } else if let marker = ["- ", "* ", "+ "].first(where: { trimmed.hasPrefix($0) }) {
+            let indent = line.prefix { $0 == " " }.count >= 2 ? "    " : ""
+            body = indent + "• " + trimmed.dropFirst(marker.count)
+        }
+        var part = (try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
+        if let font { part.font = font }
+        return part
+    }
+
+    /// The line being written, as it will look once done.
+    private static func partialLine(_ line: String) -> AttributedString? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // A heading's or a list's marker, or a rule, still on its own.
+        if trimmed.allSatisfy({ "#-*_+".contains($0) }) { return nil }
+        if trimmed.hasPrefix("#"), !trimmed.contains(" ") { return nil }
+        var body = line
+        // Emphasis just opened: its markers wait for the words.
+        while let last = body.last, "*_`".contains(last) { body.removeLast() }
+        if body.trimmingCharacters(in: .whitespaces).isEmpty { return nil }
+        // …and emphasis still open is closed for now.
+        for marker in ["**", "__"] where body.components(separatedBy: marker).count % 2 == 0 {
+            body += marker
+        }
+        // A list's `* ` marker isn't emphasis.
+        let inline = trimmed.hasPrefix("* ") ? String(body.trimmingCharacters(in: .whitespaces).dropFirst(2)) : body
+        let singles = inline.replacingOccurrences(of: "**", with: "").filter { $0 == "*" }.count
+        if singles % 2 == 1 { body += "*" }
+        if body.filter({ $0 == "`" }).count % 2 == 1 { body += "`" }
+        return styledLine(body)
+    }
+}
+
+/// The answer as it's written: each character fades in as the reveal
+/// reaches it, and the row grows a line at a time, smoothly.
+private struct LiveReplyRow: View {
+    @ObservedObject var reply: AssistantLiveReply
+    /// The row grew: room to make for it.
+    var onGrow: () -> Void = {}
+    @State private var height: CGFloat?
+
+    var body: some View {
+        TimelineView(.animation(paused: reply.isIdle(at: Date.timeIntervalSinceReferenceDate))) { context in
+            let now = context.date.timeIntervalSinceReferenceDate
+            let _ = reply.advance(to: now)
+            Text(reply.styled)
+                .lineSpacing(3)
+                .textRenderer(RevealRenderer(
+                    revealed: reply.revealed,
+                    paragraphStarts: reply.paragraphStarts,
+                    settled: reply.settledCount(at: now),
+                    now: now
+                ))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            withAnimation(.smooth(duration: 0.35)) {
+                height = newHeight
+                onGrow()
+            }
+        }
+        // A new line's words are still faint: the row makes room as they come.
+        .frame(height: height, alignment: .top)
+    }
+}
+
+/// Draws the characters reached so far, the newest fading in; lines shown
+/// in full are drawn whole.
+private struct RevealRenderer: TextRenderer {
+    var revealed: [TimeInterval]
+    var paragraphStarts: [Int]
+    var settled: Int
+    var now: TimeInterval
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        // Character indices start again at zero in each paragraph.
+        guard let origin = layout.lazy.compactMap({ $0.first?.characterIndices.min() }).first else { return }
+        var paragraph = -1
+        var lastHigh: Int?
+        for line in layout {
+            let indices = line.lazy.flatMap { $0.lazy.flatMap(\.characterIndices) }.map { origin.distance(to: $0) }
+            guard let low = indices.min(), let high = indices.max() else {
+                // A blank line: a paragraph of its own.
+                paragraph += 1
+                lastHigh = nil
+                continue
+            }
+            if lastHigh.map({ low <= $0 }) ?? true { paragraph += 1 }
+            lastHigh = high
+            let base = paragraphStarts[min(max(paragraph, 0), paragraphStarts.count - 1)]
+            if base + high < settled {
+                context.draw(line)
+                continue
+            }
+            for run in line {
+                for slice in run {
+                    guard let first = slice.characterIndices.first else { continue }
+                    let index = base + origin.distance(to: first)
+                    guard index >= 0, index < revealed.count else { continue }
+                    let progress = min(max((now - revealed[index]) / AssistantLiveReply.fadeDuration, 0), 1)
+                    if progress >= 1 {
+                        context.draw(slice)
+                    } else {
+                        var faded = context
+                        // Eased out: it shows quickly, then settles.
+                        faded.opacity = 1 - (1 - progress) * (1 - progress)
+                        faded.draw(slice)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1360,17 +1514,17 @@ private struct AssistantTipsView: View {
     private var summariesTip: some View {
         let withLyrics = songs.filter { !LyricsAutoMatcher.lacksLyrics($0) }
         let summarized = summaries.summarizedCount(in: withLyrics)
-        let pending = withLyrics.count - summarized
+        let pending = summaries.pending(in: withLyrics).count
         TipCard(
             symbol: "text.quote",
             color: .tileShade(hue: 0.73),
             title: "Know What Songs Are About",
-            detail: "\(AIProvider.current.name) sums up each song's lyrics in one sentence, so the assistant finds a song by its subject and builds mixes around a theme. Visible and editable in the song's Info.",
+            detail: "Each song's lyrics summed up in one sentence, so the assistant finds a song by its subject and builds mixes around a theme. Visible and editable in the song's Info.",
             status: withLyrics.isEmpty ? String(localized: "No song has lyrics yet.") : String(localized: "\(summarized) of \(withLyrics.count) songs with lyrics summed up."),
             isDone: !withLyrics.isEmpty && pending == 0
         ) {
-            if !AIFeatures.isAvailable {
-                Text("Needs a \(AIProvider.current.name) key in AI Features.")
+            if !LyricsSummaries.canRun {
+                Text("Needs Apple Intelligence, or a \(AIProvider.current.name) key in AI Features.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Open AI Features") { openSettings(.ai) }
@@ -1395,9 +1549,15 @@ private struct AssistantTipsView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                Text("About \(Int((Double(pending) / Double(LyricsSummaries.batchSize)).rounded(.up))) requests with your \(AIProvider.current.name) key.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Group {
+                    if LyricsSummaries.usesDevice {
+                        Text("With Apple Intelligence, on this device. Keep VibePod open while it works.")
+                    } else {
+                        Text("About \(Int((Double(pending) / Double(LyricsSummaries.batchSize)).rounded(.up))) requests with your \(AIProvider.current.name) key.")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
             if summarized > 0 {
                 NavigationLink {

@@ -5,5 +5,7 @@ import WidgetKit
 struct LRCplayerWidgetBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingWidget()
+        ProgramsWidget()
+        QuickPlayWidget()
     }
 }

@@ -121,7 +121,7 @@ struct PlayerPanelContent: View {
         ZStack {
             Group {
                 if lyricsReady || playerVM.showLyrics {
-                    LyricsView(playerVM: playerVM)
+                    LyricsView(playerVM: playerVM, spread: lyricsSpread)
                 } else {
                     Color.clear
                 }
@@ -813,6 +813,7 @@ private final class QueueSongCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
+        adoptsRowHover()
         // A rounded veil under the finger, inside the margins.
         let selected = UIView()
         highlight.backgroundColor = UIColor.white.withAlphaComponent(0.1)

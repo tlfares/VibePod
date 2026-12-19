@@ -549,8 +549,20 @@ final class VocalSeparator: @unchecked Sendable {
             vDSP_vmul(right + lead, 1, weights.baseAddress!, 1, right + lead, 1, vDSP_Length(chunkLength))
         }
         var trackStd = std
-        vDSP_vsma(left + lead, 1, &trackStd, track.vocalsLeft + offset, 1, track.vocalsLeft + offset, 1, vDSP_Length(chunkLength))
-        vDSP_vsma(right + lead, 1, &trackStd, track.vocalsRight + offset, 1, track.vocalsRight + offset, 1, vDSP_Length(chunkLength))
+        // Not over a block already final (a song picked up where it was
+        // left): it has all it needs.
+        var first = offset
+        let end = offset + chunkLength
+        while first < end {
+            let block = first / Self.stride
+            let last = min(end, (block + 1) * Self.stride)
+            if !track.isFinal(block: block) {
+                let n = vDSP_Length(last - first)
+                vDSP_vsma(left + lead + (first - offset), 1, &trackStd, track.vocalsLeft + first, 1, track.vocalsLeft + first, 1, n)
+                vDSP_vsma(right + lead + (first - offset), 1, &trackStd, track.vocalsRight + first, 1, track.vocalsRight + first, 1, n)
+            }
+            first = last
+        }
         return true
     }
 }
@@ -599,16 +611,33 @@ final class SeparationJob: @unchecked Sendable {
     private var done: [Bool]
     private let remaining: Atomic<Int>
 
+    /// Final blocks when it was last kept: they aren't separated again.
+    private var keptBlocks: Int
+
+    /// `track`'s final blocks are already in: only what's missing is
+    /// separated (a window is done once every block it adds to is final).
     init(track: StageTrack, id: UUID) {
         self.track = track
         self.id = id
         (mean, std) = track.statistics()
         let count = (track.count + VocalSeparator.stride - 1) / VocalSeparator.stride
-        done = [Bool](repeating: false, count: count)
-        remaining = Atomic(count)
+        done = (0..<count).map { chunk in
+            track.isFinal(block: chunk) && (chunk + 1 >= count || track.isFinal(block: chunk + 1))
+        }
+        remaining = Atomic(done.count(where: { !$0 }))
+        keptBlocks = track.finalBlocks
     }
 
     var isDone: Bool { remaining.load(ordering: .relaxed) == 0 }
+
+    /// What's separated so far, kept for next time, if more than last
+    /// time. Never while it's being separated.
+    func keepProgress() {
+        let blocks = track.finalBlocks
+        guard !isDone, blocks > keptBlocks else { return }
+        keptBlocks = blocks
+        VocalsCache.savePart(track, for: id)
+    }
     var fraction: Double { 1 - Double(remaining.load(ordering: .relaxed)) / Double(max(done.count, 1)) }
     /// Not separated where it's wanted.
     var isBehind: Bool { !track.isReady(sample: min(track.count - 1, max(0, focus.load(ordering: .relaxed)))) }
@@ -645,6 +674,7 @@ extension VocalSeparator {
               let scratch = Scratch() else { return false }
         let work = Work(separator: VocalSeparator(model: model.model), scratch: scratch)
         var turn = 0
+        var kept = ContinuousClock.now
         while !Task.isCancelled {
             let pending = jobs.filter { !$0.isDone }
             guard !pending.isEmpty else { return true }
@@ -663,6 +693,11 @@ extension VocalSeparator {
                 Task.detached(priority: .utility) { VocalsCache.save(job.track, for: job.id) }
             }
             progress()
+            if ContinuousClock.now - kept > .seconds(45) {
+                // What's done kept now and then, in case the app is closed.
+                kept = ContinuousClock.now
+                for job in pending { job.keepProgress() }
+            }
             if !urgent, !job.isDone {
                 // As long a break as the window took.
                 let took = ContinuousClock.now - started
@@ -734,9 +769,24 @@ final class StageTrack: @unchecked Sendable {
         return ready[block] != 0
     }
 
+    /// Its vocals there are done (only the separation's task writes).
+    func isFinal(block: Int) -> Bool {
+        block < blockCount && ready[block] != 0
+    }
+
+    var finalBlocks: Int { readyCount.load(ordering: .acquiring) }
+
+    /// Final blocks read back from a song left halfway.
+    func restore(final: [Bool]) {
+        for block in 0..<min(blockCount, final.count) where final[block] && ready[block] == 0 {
+            ready[block] = 1
+            readyCount.add(1, ordering: .releasing)
+        }
+    }
+
     /// Divides the weighted sums by the weights that went into them.
     func finish(block: Int, mean: Float) {
-        guard block < blockCount else { return }
+        guard block < blockCount, ready[block] == 0 else { return }
         let stride = VocalSeparator.stride
         let start = block * stride
         let end = min(count, start + stride)
@@ -882,12 +932,78 @@ final class StageTrack: @unchecked Sendable {
 // MARK: - Cache
 
 /// Separated vocals, kept so a song is ready at once the next time.
+/// The songs of the mashups kept (drafts, library) are set apart: never
+/// let go to make room, nor by iOS when space runs short. A song left
+/// halfway keeps what's done, to go on from there.
 enum VocalsCache {
     private static let directory = URL.cachesDirectory.appending(path: "SingAlong", directoryHint: .isDirectory)
+    private static let keptDirectory = URL.applicationSupportDirectory.appending(path: "Separated", directoryHint: .isDirectory)
     private static let limit = 30
+    /// Remembered between launches: a mashup's song separated before the
+    /// Mashup is opened (Sing Along, A Cappella) goes straight apart.
+    private static let keptKey = "separatedKeptSongs"
+    private static let kept = Mutex<Set<UUID>>(Set((UserDefaults.standard.stringArray(forKey: keptKey) ?? []).compactMap(UUID.init(uuidString:))))
 
-    private static func url(for id: UUID) -> URL {
-        directory.appending(path: id.uuidString + ".caf")
+    private enum Kind: String, CaseIterable {
+        case whole = ".caf"
+        case part = ".part.caf"
+        case blocks = ".part"
+    }
+
+    private static func name(_ id: UUID, _ kind: Kind) -> String { id.uuidString + kind.rawValue }
+
+    /// Where it is, kept apart or not.
+    private static func url(for id: UUID, _ kind: Kind = .whole) -> URL {
+        let apart = keptDirectory.appending(path: name(id, kind))
+        return FileManager.default.fileExists(atPath: apart.path) ? apart : directory.appending(path: name(id, kind))
+    }
+
+    /// Where it's written: apart for a mashup's song.
+    private static func home(for id: UUID) -> URL {
+        folder(apart: kept.withLock { $0.contains(id) })
+    }
+
+    private static func folder(apart: Bool) -> URL {
+        var folder = apart ? keptDirectory : directory
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if apart {
+            // Large and made again on demand: not in backups.
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? folder.setResourceValues(values)
+        }
+        return folder
+    }
+
+    private static func id(of file: URL) -> UUID? {
+        UUID(uuidString: String(file.lastPathComponent.prefix(36)))
+    }
+
+    /// The songs whose sound is kept apart; the others go back with the
+    /// rest, the least recently used let go first.
+    static func keep(_ ids: Set<UUID>) {
+        kept.withLock { $0 = ids }
+        UserDefaults.standard.set(ids.map(\.uuidString).sorted(), forKey: keptKey)
+        let manager = FileManager.default
+        let apart = (try? manager.contentsOfDirectory(at: keptDirectory, includingPropertiesForKeys: nil)) ?? []
+        let rest = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let leaving = apart.filter { id(of: $0).map { !ids.contains($0) } ?? false }
+        let coming = rest.filter { id(of: $0).map(ids.contains) ?? false }
+        if !leaving.isEmpty { _ = folder(apart: false) }
+        for file in leaving {
+            let target = directory.appending(path: file.lastPathComponent)
+            try? manager.removeItem(at: target)
+            try? manager.moveItem(at: file, to: target)
+            // Recently used: not the first let go.
+            try? manager.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+        }
+        if !coming.isEmpty { _ = folder(apart: true) }
+        for file in coming {
+            let target = keptDirectory.appending(path: file.lastPathComponent)
+            try? manager.removeItem(at: target)
+            try? manager.moveItem(at: file, to: target)
+        }
+        if !leaving.isEmpty { trim() }
     }
 
     static func load(_ id: UUID, into track: StageTrack) -> Bool {
@@ -914,6 +1030,43 @@ enum VocalsCache {
         return true
     }
 
+    /// What was separated of a song left halfway, into `track`; its blocks
+    /// are final. False if nothing.
+    static func loadPart(_ id: UUID, into track: StageTrack) -> Bool {
+        guard let data = try? Data(contentsOf: url(for: id, .blocks)), data.count == track.blockCount else { return false }
+        let final = data.map { $0 != 0 }
+        let piece = 1 << 16
+        guard final.contains(true),
+              let file = try? AVAudioFile(forReading: url(for: id, .part), commonFormat: .pcmFormatFloat32, interleaved: false),
+              Int(file.length) == track.count, file.processingFormat.channelCount == 2,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(piece)),
+              let channels = buffer.floatChannelData else { return false }
+        var done = 0
+        while done < track.count {
+            let wanted = min(piece, track.count - done)
+            let n = (try? file.read(into: buffer, frameCount: AVAudioFrameCount(wanted))) != nil ? min(Int(buffer.frameLength), track.count - done) : 0
+            guard n > 0 else {
+                track.vocalsLeft.update(repeating: 0, count: done)
+                track.vocalsRight.update(repeating: 0, count: done)
+                return false
+            }
+            (track.vocalsLeft + done).update(from: channels[0], count: n)
+            (track.vocalsRight + done).update(from: channels[1], count: n)
+            done += n
+        }
+        // Only the final blocks: the rest starts from nothing.
+        let stride = VocalSeparator.stride
+        for block in 0..<track.blockCount where !final[block] {
+            let start = block * stride
+            let n = min(track.count, start + stride) - start
+            (track.vocalsLeft + start).update(repeating: 0, count: n)
+            (track.vocalsRight + start).update(repeating: 0, count: n)
+        }
+        track.restore(final: final)
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url(for: id, .part).path)
+        return true
+    }
+
     /// Part of a song's kept vocals, from `start`, as long as `track`.
     static func excerpt(_ id: UUID, from start: Int, into track: StageTrack) -> Bool {
         guard start >= 0,
@@ -931,7 +1084,25 @@ enum VocalsCache {
     }
 
     static func save(_ track: StageTrack, for id: UUID) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard write(track, to: home(for: id).appending(path: name(id, .whole)), finalOnly: false) else { return }
+        for kind in [Kind.part, .blocks] { try? FileManager.default.removeItem(at: url(for: id, kind)) }
+        trim()
+    }
+
+    /// The blocks final so far; the rest silent.
+    static func savePart(_ track: StageTrack, for id: UUID) {
+        let final = (0..<track.blockCount).map { track.isFinal(block: $0) }
+        guard final.contains(true) else { return }
+        let folder = home(for: id)
+        guard write(track, to: folder.appending(path: name(id, .part)), finalOnly: true) else { return }
+        try? Data(final.map { $0 ? 1 : 0 }).write(to: folder.appending(path: name(id, .blocks)), options: .atomic)
+        trim()
+    }
+
+    private static func write(_ track: StageTrack, to url: URL, finalOnly: Bool) -> Bool {
+        // Not left in the other place.
+        let other = url.deletingLastPathComponent().standardizedFileURL == keptDirectory.standardizedFileURL ? directory : keptDirectory
+        try? FileManager.default.removeItem(at: other.appending(path: url.lastPathComponent))
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatAppleLossless,
             AVSampleRateKey: StageTrack.sampleRate,
@@ -939,25 +1110,38 @@ enum VocalsCache {
             AVEncoderBitDepthHintKey: 16
         ]
         let piece = 1 << 16
-        guard let file = try? AVAudioFile(forWriting: url(for: id), settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false),
+        let stride = VocalSeparator.stride
+        guard let file = try? AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(piece)),
-              let channels = buffer.floatChannelData else { return }
+              let channels = buffer.floatChannelData else { return false }
         var done = 0
         while done < track.count {
             let n = min(piece, track.count - done)
             buffer.frameLength = AVAudioFrameCount(n)
             channels[0].update(from: track.vocalsLeft + done, count: n)
             channels[1].update(from: track.vocalsRight + done, count: n)
+            if finalOnly {
+                var from = done
+                while from < done + n {
+                    let block = from / stride
+                    let to = min(done + n, (block + 1) * stride)
+                    if !track.isFinal(block: block) {
+                        (channels[0] + (from - done)).update(repeating: 0, count: to - from)
+                        (channels[1] + (from - done)).update(repeating: 0, count: to - from)
+                    }
+                    from = to
+                }
+            }
             do {
                 try file.write(from: buffer)
             } catch {
                 // Half a song isn't kept.
-                try? FileManager.default.removeItem(at: url(for: id))
-                return
+                try? FileManager.default.removeItem(at: url)
+                return false
             }
             done += n
         }
-        trim()
+        return true
     }
 
     /// Already separated: ready at once.
@@ -967,26 +1151,40 @@ enum VocalsCache {
 
     static func clear() {
         try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.removeItem(at: keptDirectory)
+    }
+
+    /// A song whose sound changed: separated again when it's next sung.
+    static func remove(_ id: UUID) {
+        for folder in [directory, keptDirectory] {
+            for kind in Kind.allCases { try? FileManager.default.removeItem(at: folder.appending(path: name(id, kind))) }
+        }
     }
 
     /// The songs kept, and the space they take.
     static func usage() -> (songs: Int, bytes: Int64) {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let files = [directory, keptDirectory].flatMap {
+            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        }
         let bytes = files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-        return (files.count, bytes)
+        return (Set(files.compactMap(id(of:))).count, bytes)
     }
 
-    /// Keeps the most recently used songs.
+    /// Keeps the most recently used songs (not those kept apart).
     private static func trim() {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys),
-              files.count > limit else { return }
-        let sorted = files.sorted {
-            let a = (try? $0.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
-            let b = (try? $1.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
-            return a > b
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        var used: [UUID: Date] = [:]
+        for file in files {
+            guard let id = id(of: file) else { continue }
+            let date = (try? file.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+            used[id] = max(used[id] ?? .distantPast, date)
         }
-        for file in sorted.dropFirst(limit) { try? FileManager.default.removeItem(at: file) }
+        guard used.count > limit else { return }
+        let gone = Set(used.sorted { $0.value > $1.value }.dropFirst(limit).map(\.key))
+        for file in files where id(of: file).map(gone.contains) ?? false {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Combine
+import TipKit
 
 /// Where the mini player sits on screen, so the Now Playing card can grow out
 /// of it and collapse back into it (window coordinates).
@@ -328,6 +329,8 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
     private var phase: Phase = .hidden {
         didSet {
             MusicVideoPlayer.shared.isPlayerPresented = phase != .hidden
+            // The cover's tip waits for the opening to land.
+            if MusicVideoTip.playerIsOpen != (phase == .shown) { MusicVideoTip.playerIsOpen = phase == .shown }
             NowPlayingVisibility.shared.set(phase != .hidden, coversApp: phase == .shown && !MacApp.isActive)
             frameRateBoost.isActive = phase == .expanding || phase == .dragging || phase == .collapsing
         }

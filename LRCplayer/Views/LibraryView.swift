@@ -5,6 +5,14 @@ enum HomeItem: Identifiable {
     case album(Album)
     case playlist(Playlist)
 
+    /// What it carries when picked up (see `songsDraggable`).
+    var songIDs: [UUID] {
+        switch self {
+        case let .album(album): album.songs.map(\.id)
+        case let .playlist(playlist): playlist.songs
+        }
+    }
+
     var id: String {
         switch self {
         case let .album(album): "album-\(album.id.pinKey)-\(album.id.singleSongID?.uuidString ?? "")"
@@ -370,6 +378,15 @@ struct ImportMenuItems: View {
         Section {
             Button("Import Files", systemImage: "folder.badge.plus") {
                 router.importer = .audio
+            }
+            // Its sound a song, the video its clip.
+            Menu("Import Video", systemImage: "film") {
+                Button("Photos", systemImage: "photo.on.rectangle") {
+                    router.picksVideoFromPhotos = true
+                }
+                Button("Files", systemImage: "folder") {
+                    router.importer = .video
+                }
             }
             // On the Mac, the same import reads the Music app's library.
             if MacApp.isActive {
@@ -837,6 +854,7 @@ private struct HomeShelf<Menu: View>: View {
             HomeItemMenu(item: item)
             extraMenu(item)
         }
+        .songsDraggable(item.songIDs)
     }
 }
 
@@ -1194,9 +1212,10 @@ struct ColumnsLayout: Layout {
 struct Jiggle: ViewModifier {
     let isOn: Bool
     let seed: Int
+    /// Degrees each way: less for long tiles, whose ends travel further.
+    var amplitude = 1.6
 
     func body(content: Content) -> some View {
-        let amplitude = 1.6
         let step = 0.11 + Double(abs(seed) % 4) * 0.008
         let startsLeft = seed % 2 == 0
         content.keyframeAnimator(initialValue: 0.0, repeating: isOn) { view, angle in
@@ -1845,6 +1864,7 @@ private struct HomeItemGrid<Menu: View>: View {
                         HomeItemMenu(item: item)
                         extraMenu(item)
                     }
+                    .songsDraggable(item.songIDs)
                 }
             }
             .padding(.horizontal, 20)

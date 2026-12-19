@@ -274,8 +274,27 @@ final class LibraryViewModel: ObservableObject {
         libraryService.addSongToPlaylist(songId: songId, playlistId: playlistId)
     }
 
-    func removeFromPlaylist(songId: UUID, playlistId: UUID) {
+    /// `undoable`: from a menu or a swipe, with a few seconds to take it
+    /// back (not from the ticks of the Add to Playlist picker).
+    func removeFromPlaylist(songId: UUID, playlistId: UUID, undoable: Bool = false) {
+        let before = libraryService.playlists.first { $0.id == playlistId }
         libraryService.removeSongFromPlaylist(songId: songId, playlistId: playlistId)
+        guard undoable, let before, before.songs.contains(songId) else { return }
+        UndoCenter.shared.offer(String(localized: "Removed from Playlist")) { [libraryService] in
+            libraryService.restorePlaylistSongs(playlistId: playlistId, songs: before.songs, manualSongOrder: before.manualSongOrder)
+        }
+    }
+
+    /// Songs dropped on a playlist, with a few seconds to take them back.
+    func addDroppedSongs(_ ids: [UUID], to playlistId: UUID) {
+        guard let playlist = libraryService.playlists.first(where: { $0.id == playlistId }), playlist.takesSongs else { return }
+        var seen = Set(playlist.songs)
+        let added = ids.filter { libraryService.song(withID: $0) != nil && seen.insert($0).inserted }
+        guard !added.isEmpty else { return }
+        libraryService.addSongsToPlaylist(songIds: added, playlistId: playlistId)
+        UndoCenter.shared.offer(String(localized: "Added to “\(playlist.name)”")) { [libraryService] in
+            libraryService.removeSongsFromPlaylist(songIds: added, playlistId: playlistId)
+        }
     }
 
     func moveSongInPlaylist(playlistId: UUID, from: Int, to: Int) {
@@ -330,9 +349,25 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func deletePlaylist(_ playlist: Playlist) {
+        let stored = libraryService.playlists.first { $0.id == playlist.id } ?? playlist
+        let index = libraryService.playlists.firstIndex { $0.id == playlist.id } ?? libraryService.playlists.count
+        // Deleting the Mashups playlist clears these: put back on undo.
+        let mashupsDeleted = UserDefaults.standard.bool(forKey: "mashupsPlaylistDeleted")
+        let localMashupsID = Playlist.localMashupsID
         libraryService.deletePlaylist(playlist)
-        if pinnedPlaylists.removeValue(forKey: playlist.id.uuidString) != nil {
+        let pin = pinnedPlaylists.removeValue(forKey: playlist.id.uuidString)
+        if pin != nil {
             UserDefaults.standard.set(pinnedPlaylists, forKey: "pinnedPlaylists")
+        }
+        UndoCenter.shared.offer(String(localized: "Playlist Deleted")) { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(mashupsDeleted, forKey: "mashupsPlaylistDeleted")
+            Playlist.localMashupsID = localMashupsID
+            libraryService.restorePlaylist(stored, at: index)
+            if let pin {
+                pinnedPlaylists[stored.id.uuidString] = pin
+                UserDefaults.standard.set(pinnedPlaylists, forKey: "pinnedPlaylists")
+            }
         }
     }
 

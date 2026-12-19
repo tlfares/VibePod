@@ -221,7 +221,7 @@ enum HiddenSettings {
     }
 
     /// Why a feature needing the separation model is greyed out.
-    static let needsModelNote = String(localized: "Needs the on-device model: Settings › Exclusive Features › Sing Along")
+    static let needsModelNote = String(localized: "Needs the on-device vocal model: Settings › Extras › Vocal Separation")
 
     static func matchesUnlockCode(_ text: String) -> Bool {
         guard !unlockCode.isEmpty else { return false }
@@ -322,9 +322,19 @@ final class InfusedTint: ObservableObject {
     static let shared = InfusedTint()
 
     /// Read by `AppTint.uiColor` from anywhere; written on the main actor.
-    nonisolated(unsafe) private(set) static var uiColor: UIColor = AppTint.gray.uiColor
+    /// The last song's tint, kept for the next launch (the song comes back
+    /// a moment after the app opens); the app icon's red before any song.
+    nonisolated(unsafe) private(set) static var uiColor: UIColor = storedTint()
 
-    @Published private(set) var color: Color = Color(uiColor: AppTint.gray.uiColor)
+    @Published private(set) var color: Color = Color(uiColor: InfusedTint.uiColor)
+
+    /// The last tint's hue, or -1 for the neutral one. Absent: no song yet.
+    nonisolated private static let storedHueKey = "infusedTintLastHue"
+
+    nonisolated private static func storedTint() -> UIColor {
+        guard let hue = UserDefaults.standard.object(forKey: storedHueKey) as? Double else { return AppTint.red.uiColor }
+        return hue < 0 ? AppTint.gray.uiColor : tint(hue: CGFloat(hue))
+    }
     private var cancellable: AnyCancellable?
     private var sourceKey: String?
 
@@ -341,7 +351,10 @@ final class InfusedTint: ObservableObject {
         let key = source?.cacheKey
         guard key != sourceKey else { return }
         sourceKey = key
-        let tint = Self.tint(from: Song.accentUIColor(for: source), hasArtwork: source != nil)
+        // No song: keep the last one's tint (or the icon's red, see `storedTint`).
+        guard let source else { return }
+        let (tint, hue) = Self.tint(from: Song.accentUIColor(for: source))
+        UserDefaults.standard.set(Double(hue), forKey: Self.storedHueKey)
         Self.uiColor = tint
         withAnimation(.smooth(duration: 0.8)) { color = Color(uiColor: tint) }
         if AppTint.current == .infused {
@@ -351,11 +364,15 @@ final class InfusedTint: ObservableObject {
 
     /// Nonisolated: SwiftUI resolves the dynamic color off the main thread
     /// while rendering, so the provider must not inherit the main actor.
-    nonisolated private static func tint(from page: UIColor, hasArtwork: Bool) -> UIColor {
+    nonisolated private static func tint(from page: UIColor) -> (UIColor, CGFloat) {
         var hue = CGFloat(0), saturation = CGFloat(0), brightness = CGFloat(0), alpha = CGFloat(0)
         page.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         // Gray, black and white covers: a neutral accent.
-        guard hasArtwork, saturation >= 0.12 else { return AppTint.gray.uiColor }
+        guard saturation >= 0.12 else { return (AppTint.gray.uiColor, -1) }
+        return (tint(hue: hue), hue)
+    }
+
+    nonisolated private static func tint(hue: CGFloat) -> UIColor {
         let light = UIColor(hue: hue, saturation: 0.72, brightness: 0.74, alpha: 1)
         let dark = UIColor(hue: hue, saturation: 0.42, brightness: 1, alpha: 1)
         return UIColor { @Sendable traits in

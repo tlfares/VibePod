@@ -52,6 +52,7 @@ struct ContentView: View {
     }
 
     @State private var tabBarStandsAside = false
+    @State private var whatsNew: WhatsNew.Content?
 
     /// Wide screen with the bottom bar: the player floats above it. Beside a
     /// tab bar standing on the side (an iPhone Duo's screens), it floats at
@@ -96,6 +97,8 @@ struct ContentView: View {
                 Tab(tab.title, systemImage: tab.systemImage, value: tab, role: tab == .search ? .search : nil) {
                     tabContent(tab)
                 }
+                // Songs held over it open the playlists, to drop them on one.
+                .springLoadingBehavior(tab == .playlists ? .enabled : .automatic)
             }
         }
         // Compact for the tab view only: the tab bar stays at the bottom
@@ -168,6 +171,8 @@ struct ContentView: View {
         Tab(tab.title, systemImage: tab.systemImage, value: tab) {
             tabContent(tab)
         }
+        // Songs held over it open the playlists, to drop them on one.
+        .springLoadingBehavior(tab == .playlists ? .enabled : .automatic)
     }
 
     var body: some View {
@@ -176,6 +181,7 @@ struct ContentView: View {
         .tabBarMinimizeBehavior(usesFloatingMiniPlayer ? .never : .onScrollDown)
         .tabViewBottomAccessory(isEnabled: chrome.hasSong && !usesFloatingMiniPlayer && !usesPagePlayerBar) {
             MiniPlayerView()
+                .modifier(PlayLaterDrop())
         }
         .overlay {
             if showsFloatingMiniPlayer {
@@ -227,6 +233,7 @@ struct ContentView: View {
             .portraitLocked()
             .macCoversWindow()
         }
+        .modifier(VideoImportPresenter(router: router, libraryVM: libraryVM))
         .sheet(item: $router.assistant) { mode in
             AssistantView(mode: mode)
                 .environmentObject(libraryVM)
@@ -308,6 +315,7 @@ struct ContentView: View {
                     cloudSync.resumeOffer = nil
                 }
                 MissingCoverBanner(prompt: coverPrompt, isHidden: chrome.showPlayer)
+                UndoBanner()
             }
         }
         .sheet(item: Binding(
@@ -318,6 +326,16 @@ struct ContentView: View {
                 .environmentObject(libraryVM)
         }
         .task { MissingCoverPrompt.shared.start(libraryVM: libraryVM) }
+        .task {
+            // Once the launch has settled; not over a player opened from a
+            // widget (next launch, then).
+            try? await Task.sleep(for: .seconds(0.8))
+            guard !chrome.showPlayer else { return }
+            whatsNew = WhatsNew.pending(libraryIsEmpty: libraryService.songs.isEmpty)
+        }
+        .sheet(item: $whatsNew) { content in
+            WhatsNewView(content: content)
+        }
         .onOpenURL(perform: handleWidgetURL)
         .onReceive(SiriRouting.shared.$route.compactMap { $0 }) { route in
             SiriRouting.shared.route = nil
@@ -330,7 +348,11 @@ struct ContentView: View {
             playerVM.showPlayer = false
             router.assistant = mode
         }
-        .task { SiriIndex.shared.start() }
+        .task {
+            SiriIndex.shared.start()
+            ProgramRemote.shared.start()
+            QuickPlayRemote.shared.start()
+        }
         .task { PlaylistShareService.shared.start(libraryVM: libraryVM) }
 
         // Folding or unfolding an iPhone Duo moves the app to the other
@@ -443,6 +465,18 @@ struct ContentView: View {
             perform(query.first(where: { $0.name == "lyrics" })?.value == "1" ? .lyrics : .player)
         case "collection":
             perform(.collection)
+        // A Program's tile on the Programs widget: its editor, as in the app.
+        case "program":
+            let id = query.first(where: { $0.name == "id" })?.value.flatMap(UUID.init(uuidString:))
+            let program = id.flatMap { ProgramStore.shared.program(withID: $0) }
+            let isNew = query.first(where: { $0.name == "new" })?.value == "1"
+            guard program != nil || isNew else { return }
+            if playerVM.showPlayer { playerVM.dismissPlayer() }
+            router.openPlaylists()
+            // Once the page is up: its sheet presents the editor.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                if let program { ProgramStore.shared.edit(program) } else { ProgramStore.shared.newProgram() }
+            }
         default:
             break
         }
@@ -504,6 +538,13 @@ private struct LibraryFileImporter: ViewModifier {
                 libraryVM.selectLyricsFolder(urls[0])
             case .lyricsFile:
                 libraryVM.associateSelectedLyrics(urls[0])
+            case .video:
+                // Once the picker is gone.
+                let url = urls[0]
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    router.videoImport = VideoImportRequest(source: .file(url))
+                }
             case nil:
                 break
             }
@@ -515,6 +556,7 @@ private struct LibraryFileImporter: ViewModifier {
         case .audio: FileImportService.importableContentTypes
         case .lyricsFolder: [.folder]
         case .lyricsFile: [UTType(filenameExtension: "lrc") ?? .plainText, .plainText]
+        case .video: [.movie]
         // Never presented without a kind; SwiftUI still warns on an empty list.
         case nil: [.item]
         }
@@ -552,17 +594,92 @@ struct StatusToast: View {
                     }
                     Text(message)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .glassEffect(.regular, in: Capsule())
+                // A capsule on one line, rounded corners on more.
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 12)
                 .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.35), value: message)
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Undo
+
+/// A few seconds to take back what was just deleted ("Playlist Deleted ·
+/// Undo"), then it goes away on its own. One at a time: the newest wins.
+@MainActor
+final class UndoCenter: ObservableObject {
+    static let shared = UndoCenter()
+
+    struct Offer: Identifiable {
+        let id = UUID()
+        let message: String
+        let undo: @MainActor () -> Void
+    }
+
+    @Published private(set) var current: Offer?
+
+    func offer(_ message: String, undo: @escaping @MainActor () -> Void) {
+        current = Offer(message: message, undo: undo)
+    }
+
+    func undo() {
+        guard let offer = current else { return }
+        current = nil
+        offer.undo()
+    }
+
+    func expire(_ id: UUID) {
+        if current?.id == id { current = nil }
+    }
+}
+
+/// The undo offer: a small capsule at the top, like the status toast.
+struct UndoBanner: View {
+    @ObservedObject private var center = UndoCenter.shared
+    @State private var undone = 0
+
+    var body: some View {
+        Group {
+            if let offer = center.current {
+                HStack(spacing: 12) {
+                    Text(offer.message)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Button {
+                        undone += 1
+                        withAnimation(.smooth) { center.undo() }
+                    } label: {
+                        Text("Undo")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.tint)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 14)
+                .padding(.vertical, 6)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .task(id: offer.id) {
+                    try? await Task.sleep(for: .seconds(6))
+                    if !Task.isCancelled { center.expire(offer.id) }
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.35), value: center.current?.id)
+        .sensoryFeedback(.success, trigger: undone)
     }
 }
 

@@ -63,23 +63,25 @@ struct AutolistEditorView: View {
 
                 Section {
                     NavigationLink {
-                        MultiSelectionPage(title: "Artists", options: listed(libraryVM.artists.map(\.name), keeping: rules.artists), selection: $rules.artists) { name in
+                        MultiSelectionPage(title: "Artists", options: listed(libraryVM.artists.map(\.name), keeping: rules.artists + rules.excludedArtists),
+                                           selection: $rules.artists, excluded: $rules.excludedArtists) { name in
                             // Same round photo as the Artists page; a monogram when unknown.
                             ArtistAvatarView(artistName: name, songs: libraryVM.artist(named: name)?.songs ?? [], size: 36)
                         }
                     } label: {
-                        LabeledContent("Artists", value: AutolistRules.artistsSummary(rules.artists) ?? String(localized: "Any"))
+                        LabeledContent("Artists", value: AutolistRules.artistsSummary(rules.artists, excluded: rules.excludedArtists) ?? String(localized: "Any"))
                     }
                     NavigationLink {
-                        MultiSelectionPage(title: "Genres", options: listed(libraryVM.genres.map(\.name), keeping: rules.genres), selection: $rules.genres)
+                        MultiSelectionPage(title: "Genres", options: listed(libraryVM.genres.map(\.name), keeping: rules.genres + rules.excludedGenres),
+                                           selection: $rules.genres, excluded: $rules.excludedGenres)
                     } label: {
-                        LabeledContent("Genres", value: AutolistRules.genresSummary(rules.genres) ?? String(localized: "Any"))
+                        LabeledContent("Genres", value: AutolistRules.genresSummary(rules.genres, excluded: rules.excludedGenres) ?? String(localized: "Any"))
                     }
-                    Picker("Decade", selection: $rules.decade.animation(.smooth)) {
-                        Text("Any").tag(Int?.none)
-                        ForEach(decades, id: \.self) { decade in
-                            Text(AutolistRules.decadeTitle(decade)).tag(Int?.some(decade))
-                        }
+                    NavigationLink {
+                        MultiSelectionPage(title: "Decades", options: decades.map(AutolistRules.decadeTitle), selection: decadeTitles,
+                                           isSearchable: false, anyTitle: anyDecade)
+                    } label: {
+                        LabeledContent("Decades", value: AutolistRules.decadesSummary(rules.decades) ?? anyDecade)
                     }
                     Toggle("Only Songs with Lyrics", isOn: $rules.requiresLyrics.animation(.smooth))
                 } header: {
@@ -209,10 +211,20 @@ struct AutolistEditorView: View {
         options + selected.filter { !options.contains($0) }
     }
 
+    /// Newest first, as before; the ones picked stay listed.
+    private var anyDecade: String { String(localized: "Any Decade", comment: "No decade filter, as the value of the Decades row (feminine in French: « Toutes »)") }
+
     private var decades: [Int] {
-        var set = Set(libraryVM.songs.compactMap { $0.year > 0 ? $0.year / 10 * 10 : nil })
-        if let decade = rules.decade { set.insert(decade) }
-        return set.sorted(by: >)
+        Set(libraryVM.songs.compactMap { $0.year > 0 ? $0.year / 10 * 10 : nil }).union(rules.decades).sorted(by: >)
+    }
+
+    /// The decades as the page lists them.
+    private var decadeTitles: Binding<[String]> {
+        let byTitle = Dictionary(decades.map { (AutolistRules.decadeTitle($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return Binding(
+            get: { rules.decades.sorted(by: >).map(AutolistRules.decadeTitle) },
+            set: { titles in rules.decades = titles.compactMap { byTitle[$0] }.sorted() }
+        )
     }
 
     private var selectionFooter: String {

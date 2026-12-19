@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import FoundationModels
 import Security
 
 /// Who runs the AI features, with the user's own key: Groq (free plan) or
@@ -76,7 +77,9 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     /// keys can't call some models at all, so each is tried in turn.
     var lightModels: [String] {
         switch self {
-        case .groq: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        // Each model has its own requests a day on Groq's free plan: 120B
+        // comes last, kept for the assistant.
+        case .groq: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
         case .mistral: ["mistral-small-latest", "ministral-14b-latest", "ministral-8b-latest"]
         }
     }
@@ -92,7 +95,9 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     /// The assistant and programs, best first.
     var strongModels: [String] {
         switch self {
-        case .groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        // Qwen before 20B: once 120B's requests for the day are spent, the
+        // next best.
+        case .groq: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
         case .mistral: ["mistral-medium-latest", "mistral-small-latest", "ministral-14b-latest", "ministral-8b-latest"]
         }
     }
@@ -132,8 +137,14 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     /// What a chat request adds for this model: reasoning models think
     /// briefly, and keep their thoughts to themselves.
     static func extras(for model: String) -> [String: Any] {
-        guard model.hasPrefix("openai/gpt-oss") else { return [:] }
-        return ["reasoning_effort": "low", "include_reasoning": false]
+        if model.hasPrefix("openai/gpt-oss") {
+            return ["reasoning_effort": "low", "include_reasoning": false]
+        }
+        // Qwen takes reasoning_format instead (the two can't be combined).
+        if model.hasPrefix("qwen/") {
+            return ["reasoning_effort": "low", "reasoning_format": "hidden"]
+        }
+        return [:]
     }
 }
 
@@ -455,7 +466,10 @@ enum MistralClient {
             throw MistralError.fileTooLarge
         case 429:
             let limit = http.value(forHTTPHeaderField: "x-ratelimit-limit-req-minute")
-            if limit == "0" {
+            // Groq: the model's requests for the day are spent. Set aside
+            // at once, rather than waited on for nothing.
+            let leftToday = http.value(forHTTPHeaderField: "x-ratelimit-remaining-requests")
+            if limit == "0" || leftToday == "0" {
                 noteRefusal(http, data)
                 throw MistralError.modelUnavailable
             }
@@ -516,7 +530,8 @@ private extension Data {
 // MARK: - Lyrics summaries
 
 /// One sentence per song saying what its lyrics are about, written by
-/// Mistral from the lyrics. The assistant reads them to find a song by its
+/// Groq or Mistral from the lyrics (or, without a key, by Apple's model on
+/// the device). The assistant reads them to find a song by its
 /// subject ("the one about a road trip") and to build themed mixes. Shown
 /// and editable only in the song's Info.
 @MainActor
@@ -542,6 +557,13 @@ final class LyricsSummaries: ObservableObject {
     private static let lyricsLimit = 1200
     /// Cut short by leaving the app: picked up again on return.
     private var interrupted: [Song]?
+    /// Songs Apple's model won't sum up (its guardrails, a language it
+    /// doesn't read): not asked again until the app restarts.
+    private var declined: Set<UUID> = []
+
+    /// Without a key, Apple's model on the device sums up, one song at a time.
+    static var usesDevice: Bool { !AIFeatures.isAvailable && OnDeviceEngine.isAvailable }
+    static var canRun: Bool { AIFeatures.isAvailable || OnDeviceEngine.isAvailable }
     private var extraQueue: [Song] = []
     private var extraTask: Task<Void, Never>?
 
@@ -627,7 +649,7 @@ final class LyricsSummaries: ObservableObject {
 
     /// Songs with lyrics and no summary yet.
     func pending(in songs: [Song]) -> [Song] {
-        songs.filter { entries[$0.id] == nil && !LyricsAutoMatcher.lacksLyrics($0) }
+        songs.filter { entries[$0.id] == nil && !declined.contains($0.id) && !LyricsAutoMatcher.lacksLyrics($0) }
     }
 
     func summarizedCount(in songs: [Song]) -> Int {
@@ -639,7 +661,11 @@ final class LyricsSummaries: ObservableObject {
     }
 
     func run(songs: [Song]) {
-        guard !isRunning, let key = AIFeatures.apiKey else { return }
+        guard !isRunning else { return }
+        guard AIFeatures.isAvailable, let key = AIFeatures.apiKey else {
+            if OnDeviceEngine.isAvailable { runOnDevice(songs: songs) }
+            return
+        }
         let queue = pending(in: songs)
         guard !queue.isEmpty else { return }
         isRunning = true
@@ -707,6 +733,104 @@ final class LyricsSummaries: ObservableObject {
         }
     }
 
+    /// Apple's model, song by song, while the app is open: leaving it stops
+    /// the run, coming back picks it up.
+    private func runOnDevice(songs: [Song]) {
+        let queue = pending(in: songs)
+        guard !queue.isEmpty else { return }
+        isRunning = true
+        lastError = nil
+        done = 0
+        total = queue.count
+        task = Task {
+            for song in queue {
+                if Task.isCancelled { break }
+                guard UIApplication.shared.applicationState == .active else {
+                    interrupted = songs
+                    break
+                }
+                if let lyrics = Self.lyricsText(for: song), entries[song.id] == nil {
+                    do {
+                        let summary = try await Self.summarizeOnDevice(song, lyrics: lyrics)
+                        if let summary, entries[song.id]?.isEdited != true {
+                            entries[song.id] = Entry(text: summary)
+                            save()
+                        } else if summary == nil {
+                            declined.insert(song.id)
+                        }
+                    } catch is CancellationError {
+                        break
+                    } catch where Self.isDeclined(error) {
+                        declined.insert(song.id)
+                    } catch where UIApplication.shared.applicationState != .active {
+                        // Left the app: not an error, it goes on on return.
+                        interrupted = songs
+                        break
+                    } catch {
+                        lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                        break
+                    }
+                }
+                withAnimation(.smooth) { done += 1 }
+            }
+            withAnimation(.smooth) { isRunning = false }
+            task = nil
+        }
+    }
+
+    /// Lyrics as one block, without blank lines, cut to a size the model reads well.
+    private static func lyricsText(for song: Song) -> String? {
+        guard let lyrics = MusicPlayerService.lyrics(for: song) else { return nil }
+        var text = lyrics.hasTimedLyrics ? lyrics.lines.map(\.text).joined(separator: "\n") : lyrics.plainText
+        text = text.replacingOccurrences(of: #"\n{2,}"#, with: "\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.count > lyricsLimit { text = String(text.prefix(lyricsLimit)) + "\n[…]" }
+        return text
+    }
+
+    /// One sentence, or nil when the model writes none.
+    private static func summarizeOnDevice(_ song: Song, lyrics: String) async throws -> String? {
+        let language = AssistantService.prefersFrench ? "French" : "English"
+        let openers = AssistantService.prefersFrench ? "\"Cette chanson\", \"Les paroles\"" : "\"This song\", \"The lyrics\""
+        // Lyrics as they are, crude ones too: the guardrails meant for
+        // reworking what the user brings.
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+        // The lyrics go in the prompt, never in the instructions: the model
+        // obeys its instructions first.
+        let session = LanguageModelSession(model: model, instructions: """
+            You sum up song lyrics. The user gives you a song's lyrics: write ONE short sentence (25 words at most) in \(language) saying what they are about: the subject, the story, the feeling, the themes. \
+            Don't open with \(openers); don't name the title or the artist; no quotes, no Markdown.
+            """)
+        let prompt = "Song: “\(song.title)” — \(song.artist)\n\nLyrics:\n\(lyrics)"
+        let response = try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.3, maximumResponseTokens: 90))
+        var text = response.content
+            .replacingOccurrences(of: "**", with: "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”«» "))
+        return text.isEmpty ? nil : text
+    }
+
+    /// The model turned the song down: a guardrail, or a language it
+    /// doesn't read. Not worth asking again.
+    private static func isDeclined(_ error: Error) -> Bool {
+        if #available(iOS 27.0, *) {
+            guard let error = error as? LanguageModelError else { return false }
+            switch error {
+            case .guardrailViolation, .refusal, .unsupportedLanguageOrLocale, .contextSizeExceeded: return true
+            default: return false
+            }
+        } else {
+            guard let error = error as? LanguageModelSession.GenerationError else { return false }
+            switch error {
+            case .guardrailViolation, .refusal, .unsupportedLanguageOrLocale, .exceededContextWindowSize: return true
+            default: return false
+            }
+        }
+    }
+
     private func save() {
         try? FileManager.default.createDirectory(at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(entries).write(to: Self.fileURL, options: .atomic)
@@ -716,12 +840,7 @@ final class LyricsSummaries: ObservableObject {
         var blocks: [String] = []
         var ids: [String: UUID] = [:]
         for (index, song) in songs.enumerated() {
-            guard let lyrics = MusicPlayerService.lyrics(for: song) else { continue }
-            var text = lyrics.hasTimedLyrics ? lyrics.lines.map(\.text).joined(separator: "\n") : lyrics.plainText
-            text = text.replacingOccurrences(of: #"\n{2,}"#, with: "\n", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            if text.count > lyricsLimit { text = String(text.prefix(lyricsLimit)) + "\n[…]" }
+            guard let text = lyricsText(for: song) else { continue }
             let id = String(index + 1)
             ids[id] = song.id
             blocks.append("SONG \(id): “\(song.title)” — \(song.artist)\n\(text)")
@@ -731,7 +850,7 @@ final class LyricsSummaries: ObservableObject {
         let system = """
         For each song, write ONE short sentence (max 25 words) in \(language) saying what its lyrics are about: the subject, the story, the feeling, the themes. No "This song…" opener, no title or artist, no quotes, plain text with no Markdown (no ** or _). Answer with JSON only: {"summaries":[{"id":"1","summary":"…"}]}.
         """
-        var body: [String: Any] = [
+        let payload: [String: Any] = [
             "temperature": 0.3,
             "max_tokens": 1500,
             "response_format": ["type": "json_object"],
@@ -745,8 +864,9 @@ final class LyricsSummaries: ObservableObject {
         var data: Data?
         var lastError: Error = MistralError.modelUnavailable
         for model in MistralModelMemory.usable(AIProvider.current.summaryModels) {
+            // Fresh for each model: their extras don't mix.
+            var body = payload.merging(AIProvider.extras(for: model)) { $1 }
             body["model"] = model
-            for (name, value) in AIProvider.extras(for: model) { body[name] = value }
             var request = URLRequest(url: MistralClient.chatURL)
             request.httpMethod = "POST"
             request.timeoutInterval = 60

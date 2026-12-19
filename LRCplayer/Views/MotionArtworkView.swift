@@ -3,6 +3,7 @@ import UIKit.UIGestureRecognizerSubclass
 import AVFoundation
 import Combine
 import SwiftUI
+import TipKit
 import WebKit
 import AVKit
 import Security
@@ -441,6 +442,23 @@ enum MusicVideoCompactControls: String, CaseIterable {
     }
 }
 
+/// Shown once, the next time Now Playing opens at rest on its cover.
+struct MusicVideoTip: Tip {
+    /// Now Playing is open, at rest.
+    @Parameter(.transient) static var playerIsOpen: Bool = false
+    /// Its cover is on screen, no lyrics or queue over it.
+    @Parameter(.transient) static var coverIsShown: Bool = false
+
+    var title: Text { Text("Music Videos") }
+    var message: Text? { Text("Tap the cover to show the song’s music video, and again to bring the cover back.") }
+    var image: Image? { Image(systemName: "play.rectangle") }
+    var rules: [Rule] {
+        #Rule(Self.$playerIsOpen) { $0 }
+        #Rule(Self.$coverIsShown) { $0 }
+    }
+    var options: [Option] { Tips.MaxDisplayCount(1) }
+}
+
 enum MusicVideoFeature {
     static let enabledKey = "musicVideoEnabled"
     static let didChangeNotification = Notification.Name("MusicVideoFeatureDidChange")
@@ -531,7 +549,9 @@ struct MusicVideoCandidate: Codable, Hashable, Identifiable {
     /// by itself.
     var isBlocked: Bool?
 
-    var thumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg") }
+    var thumbnail: URL? {
+        LocalMusicVideo.isLocal(id) ? LocalMusicVideo.stillURL(for: id) : URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")
+    }
 }
 
 /// What was found and chosen for a song.
@@ -575,10 +595,69 @@ enum MusicVideoStore {
             UserDefaults.standard.set(true, forKey: unblockedKey)
             if unblock(&loaded) { write(loaded) }
         }
+        if !UserDefaults.standard.bool(forKey: missesKey) {
+            UserDefaults.standard.set(true, forKey: missesKey)
+            if forgetMisses(&loaded) { write(loaded) }
+        }
+        if !UserDefaults.standard.bool(forKey: topicsKey) {
+            UserDefaults.standard.set(true, forKey: topicsKey)
+            if dropTopics(&loaded) { write(loaded) }
+        }
         return loaded
     }()
 
+    private static let topicsKey = "musicVideoTopicsCleared1"
+
+    /// An album audio on its still cover ("Artist - Topic"), picked by an
+    /// older search and kept once played: not a clip. The best real one
+    /// found takes its place, or none.
+    private static func dropTopics(_ choices: inout [UUID: MusicVideoChoice]) -> Bool {
+        var changed = false
+        for (id, var choice) in choices {
+            guard let chosen = choice.videoID, let candidates = choice.candidates,
+                  candidates.first(where: { $0.id == chosen })?.channel.hasSuffix(" - Topic") == true else { continue }
+            choice.videoID = candidates
+                .filter { $0.isBlocked != true && $0.score >= YouTubeSearch.acceptedScore && !$0.channel.hasSuffix(" - Topic") }
+                .max { $0.score < $1.score }?.id
+            choice.isKept = nil
+            choice.offset = nil
+            choice.hasOutro = nil
+            choices[id] = choice
+            changed = true
+        }
+        return changed
+    }
+
     private static let unblockedKey = "musicVideoBlocksCleared1"
+    private static let missesKey = "musicVideoMissesCleared1"
+
+    /// These songs searched with nothing to play (their artist's channels
+    /// changed): searched again on their next play.
+    static func forgetMisses(of songs: [Song]) {
+        var changed = false
+        for song in songs {
+            guard var choice = cache[song.id], choice.videoID == nil,
+                  let candidates = choice.candidates, !YouTubeSearch.hasPick(candidates) else { continue }
+            choice.candidates = nil
+            cache[song.id] = choice
+            changed = true
+        }
+        if changed { write(cache) }
+    }
+
+    /// Songs searched with nothing to play, before the search listed the
+    /// videos that only play on YouTube and tried YouTube's own search
+    /// too: searched again on their next play.
+    private static func forgetMisses(_ choices: inout [UUID: MusicVideoChoice]) -> Bool {
+        var changed = false
+        for (id, var choice) in choices where choice.videoID == nil {
+            guard let candidates = choice.candidates, !YouTubeSearch.hasPick(candidates) else { continue }
+            choice.candidates = nil
+            choices[id] = choice
+            changed = true
+        }
+        return changed
+    }
 
     /// YouTube's sign-in check (every video held back on a connection)
     /// once read as "its owner forbids it": those marks go, and a song
@@ -666,6 +745,44 @@ enum MusicVideoError: LocalizedError {
     }
 }
 
+/// The YouTube channels an artist posts on under another name
+/// ("songadaymann" for Jonathan Mann): their videos count as the artist's
+/// in the search. Synced with the settings.
+enum MusicVideoChannels {
+    static let key = "musicVideoArtistChannels"
+
+    static func artist(of song: Song) -> String { LibraryIndex.artistName(for: song) }
+
+    static func names(for artist: String) -> [String] {
+        stored()[compact(artist)] ?? []
+    }
+
+    static func setNames(_ names: [String], for artist: String) {
+        var all = stored()
+        all[compact(artist)] = names.isEmpty ? nil : names
+        // Kept even when empty: a removal reaches the other devices.
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    /// Lowercased, without accents, spaces or signs: "Song A Day Mann"
+    /// is the channel "songadaymann".
+    static func compact(_ text: String) -> String {
+        String(YouTubeSearch.normalized(text).lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+
+    /// The video's channel (or its title) is one of the artist's others.
+    static func matches(channel: String, title: String, for song: Song) -> Bool {
+        let names = names(for: artist(of: song)).map(compact).filter { $0.count >= 3 }
+        guard !names.isEmpty else { return false }
+        let channel = compact(channel), title = compact(title)
+        return names.contains { channel.contains($0) || title.contains($0) }
+    }
+
+    private static func stored() -> [String: [String]] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+    }
+}
+
 /// The YouTube Data API: a search (100 of the 10,000 daily units), then
 /// the videos' lengths and shapes (1 unit).
 enum YouTubeSearch {
@@ -730,7 +847,7 @@ enum YouTubeSearch {
         let videos = try JSONDecoder().decode(VideosResponse.self, from: try await get(details.url!)).items
         let order = found.items.compactMap(\.id.videoId)
         let candidates: [MusicVideoCandidate] = videos.compactMap { item in
-            guard item.status?.embeddable != false, let snippet = snippets[item.id] else { return nil }
+            guard let snippet = snippets[item.id] else { return nil }
             let width = item.player?.embedWidth?.value ?? 16
             let height = item.player?.embedHeight?.value ?? 9
             var candidate = MusicVideoCandidate(
@@ -743,6 +860,8 @@ enum YouTubeSearch {
                 score: 0,
                 year: snippet.publishedAt.flatMap { Int($0.prefix(4)) }
             )
+            // Listed, so the right one isn't missing; never played by itself.
+            if item.status?.embeddable == false { candidate.isBlocked = true }
             candidate.score = score(candidate, for: song)
             return candidate
         }
@@ -755,29 +874,53 @@ enum YouTubeSearch {
     /// Good enough to play without asking.
     static let acceptedScore = 3.0
 
+    /// One of them plays by itself.
+    static func hasPick(_ found: [MusicVideoCandidate]) -> Bool {
+        found.contains { $0.isBlocked != true && $0.score >= acceptedScore }
+    }
+
+    /// Why none plays: the song's video only plays on YouTube, YouTube only
+    /// has its audio, or nothing was found.
+    static func missingMessage(_ found: [MusicVideoCandidate], for song: Song) -> String {
+        if found.contains(where: { $0.isBlocked == true && $0.score >= acceptedScore }) {
+            return String(localized: "Its owner only lets this video play on YouTube. Touch and hold the cover, then Wrong Video/Timing?, to pick another.")
+        }
+        let songWords = words(normalized(cleanTitle(song.title)))
+        let audioOnly = !songWords.isEmpty && found.contains { candidate in
+            let titleWords = Set(words(normalized(candidate.title)))
+            return candidate.channel.hasSuffix(" - Topic") && songWords.allSatisfy(titleWords.contains)
+        }
+        if audioOnly {
+            return String(localized: "YouTube only has this song's audio, no music video. Touch and hold the cover, then Wrong Video/Timing?, to pick one.")
+        }
+        return String(localized: "No music video found. Touch and hold the cover, then Wrong Video/Timing?, to pick one.")
+    }
+
+    /// Both searches' videos, once each, best first.
+    static func merged(_ first: [MusicVideoCandidate], _ second: [MusicVideoCandidate]) -> [MusicVideoCandidate] {
+        let ids = Set(first.map(\.id))
+        return (first + second.filter { !ids.contains($0.id) }).enumerated()
+            .sorted { $0.element.score != $1.element.score ? $0.element.score > $1.element.score : $0.offset < $1.offset }
+            .map(\.element)
+    }
+
     /// A real clip, not a still cover with the audio, a lyric video, a
     /// live take or someone else's version.
     static func score(_ video: MusicVideoCandidate, for song: Song) -> Double {
         let title = normalized(video.title)
         let channel = normalized(video.channel)
         let songTitle = normalized(cleanTitle(song.title))
-        let artist = normalized(song.artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? song.artist)
         var score = 0.0
 
         // "Artist - Topic" channels only carry the album audio on its cover.
         if video.channel.hasSuffix(" - Topic") { return -100 }
-        // The song's words in the video's title (punctuation aside: "Hey,
-        // Defriender!" is "Song A Day #782: Hey, Defriender").
-        let songWords = words(songTitle)
-        let titleWords = Set(words(title))
-        let found = songWords.isEmpty ? 1 : Double(songWords.filter(titleWords.contains).count) / Double(songWords.count)
-        let matches = found >= 0.99
-        score += matches ? 3 : (found >= 0.6 ? 0 : -4)
-        if !artist.isEmpty, channel.contains(artist) || title.contains(artist) { score += 2 }
-        if channel.hasSuffix("vevo") || channel.contains("vevo") { score += 2 }
-
-        let clip = ["official video", "official music video", "clip officiel", "music video", "videoclip", "video oficial", "official mv", " mv", "(official)", "[official]", "clip"]
-        if clip.contains(where: title.contains) { score += 4 }
+        let match = titleMatch(video.title, for: song)
+        let found = match.found
+        score += found >= 0.99 && match.together ? 3 : (found >= 0.6 ? 0 : -4)
+        // Neither on the artist's channels nor naming them: most likely
+        // someone else's video that happens to share a word or two.
+        let byArtist = isByArtist(video, for: song)
+        score += byArtist ? 2 : -1.5
         let notClip = ["lyric", "lyrics", "paroles", "letra", "audio", "visualizer", "visualiser", "karaoke", "cover", "reaction", "live", "concert", "slowed", "sped up", "speed up", "8d", "remix", "instrumental", "nightcore", "1 hour", "loop", "acoustic", "piano", "tutorial", "behind the scenes", "making of", "teaser", "trailer", "shorts"]
         for word in notClip where title.contains(word) && !songTitle.contains(word) {
             score -= 5
@@ -789,11 +932,15 @@ enum YouTubeSearch {
             score -= abs(extra) / 40
         }
         // Length and year tell takes of the right song apart; they don't
-        // make another video right.
+        // make another video right. Nor does being an official clip or
+        // a popular one: another song's is no closer.
         guard found >= 0.6 else {
-            if video.views > 0 { score += log10(Double(video.views)) * 0.3 }
+            if byArtist, video.views > 0 { score += log10(Double(video.views)) * 0.3 }
             return score
         }
+        if channel.contains("vevo") { score += 2 }
+        let clip = ["official video", "official music video", "clip officiel", "music video", "videoclip", "video oficial", "official mv", " mv", "(official)", "[official]", "clip"]
+        if clip.contains(where: title.contains) { score += 4 }
         if song.duration > 0, video.duration > 0, abs(video.duration - song.duration) <= 4 {
             // The same length to a few seconds: most likely this very take.
             score += 1.5
@@ -809,6 +956,66 @@ enum YouTubeSearch {
         }
         if video.views > 0 { score += log10(Double(video.views)) * 0.3 }
         return score
+    }
+
+    /// On the artist's channels (or the other names given to them), or
+    /// naming them in its title.
+    static func isByArtist(_ video: MusicVideoCandidate, for song: Song) -> Bool {
+        let artist = normalized(song.artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? song.artist)
+        if !artist.isEmpty, normalized(video.channel).contains(artist) || normalized(video.title).contains(artist) { return true }
+        return MusicVideoChannels.matches(channel: video.channel, title: video.title, for: song)
+    }
+
+    /// Worth listing for the song's own search: it has its title, or is
+    /// the artist's. YouTube fills a thin search with famous clips.
+    static func isRelevant(_ video: MusicVideoCandidate, for song: Song) -> Bool {
+        // A short title as such, its words in a row: "Original Pitch Pilot"
+        // isn't "The Pitch".
+        let match = titleMatch(video.title, for: song)
+        return (match.found >= 0.6 && match.together) || isByArtist(video, for: song)
+    }
+
+    /// Little words don't make a title: "The Pitch" is about "pitch".
+    private static let minorWords: Set<String> = [
+        "the", "a", "an", "of", "to", "in", "on", "and", "or", "for", "is", "my", "your", "me", "you", "it", "at", "by", "with",
+        "le", "la", "les", "l", "un", "une", "des", "de", "du", "d", "et", "en", "au", "aux",
+        "el", "los", "las", "y", "der", "die", "das", "und",
+    ]
+
+    /// How much of the song's title the video's has (punctuation aside:
+    /// "Hey, Defriender!" is "Song A Day #782: Hey, Defriender"), and
+    /// whether as the song's title, its words in a row: "Original Pitch"
+    /// isn't "The Pitch". Long titles may be worded a bit differently.
+    static func titleMatch(_ videoTitle: String, for song: Song) -> (found: Double, together: Bool) {
+        let all = words(normalized(cleanTitle(song.title)))
+        let meaningful = all.filter { !minorWords.contains($0) }
+        let songWords = meaningful.isEmpty ? all : meaningful
+        let titleList = words(normalized(videoTitle))
+        guard !songWords.isEmpty else { return (1, true) }
+        let titleWords = Set(titleList)
+        let count = songWords.filter { word in titleWords.contains(word) || titleWords.contains { sameWord(word, $0) } }.count
+        let together = all.count >= 4 || (titleList.count >= all.count && (0...(titleList.count - all.count)).contains { start in
+            zip(titleList[start..<(start + all.count)], all).allSatisfy { sameWord($0, $1) }
+        })
+        return (Double(count) / Double(songWords.count), together)
+    }
+
+    /// The same word, or one letter off in a long one ("Deleware",
+    /// "Eveything", "Parole"): a typo on one side or the other.
+    static func sameWord(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        var x = Array(a), y = Array(b)
+        guard min(x.count, y.count) >= 5, abs(x.count - y.count) <= 1 else { return false }
+        if x.count == y.count {
+            let differ = x.indices.filter { x[$0] != y[$0] }
+            if differ.count == 1 { return true }
+            // Two letters swapped.
+            return differ.count == 2 && differ[1] == differ[0] + 1 && x[differ[0]] == y[differ[1]] && x[differ[1]] == y[differ[0]]
+        }
+        if x.count > y.count { swap(&x, &y) }
+        var index = 0
+        while index < x.count, x[index] == y[index] { index += 1 }
+        return Array(x[index...]) == Array(y[(index + 1)...])
     }
 
     /// Its own connection, kept warm between the two requests (and the
@@ -874,19 +1081,27 @@ enum YouTubeSearch {
             "params": "EgIQAQ=="
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let data = try await load(request)
-        guard let json = try? JSONSerialization.jsonObject(with: data) else { throw MusicVideoError.server("search") }
         var renderers: [[String: Any]] = []
-        collectVideoRenderers(in: json, into: &renderers)
+        // YouTube sometimes answers "no results" for a search that has
+        // some (about one in two for a few titles): asked again once.
+        for _ in 0..<2 where renderers.isEmpty {
+            let data = try await load(request)
+            guard let json = try? JSONSerialization.jsonObject(with: data) else { throw MusicVideoError.server("search") }
+            collectVideoRenderers(in: json, into: &renderers)
+        }
         var seen = Set<String>()
         let thisYear = Calendar.current.component(.year, from: Date())
         let listed: [MusicVideoCandidate] = renderers.compactMap { item in
             guard let id = item["videoId"] as? String, seen.insert(id).inserted,
                   let title = text(item["title"]) else { return nil }
+            // The album audio on its cover: listed under the artist here,
+            // its description gives it away (the API names it "… - Topic").
+            let about = (item["detailedMetadataSnippets"] as? [[String: Any]])?.compactMap { text($0["snippetText"]) }.joined(separator: " ") ?? ""
+            let owner = text(item["ownerText"]) ?? text(item["longBylineText"]) ?? ""
             return MusicVideoCandidate(
                 id: id,
                 title: title,
-                channel: text(item["ownerText"]) ?? text(item["longBylineText"]) ?? "",
+                channel: about.contains("Provided to YouTube by") && !owner.hasSuffix(" - Topic") ? owner + " - Topic" : owner,
                 duration: clockDuration(text(item["lengthText"]) ?? ""),
                 aspect: 16 / 9,
                 views: Int((text(item["viewCountText"]) ?? "").filter(\.isNumber)) ?? 0,
@@ -917,7 +1132,7 @@ enum YouTubeSearch {
         }
     }
 
-    /// The video's shape from its embed info; nil when it can't be
+    /// The video's shape from its embed info, marked when it can't be
     /// embedded (401/403). A failed lookup keeps it, 16:9.
     private static func withShape(_ video: MusicVideoCandidate) async -> MusicVideoCandidate? {
         var components = URLComponents(string: "https://www.youtube.com/oembed")!
@@ -927,7 +1142,13 @@ enum YouTubeSearch {
         ]
         guard let url = components.url, let (data, response) = try? await session.data(from: url) else { return video }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 || status == 403 { return nil }
+        if status == 401 || status == 403 {
+            // Its owner keeps it on YouTube: listed, so it isn't missing,
+            // and never played by itself.
+            var blocked = video
+            blocked.isBlocked = true
+            return blocked
+        }
         struct Embed: Decodable { let width: Double?; let height: Double? }
         guard (200..<300).contains(status), let embed = try? JSONDecoder().decode(Embed.self, from: data),
               let width = embed.width, let height = embed.height, height > 0 else { return video }
@@ -1069,7 +1290,9 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     private var isShowing = false
     /// Width over height of what's shown (black bars left out).
     @Published private(set) var aspect: CGFloat = 16 / 9
-    @Published private(set) var isSearching = false
+    @Published private(set) var isSearching = false {
+        didSet { checkBridge() }
+    }
     @Published private(set) var message: String?
     /// Bumped when a song's choice changes (menus follow).
     @Published private(set) var revision = 0
@@ -1123,10 +1346,12 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         var shift: TimeInterval
         /// Clip seconds per second of the mashup.
         var rate: Double
+        /// The music rearranged: where its clip jumps along with it.
+        var seams: [MashupSeam] = []
 
         static let plain = ClipTiming(shift: 0, rate: 1)
 
-        func songTime(_ time: TimeInterval) -> TimeInterval { (time + shift) * rate }
+        func songTime(_ time: TimeInterval) -> TimeInterval { seams.musicTime(time + shift) * rate }
     }
 
     private var clipTiming = ClipTiming.plain
@@ -1152,7 +1377,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         guard let origin = song.mashup, let side = MusicVideoStore.choice(for: song.id).mashupSide else { return .plain }
         let start = origin.settings.trimStart ?? 0
         switch side {
-        case .music: return ClipTiming(shift: start, rate: 1)
+        case .music: return ClipTiming(shift: start, rate: 1, seams: origin.settings.seams ?? [])
         case .vocals: return ClipTiming(shift: start - origin.settings.offset, rate: MashupLibrary.vocalsSpeed(of: song))
         }
     }
@@ -1202,7 +1427,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     func youTubeURL(for song: Song) -> URL? {
         let first = videoSongs(for: song).first ?? song
         let id = song.id == self.song?.id ? (videoID ?? MusicVideoStore.choice(for: first.id).videoID) : MusicVideoStore.choice(for: first.id).videoID
-        guard let id else { return nil }
+        guard let id, !LocalMusicVideo.isLocal(id) else { return nil }
         let time = song.id == self.song?.id ? max(0, Int(videoTime(at: MusicPlayerService.shared.preciseCurrentTime))) : 0
         return URL(string: "https://www.youtube.com/watch?v=\(id)" + (time > 0 ? "&t=\(time)s" : ""))
     }
@@ -1308,6 +1533,14 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
 
     private func updateFramePace(captureNow: Bool) {
         let fast = !followsSlowly || !barsSettled
+        if LocalMusicVideo.isLocal(videoID) {
+            framesFast = fast
+            if captureNow, fast {
+                lastCanvasFrameAt = .distantPast
+                sampleFrame()
+            }
+            return
+        }
         guard fast != framesFast || captureNow, let videoFrame, videoID != nil else { return }
         framesFast = fast
         webView.evaluateJavaScript("window.vp_frames && vp_frames(\(fast), \(captureNow && fast)); 0", in: videoFrame, in: .page) { _ in }
@@ -1404,10 +1637,46 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
 
     func setSong(_ song: Song?) {
         guard song?.id != self.song?.id else { return }
+        // Full screen stays on into the next song: its cover and title
+        // over the last frame, until its own video plays.
+        let carries = song.map(carriesFullScreen(into:)) ?? false
+        let outgoing = carries ? still : nil
         self.song = song
         hiddenSongID = nil
-        wantedSongID = song.flatMap { autoWants($0) ? $0.id : nil }
+        wantedSongID = song.flatMap { carries || autoWants($0) ? $0.id : nil }
+        bridgedSongID = carries ? song?.id : nil
+        if carries, let song {
+            fullScreen?.bridge(to: song, from: outgoing)
+        } else if fullScreen != nil, shownSongID == nil {
+            // Still waiting for the last one's video.
+            closeFullScreen()
+        }
         reload()
+        checkBridge()
+    }
+
+    /// The song full screen carried on into, while its video comes.
+    private var bridgedSongID: UUID?
+
+    private func carriesFullScreen(into song: Song) -> Bool {
+        guard let fullScreen, fullScreen.canBridge, MusicVideoFeature.isAvailable, !youTubeIsPaused else { return false }
+        // A mashup whose clip was never picked asks first.
+        return song.mashup == nil || clipSong(for: song) != nil
+    }
+
+    /// Its video won't come (none found, failed to load): back to the
+    /// player. Judged once the current step is through (a search follows
+    /// an unload, a load an end of loading).
+    private func checkBridge() {
+        guard bridgedSongID != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let id = self.bridgedSongID, self.shownSongID != id else { return }
+            let waits = self.song?.id == id && self.wantedSongID == id
+                && (self.isSearching || (self.isLoadingVideo && self.videoID != nil))
+            guard !waits else { return }
+            self.bridgedSongID = nil
+            self.closeFullScreen()
+        }
     }
 
     /// The song whose video is asked for (a tap on the cover, or the
@@ -1587,6 +1856,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     /// Asked by the full screen once it has flown back.
     fileprivate func fullScreenDidClose() {
         fullScreen = nil
+        bridgedSongID = nil
         isFullScreen = false
         OrientationLock.isVideoFullScreen = false
         rehost()
@@ -1677,6 +1947,10 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
 
     /// The frame the video element lives in, for native full screen.
     private var videoFrame: WKFrameInfo?
+    /// Imported videos' pages loaded (each one a new address).
+    private var localLoads = 0
+    /// An imported video's frame being drawn from its file.
+    private var isDrawingLocalFrame = false
 
     /// The video in the system's own floating window.
     @Published private(set) var isInPictureInPicture = false
@@ -1713,9 +1987,11 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         var choice = MusicVideoStore.choice(for: song.id)
         choice.isOn = true
         choice.videoID = candidate.id
-        choice.offset = nil
-        choice.hasOutro = nil
-        choice.isKept = byHand ? true : nil
+        // An imported video is the song's own: in step from its start.
+        let isImported = LocalMusicVideo.isLocal(candidate.id)
+        choice.offset = isImported ? 0 : nil
+        choice.hasOutro = isImported ? false : nil
+        choice.isKept = byHand || isImported ? true : nil
         MusicVideoStore.setChoice(choice, for: song.id)
         revision += 1
         MotionArtworkState.shared.refresh(for: song)
@@ -1877,6 +2153,28 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
             } catch {
                 throw keyError ?? error
             }
+        } else if let fromKey = searched, !YouTubeSearch.hasPick(fromKey),
+                  let more = try? await YouTubeSearch.keylessCandidates(for: song, query: query) {
+            // The API's search ranks worse than YouTube's own and leaves
+            // some videos out: nothing good there, YouTube's own too.
+            searched = YouTubeSearch.merged(fromKey, more)
+        }
+        // Still nothing: the artist's other channels, by name (YouTube's
+        // own search, which costs no quota).
+        if query == nil, var all = searched, !YouTubeSearch.hasPick(all) {
+            let title = YouTubeSearch.cleanTitle(song.title)
+            for name in MusicVideoChannels.names(for: MusicVideoChannels.artist(of: song)).prefix(3) {
+                guard let more = try? await YouTubeSearch.keylessCandidates(for: song, query: "\(name) \(title)") else { continue }
+                all = YouTubeSearch.merged(all, more)
+                if YouTubeSearch.hasPick(all) { break }
+            }
+            // With its year: a thin search ("Jonathan Mann The Pitch")
+            // can leave the song's own video out.
+            if !YouTubeSearch.hasPick(all), song.year > 1900,
+               let more = try? await YouTubeSearch.keylessCandidates(for: song, query: "\(YouTubeSearch.query(for: song)) \(song.year)") {
+                all = YouTubeSearch.merged(all, more)
+            }
+            searched = all
         }
         var found = searched ?? []
         var choice = MusicVideoStore.choice(for: song.id)
@@ -1887,9 +2185,10 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
             if blocked.contains(candidate.id) { candidate.isBlocked = true }
             return candidate
         }
-        // The chosen one stays listed.
-        let kept = choice.candidates?.first { $0.id == choice.videoID && !found.map(\.id).contains($0.id) }
-        choice.candidates = found + (kept.map { [$0] } ?? [])
+        // An imported video stays listed, first; the chosen one stays listed.
+        let imported = choice.candidates?.filter { LocalMusicVideo.isLocal($0.id) } ?? []
+        let kept = choice.candidates?.first { $0.id == choice.videoID && !LocalMusicVideo.isLocal($0.id) && !found.map(\.id).contains($0.id) }
+        choice.candidates = imported + found + (kept.map { [$0] } ?? [])
         MusicVideoStore.setChoice(choice, for: song.id)
         revision += 1
         return choice.candidates ?? []
@@ -1904,12 +2203,14 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         }
         graceUnload?.cancel()
         graceUnload = nil
-        if youTubeIsPaused {
+        if youTubeIsPaused, !LocalMusicVideo.isLocal(MusicVideoStore.choice(for: clip.id).videoID) {
             if morphOutStart == nil { unload() }
             if isPlayerPresented { showYouTubePaused() }
             return
         }
-        if song.mashup == nil, let merge = Self.merge(of: song) {
+        // Two clips play together only from YouTube.
+        if song.mashup == nil, let merge = Self.merge(of: song),
+           !merge.parts.contains(where: { LocalMusicVideo.isLocal(MusicVideoStore.choice(for: $0.song.id).videoID) }) {
             clipTiming = .plain
             clipSongID = nil
             reloadMerged(song, merge: merge)
@@ -1921,9 +2222,15 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         clipSongID = clip.id
         let choice = MusicVideoStore.choice(for: clip.id)
         if let id = choice.videoID {
+            // An imported video gone (deleted, or the song came from
+            // another device): the cover.
+            if LocalMusicVideo.isLocal(id), !LocalMusicVideo.exists(id) {
+                if morphOutStart == nil { unload() }
+                return
+            }
             let video = choice.candidates?.first { $0.id == id }
             offset = offset(for: clip)
-            detectTiming(for: clip, videoID: id)
+            if !LocalMusicVideo.isLocal(id) { detectTiming(for: clip, videoID: id) }
             embedAspect = CGFloat(video?.aspect ?? 16 / 9)
             if id != videoID || mergeTiming != nil {
                 mergeTiming = nil
@@ -1941,7 +2248,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                 choose(best, for: clip)
             } else {
                 unload()
-                show(String(localized: "No music video found. Touch and hold the cover, then Wrong Video?, to pick one."))
+                show(YouTubeSearch.missingMessage(found, for: clip))
             }
             return
         }
@@ -1959,7 +2266,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                     self.message = nil
                     self.choose(best, for: clip)
                 } else {
-                    self.show(String(localized: "No music video found. Touch and hold the cover, then Wrong Video?, to pick one."))
+                    self.show(YouTubeSearch.missingMessage(found, for: clip))
                 }
             } catch {
                 guard self.song?.id == song.id else { return }
@@ -2006,7 +2313,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                     if found.isEmpty { found = try await self.search(nil, for: part) }
                     guard !Task.isCancelled, self.song?.id == song.id else { return }
                     guard let best = found.first(where: { $0.isBlocked != true }), best.score >= YouTubeSearch.acceptedScore else {
-                        self.show(String(localized: "No music video found for “\(part.title)”. Touch and hold the cover, then Wrong Video?, to pick one."))
+                        self.show(String(localized: "No music video found for “\(part.title)”. Touch and hold the cover, then Wrong Video/Timing?, to pick one."))
                         return
                     }
                     self.choose(best, for: part, reloads: false)
@@ -2054,7 +2361,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     private func show(_ text: String, for seconds: Double? = 4) {
         messageTask?.cancel()
         withAnimation(.smooth) { message = text }
-        guard let seconds else { return }
+        // Long enough to read it all.
+        guard let seconds = seconds.map({ max($0, Double(text.count) / 15) }) else { return }
         messageTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
@@ -2065,7 +2373,9 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     // MARK: Playing
 
     private func load(_ id: String, durationHint: TimeInterval, keepsStill: Bool = false) {
-        stallReloadedAt = nil
+        startWaitSince = nil
+        lastReplyAt = Date()
+        lastAdvanceAt = Date()
         signInAskedAt = nil
         pendingFailure?.cancel()
         setAudible(false)
@@ -2111,7 +2421,16 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         } else {
             html = Self.page(videoID: id, start: start)
         }
-        webView.loadHTMLString(html, baseURL: Self.origin)
+        if LocalMusicVideo.isLocal(id), mergeTiming == nil {
+            // On the device: no loading wait to make up for.
+            localLoads += 1
+            let time = max(0, videoTime(at: MusicPlayerService.shared.preciseCurrentTime + 0.2))
+            if let page = LocalMusicVideo.pageURL(for: id, start: time, load: localLoads) {
+                webView.loadFileURL(page, allowingReadAccessTo: LocalMusicVideo.folder)
+            }
+        } else {
+            webView.loadHTMLString(html, baseURL: Self.origin)
+        }
         startTimers()
         // The cover stays until the video truly plays; it loads meanwhile,
         // out of sight.
@@ -2129,6 +2448,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         graceUnload?.cancel()
         graceUnload = nil
         endLoading()
+        checkBridge()
         setAudible(false)
         if hasWebView { webView.alpha = 0 }
         setShown(nil)
@@ -2244,7 +2564,9 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     /// While the video loads (the cover still there): a word at the top.
-    @Published private(set) var isLoadingVideo = false
+    @Published private(set) var isLoadingVideo = false {
+        didSet { checkBridge() }
+    }
 
     private func startLoading() {
         loadingGeneration += 1
@@ -2256,6 +2578,39 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     private var loadWatch: DispatchWorkItem?
     /// The clip already loaded again once for being stuck.
     private var stalledRetryID: String?
+    /// Since when the page, ready, has been asked to play and hasn't yet.
+    private var startWaitSince: Date?
+    /// Fresh pages made for each clip that was slow to start.
+    private var startRetries: [String: Int] = [:]
+    /// A clip plays within some 4 s of its page loading; past this, it is
+    /// stuck.
+    private static let slowStart: TimeInterval = 6
+    /// When the page last answered a tick, and when its picture last moved.
+    private var lastReplyAt = Date.distantPast
+    private var lastAdvanceAt = Date.distantPast
+
+    /// YouTube now and then sits loading at a clip's start for some twenty
+    /// seconds (and a page back from a long while away may never start),
+    /// where it otherwise plays within 4 s: a fresh page then starts at
+    /// once. Twice at most for a clip, until it plays.
+    private func restartsSlowStart(_ id: String) -> Bool {
+        let now = Date()
+        // An ad before the clip isn't a stall, nor a clip waiting for the
+        // song to play.
+        guard !hasPlayed, !isAd, MusicPlayerService.shared.isPlaying, hostIsVisible, appIsActive,
+              let song, wantedSongID == song.id, !youTubeIsPaused else {
+            startWaitSince = nil
+            return false
+        }
+        let since = startWaitSince ?? now
+        startWaitSince = since
+        guard now.timeIntervalSince(since) > Self.slowStart, startRetries[id, default: 0] < 2 else { return false }
+        startRetries[id, default: 0] += 1
+        vpLog("slow start: fresh page")
+        renewWebView()
+        load(id, durationHint: videoDuration, keepsStill: shownSongID != nil)
+        return true
+    }
 
     /// Not playing after a while (a page that never started, a stalled
     /// stream): loaded once more, then back to the cover with a word, a
@@ -2272,7 +2627,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                 return
             }
             self.vpLog("stalled: ready \(self.isReady) played \(self.hasPlayed) ad \(self.isAd) still \(self.still != nil)")
-            if self.stalledRetryID != id {
+            // Fresh pages already tried for a slow start: no use for one more.
+            if self.stalledRetryID != id, self.startRetries[id, default: 0] == 0 {
                 self.stalledRetryID = id
                 self.renewWebView()
                 self.load(id, durationHint: self.videoDuration)
@@ -2320,8 +2676,6 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     private var appIsActive = UIApplication.shared.applicationState != .background
     /// Back from the lock screen: reloaded if it doesn't play again soon.
     private var resumeDeadline: Date?
-    /// Reloaded for being stuck while shown: once more soon after, a fresh page.
-    private var stallReloadedAt: Date?
     /// The clip's sound is the one heard (the file plays on, silent, as
     /// the clock for the lyrics and the seek bar).
     private(set) var isAudible = false
@@ -2340,10 +2694,19 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     private func tick() {
-        guard isReady, let id = videoID else { return }
+        guard let id = videoID, !restartsSlowStart(id) else { return }
+        guard isReady else { return }
         let player = MusicPlayerService.shared
         let reachable = hostIsVisible && appIsActive
         let now = Date()
+        // Shown, playing, but the page no longer answers (back from a
+        // long while away): a fresh one, its last frame shown meanwhile.
+        if shownSongID != nil, hasPlayed, reachable, player.isPlaying, now.timeIntervalSince(lastReplyAt) > 6 {
+            vpLog("page not answering: fresh page")
+            renewWebView()
+            load(id, durationHint: videoDuration, keepsStill: true)
+            return
+        }
         // Just after a seek of the bar (or while the file is heard), the
         // video follows the file; otherwise the file follows the video.
         let videoFollows = true
@@ -2373,9 +2736,11 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
 
                 if seeked { self.lastSeek = now }
                 self.isInSync = state == 1 && !seeked && abs(time - target) < 0.35
+                self.lastReplyAt = now
+                if abs(time - self.lastVideoTime) > 0.05 || state != 1 { self.lastAdvanceAt = now }
                 self.lastVideoTime = time
                 if state == 1, time > 0 {
-                    if !self.hasPlayed { self.firstPlayedAt = now }
+                    if !self.hasPlayed { self.firstPlayedAt = now; self.startRetries[id] = nil }
                     self.hasPlayed = true
                     self.lastPlayingAt = now
                     self.resumeDeadline = nil
@@ -2389,20 +2754,22 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                 _ = (going, zone, reachable)
                 self.updateVideoAlpha()
 
-                // Shown, but stuck (buffering or frozen) while the song plays:
-                // the page again, then a fresh one.
+                // Shown, but stuck while the song plays: buffering, or its
+                // picture frozen though it says it plays (back from a while
+                // away). A fresh page: the same one again rarely got better.
+                let buffering = state != 1 && now.timeIntervalSince(self.lastPlayingAt) > 6
+                let frozen = state == 1 && !self.isAd && now.timeIntervalSince(self.lastAdvanceAt) > 4
                 if self.shownSongID != nil, self.resumeDeadline == nil, reachable, player.isPlaying, self.hasPlayed,
-                   zone == 1, state != 1, now.timeIntervalSince(self.lastPlayingAt) > 6, now.timeIntervalSince(self.lastSeek) > 6 {
-                    let again = self.stallReloadedAt.map { now.timeIntervalSince($0) < 40 } ?? false
-                    self.vpLog("stuck while shown (state \(state)): \(again ? "fresh page" : "reload")")
-                    if again { self.renewWebView() }
+                   zone == 1, buffering || frozen, now.timeIntervalSince(self.lastSeek) > 6 {
+                    self.vpLog("stuck while shown (state \(state), frozen \(frozen)): fresh page")
+                    self.renewWebView()
                     self.load(id, durationHint: self.videoDuration, keepsStill: true)
-                    self.stallReloadedAt = again ? nil : now
                     self.lastPlayingAt = now
                     return
                 }
                 if let deadline = self.resumeDeadline, now > deadline, player.isPlaying {
                     self.resumeDeadline = nil
+                    self.renewWebView()
                     self.load(id, durationHint: self.videoDuration, keepsStill: true)
                 }
             }
@@ -2457,6 +2824,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     @objc private func appWillEnterForeground() {
         appIsActive = true
         lastPlayingAt = Date()
+        lastReplyAt = Date()
+        lastAdvanceAt = Date()
         if videoID != nil { startTimers() }
         updateFollowing()
         // A while away, the page is often frozen (or its process gone):
@@ -2464,6 +2833,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         if let away = wentAwayAt, Date().timeIntervalSince(away) > 20, let id = videoID {
             wentAwayAt = nil
             resumeDeadline = nil
+            startRetries[id] = nil
+            renewWebView()
             load(id, durationHint: videoDuration, keepsStill: true)
             return
         }
@@ -2474,7 +2845,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
 
     nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         MainActor.assumeIsolated {
-            guard let id = videoID else { return }
+            // Not one already replaced (back from a while away).
+            guard let id = videoID, hasWebView, webView === self.webView else { return }
             load(id, durationHint: videoDuration, keepsStill: true)
         }
     }
@@ -2482,7 +2854,11 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     /// While the clip is on, it is the cover: everywhere, playing or not.
     private func setShown(_ id: UUID?) {
         guard shownSongID != id else { return }
-        if id == nil { closeFullScreen() }
+        if id == nil, bridgedSongID == nil { closeFullScreen() }
+        if let id, id == bridgedSongID {
+            bridgedSongID = nil
+            fullScreen?.endBridge()
+        }
         withAnimation(.spring(duration: 0.6, bounce: 0.12)) { shownSongID = id }
         revision += 1
         updateFollowing()
@@ -2520,6 +2896,8 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
             if type == "ad" || type == "frame", mergeTiming != nil, let id = videoID,
                message.frameInfo.request.url?.absoluteString.contains(id) == false { return }
             if type == "ad" || type == "frame", !message.frameInfo.isMainFrame { videoFrame = message.frameInfo }
+            // An imported video plays in the page itself.
+            if type == "ready", message.frameInfo.isMainFrame, LocalMusicVideo.isLocal(videoID) { videoFrame = message.frameInfo }
             switch type {
             case "ready":
                 isReady = true
@@ -2559,12 +2937,7 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
                         return image.preparingForDisplay() ?? image
                     }.value
                     guard let self, let image, self.videoID == id else { return }
-                    self.lastFrameImage = image
-                    self.lastCanvasFrameAt = Date()
-                    self.sampleBars(image)
-                    self.updateFramePace(captureNow: false)
-                    self.updateColors(from: self.lastFrame ?? image)
-                    NotificationCenter.default.post(name: Self.frameDidChange, object: nil)
+                    self.adoptFrame(image)
                 }
             default:
                 break
@@ -2576,6 +2949,11 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     /// next good candidate, else the cover with a word.
     private func failed(code: Int, part: Int? = nil, checked: Bool = false) {
         guard let current = self.song, var id = videoID else { return }
+        if LocalMusicVideo.isLocal(id) {
+            unload()
+            show(String(localized: "The imported video can’t be played."))
+            return
+        }
         // YouTube's sign-in check reports as "not embeddable" too: its
         // screen shows in its frame a moment after the error.
         if code == 101 || code == 150, !checked {
@@ -2617,10 +2995,10 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
             choose(next, for: song)
         } else if blocked {
             unload()
-            show(String(localized: "Its owner only lets this video play on YouTube. Touch and hold the cover, then Wrong Video?, to pick another."))
+            show(String(localized: "Its owner only lets this video play on YouTube. Touch and hold the cover, then Wrong Video/Timing?, to pick another."))
         } else {
             unload()
-            show(String(localized: "This video can't be played in VibePod (error \(code)). Touch and hold the cover, then Wrong Video?, to pick another."))
+            show(String(localized: "This video can't be played in VibePod (error \(code)). Touch and hold the cover, then Wrong Video/Timing?, to pick another."))
         }
     }
 
@@ -2948,6 +3326,18 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     private func loadThumbnailColors(_ id: String) {
+        if LocalMusicVideo.isLocal(id) {
+            // Its frame saved when it was imported.
+            guard let data = try? Data(contentsOf: LocalMusicVideo.stillURL(for: id)), let still = UIImage(data: data) else { return }
+            thumbnailImage = still
+            NotificationCenter.default.post(name: Self.stateDidChange, object: nil)
+            Task { [weak self] in
+                let palette = await Task.detached(priority: .utility) { Song.playerUIColors(from: still) }.value
+                guard let self, self.videoID == id else { return }
+                if self.colors == nil, self.shownSongID != nil { self.colors = palette }
+            }
+            return
+        }
         if let url = Self.stillURL(for: id), let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
             thumbnailImage = image
             NotificationCenter.default.post(name: Self.stateDidChange, object: nil)
@@ -2994,7 +3384,34 @@ final class MusicVideoPlayer: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
+    /// A frame of the video on screen: from its page, or for an imported
+    /// video, from its file.
+    private func adoptFrame(_ image: UIImage) {
+        lastFrameImage = image
+        lastCanvasFrameAt = Date()
+        sampleBars(image)
+        updateFramePace(captureNow: false)
+        updateColors(from: lastFrame ?? image)
+        NotificationCenter.default.post(name: Self.frameDidChange, object: nil)
+    }
+
     private func sampleFrame() {
+        if let id = videoID, LocalMusicVideo.isLocal(id) {
+            // Its page's picture can't be read back: drawn from the file, at
+            // the pace its page would send it.
+            guard !isDrawingLocalFrame, Date().timeIntervalSince(lastCanvasFrameAt) > (framesFast ? 0.35 : 1.5),
+                  isPlayingNow, appIsActive, morphStart == nil, morphOutStart == nil, !morphPending else { return }
+            isDrawingLocalFrame = true
+            let file = LocalMusicVideo.fileURL(for: id), time = lastVideoTime
+            Task { [weak self] in
+                let image = await LocalMusicVideo.frame(of: file, at: time, maxSide: 480)
+                guard let self else { return }
+                self.isDrawingLocalFrame = false
+                guard let image, self.videoID == id else { return }
+                self.adoptFrame(image)
+            }
+            return
+        }
         // The page's own frames come first; a snapshot only when they don't.
         guard Date().timeIntervalSince(lastCanvasFrameAt) > (framesFast ? 1 : 2.5) else { return }
         guard videoID != nil, isPlayingNow, !isAd, webView.window != nil, webView.alpha > 0, appIsActive else { return }
@@ -3829,8 +4246,29 @@ struct MusicVideoPickerSheet: View {
     /// The intro's length (or the outro's).
     @State private var offset: TimeInterval = 0
     @State private var hasOutro = false
+    @State private var showsChannels = false
+    /// Showing a search typed by hand: everything it found is listed.
+    @State private var isCustomSearch = false
 
     private var choice: MusicVideoChoice { MusicVideoStore.choice(for: song.id) }
+
+    /// Channels with this very song in the results, not yet the artist's:
+    /// most likely theirs under another name.
+    private var channelSuggestions: [String] {
+        let artist = MusicVideoChannels.artist(of: song)
+        let artistKey = MusicVideoChannels.compact(artist)
+        let known = Set(MusicVideoChannels.names(for: artist).map(MusicVideoChannels.compact))
+        let songWords = YouTubeSearch.words(YouTubeSearch.normalized(YouTubeSearch.cleanTitle(song.title)))
+        var seen = Set<String>()
+        return candidates.compactMap { candidate in
+            let key = MusicVideoChannels.compact(candidate.channel)
+            let titleWords = Set(YouTubeSearch.words(YouTubeSearch.normalized(candidate.title)))
+            guard key.count >= 3, !candidate.channel.hasSuffix(" - Topic"), !songWords.isEmpty,
+                  songWords.allSatisfy(titleWords.contains), artistKey.isEmpty || !key.contains(artistKey),
+                  !known.contains(key), seen.insert(key).inserted else { return nil }
+            return candidate.channel
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -3906,16 +4344,16 @@ struct MusicVideoPickerSheet: View {
                         }
                         .listRowBackground(Color.clear)
                     }
-                    ForEach(candidates) { candidate in
+                    ForEach(shownCandidates) { candidate in
                         Button { pick(candidate) } label: { row(candidate) }
                             .buttonStyle(.plain)
                     }
                 } header: {
-                    if !candidates.isEmpty { Text("Videos on YouTube") }
+                    if !shownCandidates.isEmpty { Text("Videos on YouTube") }
                 } footer: {
                     if let error {
                         Text(error).foregroundStyle(.red)
-                    } else if !isSearching && candidates.isEmpty {
+                    } else if !isSearching && shownCandidates.isEmpty {
                         Text("No videos found. Search for it above.")
                     }
                 }
@@ -3925,8 +4363,23 @@ struct MusicVideoPickerSheet: View {
             .navigationTitle("Music Video")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button { showsChannels = true } label: {
+                            Label("YouTube Channels…", systemImage: "person.crop.rectangle.stack")
+                            Text(MusicVideoChannels.artist(of: song))
+                        }
+                    } label: {
+                        Label("More", systemImage: "ellipsis")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", systemImage: "checkmark") { dismiss() }
+                }
+            }
+            .navigationDestination(isPresented: $showsChannels) {
+                MusicVideoChannelsView(artist: MusicVideoChannels.artist(of: song), suggestions: channelSuggestions) {
+                    channelsChanged()
                 }
             }
         }
@@ -3935,13 +4388,35 @@ struct MusicVideoPickerSheet: View {
         .onChange(of: partIndex) { loadPart() }
         // A video found blocked while the sheet is open gets its mark.
         .onChange(of: player.revision) {
-            if let saved = choice.candidates, !saved.isEmpty { candidates = saved }
+            if let saved = choice.candidates, !saved.isEmpty { candidates = rescored(saved) }
         }
+    }
+
+    /// The song's own search lists only videos with its title or by its
+    /// artist (and the one chosen); a typed search lists all it found.
+    private var shownCandidates: [MusicVideoCandidate] {
+        guard !isCustomSearch else { return candidates }
+        return candidates.filter { $0.id == choice.videoID || LocalMusicVideo.isLocal($0.id) || YouTubeSearch.isRelevant($0, for: song) }
+    }
+
+    /// Saved scores were given by an older version of the search.
+    private func rescored(_ saved: [MusicVideoCandidate]) -> [MusicVideoCandidate] {
+        var scored: [(index: Int, candidate: MusicVideoCandidate)] = []
+        for (index, candidate) in saved.enumerated() {
+            var candidate = candidate
+            if candidate.score > -100, !LocalMusicVideo.isLocal(candidate.id) { candidate.score = YouTubeSearch.score(candidate, for: song) }
+            scored.append((index, candidate))
+        }
+        scored.sort { first, second in
+            first.candidate.score != second.candidate.score ? first.candidate.score > second.candidate.score : first.index < second.index
+        }
+        return scored.map(\.candidate)
     }
 
     private func loadPart() {
         query = YouTubeSearch.query(for: song)
-        candidates = choice.candidates ?? []
+        isCustomSearch = false
+        candidates = rescored(choice.candidates ?? [])
         hasOutro = player.hasOutro(for: song)
         offset = player.partLength(for: song)
         error = nil
@@ -3994,7 +4469,7 @@ struct MusicVideoPickerSheet: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text(candidate.channel)
+                    Text(LocalMusicVideo.isLocal(candidate.id) ? String(localized: "Imported Video") : candidate.channel)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -4022,20 +4497,153 @@ struct MusicVideoPickerSheet: View {
         }
     }
 
-    private func search(_ text: String?) {
+    /// The artist's channels changed: their songs left without a clip are
+    /// looked up again, this one now.
+    private func channelsChanged() {
+        let artist = MusicVideoChannels.artist(of: song)
+        MusicVideoStore.forgetMisses(of: AppModel.shared.libraryService.songs.filter { MusicVideoChannels.artist(of: $0) == artist })
+        search(nil, choosesIfNone: true)
+    }
+
+    private func search(_ text: String?, choosesIfNone: Bool = false) {
         let typed = text?.trimmingCharacters(in: .whitespaces)
+        // The song's own query is the automatic search (which also looks
+        // on the artist's other channels).
+        let custom = typed?.isEmpty == false && typed != YouTubeSearch.query(for: song) ? typed : nil
         isSearching = true
         error = nil
         let target = song
         Task {
             do {
-                let found = try await player.search(typed?.isEmpty == false ? typed : nil, for: target)
-                if target.id == song.id { withAnimation(.smooth) { candidates = found } }
+                let found = try await player.search(custom, for: target)
+                if target.id == song.id {
+                    withAnimation(.smooth) {
+                        isCustomSearch = custom != nil
+                        candidates = found
+                    }
+                }
+                if choosesIfNone, MusicVideoStore.choice(for: target.id).videoID == nil,
+                   let best = found.first(where: { $0.isBlocked != true }), best.score >= YouTubeSearch.acceptedScore {
+                    player.choose(best, for: target)
+                    if target.id == song.id {
+                        withAnimation(.smooth) {
+                            hasOutro = player.hasOutro(for: target)
+                            offset = player.partLength(for: target)
+                        }
+                    }
+                }
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
             isSearching = false
         }
+    }
+}
+
+/// Wrong Video/Timing? › ··· › the artist's channels: the YouTube channels
+/// their videos are on under another name.
+struct MusicVideoChannelsView: View {
+    let artist: String
+    /// Channels in the results that may be the artist's.
+    let suggestions: [String]
+    let changed: () -> Void
+
+    @State private var names: [String] = []
+    @State private var newName = ""
+    @State private var isEdited = false
+
+    private var shownSuggestions: [String] {
+        let known = Set(names.map(MusicVideoChannels.compact))
+        return suggestions.filter { !known.contains(MusicVideoChannels.compact($0)) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(spacing: 10) {
+                    Image(systemName: "person.crop.rectangle.stack.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.white)
+                        .padding(.bottom, 4)
+                    Text("Find More Videos by \(artist)")
+                        .font(.title3.weight(.bold))
+                    Text("Some of their videos may be on channels with another name: an old channel, a side project, a label. Add those names: their videos then count as \(artist)’s, and VibePod also searches with them when it finds nothing.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            }
+            Section {
+                ForEach(names, id: \.self) { name in
+                    Text(name)
+                }
+                .onDelete { offsets in
+                    withAnimation(.smooth) { names.remove(atOffsets: offsets) }
+                    save()
+                }
+                HStack {
+                    TextField("Channel Name", text: $newName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { add(newName) }
+                    if MusicVideoChannels.compact(newName).count >= 3 {
+                        Button("Add", systemImage: "plus.circle.fill") { add(newName) }
+                            .labelStyle(.iconOnly)
+                            .symbolRenderingMode(.multicolor)
+                            .font(.title3)
+                            .buttonStyle(.borderless)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.smooth, value: MusicVideoChannels.compact(newName).count >= 3)
+            } footer: {
+                Text("A word from the channel’s name or from the videos’ titles is enough: it doesn’t have to be the exact channel name.")
+            }
+            if !shownSuggestions.isEmpty {
+                Section {
+                    ForEach(shownSuggestions, id: \.self) { name in
+                        Button { add(name) } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "plus.circle.fill")
+                                    .symbolRenderingMode(.multicolor)
+                                    .font(.title3)
+                                Text(name)
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                } header: {
+                    Text("In the Results")
+                } footer: {
+                    Text("Channels with this song among the videos found.")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("YouTube Channels")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { names = MusicVideoChannels.names(for: artist) }
+        .onDisappear { if isEdited { changed() } }
+    }
+
+    private func add(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        newName = ""
+        let key = MusicVideoChannels.compact(name)
+        guard key.count >= 3, !names.contains(where: { MusicVideoChannels.compact($0) == key }) else { return }
+        withAnimation(.smooth) { names.append(name) }
+        save()
+    }
+
+    private func save() {
+        MusicVideoChannels.setNames(names, for: artist)
+        isEdited = true
     }
 }
 
@@ -4197,6 +4805,9 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
     private var isSettled = false
     private var isClosing = false
     private var isTurning = false
+    /// Its opening animation is through (or was cut short by a turn).
+    private var hasOpened = false
+    private var isDragged = false
     /// Sideways: the synced lyrics, swiped in from the left or right edge
     /// over a shade on that side, and swiped back out.
     private let lyricsShade = UIView()
@@ -4210,6 +4821,19 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
     /// 0 hidden, 1 shown.
     private var lyricsProgress: CGFloat = 0
     private var lyricsPanStart: CGFloat = 0
+    /// Between two songs: the next one's cover and title while its video
+    /// loads, over the video's place and under the controls.
+    private let interlude = UIView()
+    private let interludeModel = MusicVideoInterlude()
+    private var interludeCard: UIHostingController<MusicVideoInterludeCard>!
+    /// The last song's last frame, going as the card comes.
+    private let outgoingFrame = UIImageView()
+    private var isBridging = false
+    /// The lyrics were beside the video when the song changed: put away
+    /// over the next song's card, back once its video plays.
+    private var lyricsAwayForBridge = false
+    /// Not on its way out.
+    var canBridge: Bool { isViewLoaded && !isClosing }
 
     init(start: (frame: CGRect, radius: CGFloat)?) {
         self.start = start
@@ -4231,6 +4855,28 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         backdrop.alpha = 0
         view.addSubview(backdrop)
         view.addSubview(host)
+
+        interlude.isUserInteractionEnabled = false
+        interlude.alpha = 0
+        interlude.clipsToBounds = true
+        interlude.layer.cornerCurve = .continuous
+        // Over the video, under the lyrics and the controls.
+        interlude.layer.zPosition = 5
+        // Black under the card: nothing behind ever shows through, even
+        // while the card is laid out again (the screen turning).
+        interlude.backgroundColor = .black
+        view.addSubview(interlude)
+        interludeCard = UIHostingController(rootView: MusicVideoInterludeCard(model: interludeModel))
+        interludeCard.view.backgroundColor = .clear
+        // The whole screen, whatever the safe area says.
+        interludeCard.safeAreaRegions = []
+        interludeCard.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addChild(interludeCard)
+        interlude.addSubview(interludeCard.view)
+        interludeCard.didMove(toParent: self)
+        outgoingFrame.contentMode = .scaleAspectFill
+        outgoingFrame.clipsToBounds = true
+        interlude.addSubview(outgoingFrame)
 
         controls = UIHostingController(rootView: MusicVideoFullScreenControls(
             chrome: chrome,
@@ -4295,6 +4941,10 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         super.viewDidLayoutSubviews()
         backdrop.frame = view.bounds.insetBy(dx: -200, dy: -200)
         controls.view.frame = view.bounds
+        // Bounds and center: it may be dragged (a transform).
+        interlude.bounds = CGRect(origin: .zero, size: view.bounds.size)
+        interlude.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        interludeCard.view.frame = interlude.bounds
         if !isLandscape, lyricsProgress > 0 { setLyrics(shown: false, animated: false) }
         layoutLyrics()
         let size = view.bounds.size
@@ -4337,6 +4987,7 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
             player.placeCarrier(over: self.host)
         } completion: { _ in
             guard !self.isClosing else { return }
+            self.hasOpened = true
             player.holdsFollow = false
             self.isSettled = true
             self.view.setNeedsLayout()
@@ -4363,6 +5014,17 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         // too), the app standing up again afterwards if it has to.
         isClosing = true
         isSettled = false
+        if isBridging || interlude.alpha > 0 {
+            // No video to fly back yet: the card fades away, with it all.
+            isBridging = false
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+                self.view.alpha = 0
+            } completion: { _ in
+                self.finish()
+            }
+            MusicVideoPlayer.haptic()
+            return
+        }
         let player = MusicVideoPlayer.shared
         let place = usable(player.returnFrame(in: view))
         let distance = place.map { abs($0.frame.midY - host.frame.midY) } ?? 1
@@ -4407,6 +5069,64 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         }
     }
 
+    // MARK: Between songs
+
+    /// The song changed under the full screen: the next one's cover and
+    /// title come over the last frame of the video, until its own plays.
+    func bridge(to song: Song, from still: UIImage?) {
+        guard canBridge else { return }
+        if !isBridging {
+            isBridging = true
+            if lyricsProgress > 0 {
+                lyricsAwayForBridge = true
+                setLyrics(shown: false, animated: true)
+            }
+            let seen = interlude.layer.presentation()?.opacity ?? Float(interlude.alpha)
+            if seen < 0.01 {
+                // At once over the video (it goes at once): its last
+                // frame, exactly where it was.
+                interlude.layer.removeAllAnimations()
+                interlude.alpha = 1
+                interludeCard.view.alpha = 0
+                interludeCard.view.transform = .identity
+                outgoingFrame.layer.removeAllAnimations()
+                outgoingFrame.image = still
+                outgoingFrame.transform = .identity
+                outgoingFrame.bounds = CGRect(origin: .zero, size: host.bounds.size)
+                outgoingFrame.center = host.center
+                outgoingFrame.alpha = still == nil ? 0 : 1
+            }
+        }
+        withAnimation(.spring(duration: 0.7, bounce: 0.12)) { interludeModel.song = song }
+        UIView.animate(withDuration: 0.6, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.interlude.alpha = 1
+            self.interludeCard.view.alpha = 1
+            self.interludeCard.view.transform = .identity
+            self.outgoingFrame.alpha = 0
+            self.outgoingFrame.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        }
+    }
+
+    /// The next video plays (fading in under the card): the card gives way.
+    func endBridge() {
+        guard isBridging else { return }
+        isBridging = false
+        if lyricsAwayForBridge {
+            lyricsAwayForBridge = false
+            // Unless opened again meanwhile.
+            if lyricsProgress == 0 { setLyrics(shown: true, animated: true) }
+        }
+        UIView.animate(withDuration: 0.55, delay: 0.1, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.interlude.alpha = 0
+            self.interludeCard.view.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+        } completion: { _ in
+            guard !self.isBridging else { return }
+            self.outgoingFrame.image = nil
+            self.interludeModel.song = nil
+            self.interludeCard.view.transform = .identity
+        }
+    }
+
     // MARK: Rotation
 
     /// Laid out again at another size: the screen turning, inside its own
@@ -4429,7 +5149,10 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
             guard id == self.turnID, !self.isClosing else { return }
             player.holdsFollow = false
             self.isTurning = false
-            self.isSettled = wasSettled
+            // A turn during the opening (held sideways, it opens upright,
+            // then turns) cut it short: settled all the same, else the
+            // side swipe for the lyrics never began.
+            self.isSettled = wasSettled || (self.hasOpened && !self.isDragged)
             self.view.setNeedsLayout()
         }
     }
@@ -4459,6 +5182,7 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         switch pan.state {
         case .began:
             isSettled = false
+            isDragged = true
             hideTimer?.invalidate()
             MusicVideoPlayer.shared.holdsFollow = MusicVideoPlayer.shared.placeCarrier(over: host)
             UIView.animate(withDuration: 0.18) { self.controls.view.alpha = 0 }
@@ -4472,6 +5196,11 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
             host.frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
             host.layer.cornerRadius = progress * 36
             backdrop.alpha = 1 - progress * 0.85
+            if isBridging {
+                // The card goes with the finger, as the video would.
+                interlude.transform = CGAffineTransform(translationX: center.x - resting.midX, y: center.y - resting.midY).scaledBy(x: scale, y: scale)
+                interlude.layer.cornerRadius = progress * 36 / max(0.01, scale)
+            }
             // The lyrics beside it give way at once, not once it's let go.
             let lyricsAlpha = lyricsProgress * max(0, 1 - progress * 2.5)
             lyricsPanel.alpha = lyricsAlpha
@@ -4479,6 +5208,7 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
             MusicVideoPlayer.shared.placeCarrier(over: host)
             CATransaction.commit()
         case .ended, .cancelled, .failed:
+            isDragged = false
             let velocity = pan.velocity(in: view).y
             if pan.state == .ended && (translation.y > 120 || velocity > 800) {
                 close(velocity: velocity)
@@ -4487,6 +5217,8 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
                     self.host.frame = resting
                     self.host.layer.cornerRadius = 0
                     self.backdrop.alpha = 1
+                    self.interlude.transform = .identity
+                    self.interlude.layer.cornerRadius = 0
                     self.lyricsPanel.alpha = self.lyricsProgress
                     self.lyricsShade.alpha = self.lyricsProgress
                     if self.chrome.isVisible { self.controls.view.alpha = 1 }
@@ -4557,7 +5289,7 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
     private func lyricsPanShouldBegin(_ pan: UIPanGestureRecognizer) -> Bool {
         guard isLandscape, isSettled || lyricsProgress > 0 else { return false }
         let velocity = pan.velocity(in: view)
-        guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
+        guard abs(velocity.x) > abs(velocity.y) else { return false }
         if lyricsProgress > 0 {
             // Back the way they came.
             return lyricsOnRight ? velocity.x > 0 : velocity.x < 0
@@ -4565,8 +5297,8 @@ final class MusicVideoFullScreenController: UIViewController, UIGestureRecognize
         // From near an edge, inwards.
         let x = pan.location(in: view).x - pan.translation(in: view).x
         let insets = view.safeAreaInsets
-        if x < insets.left + 56, velocity.x > 0 { lyricsOnRight = false; return true }
-        if x > view.bounds.width - insets.right - 56, velocity.x < 0 { lyricsOnRight = true; return true }
+        if x < insets.left + 80, velocity.x > 0 { lyricsOnRight = false; return true }
+        if x > view.bounds.width - insets.right - 80, velocity.x < 0 { lyricsOnRight = true; return true }
         return false
     }
 
@@ -4681,6 +5413,78 @@ private extension CGRect {
 private extension CGSize {
     func isApproximately(_ other: CGSize) -> Bool {
         abs(width - other.width) < 1 && abs(height - other.height) < 1
+    }
+}
+
+/// What the full screen shows between two songs.
+final class MusicVideoInterlude: ObservableObject {
+    @Published var song: Song?
+}
+
+/// The next song while its video loads: its cover and title over its
+/// blurred colors, like a page of Now Playing.
+struct MusicVideoInterludeCard: View {
+    @ObservedObject var model: MusicVideoInterlude
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let sideways = size.width > size.height
+            let side = min(max(min(size.width, size.height) * (sideways ? 0.5 : 0.64), 140), 340)
+            ZStack {
+                Color.black
+                if let song = model.song {
+                    // A small decode, enlarged and blurred: its colors only.
+                    ArtworkImage(source: song.artworkSource, cornerRadius: 0, points: 48)
+                        .frame(width: size.width, height: size.height)
+                        .scaleEffect(1.3)
+                        .blur(radius: 40, opaque: true)
+                        .opacity(0.85)
+                        .overlay(Color.black.opacity(0.3))
+                        .id(song.id)
+                        .transition(.opacity)
+                    page(of: song, side: side, sideways: sideways)
+                        .id(song.id)
+                        .transition(.asymmetric(insertion: .scale(scale: 0.88).combined(with: .opacity),
+                                                removal: .scale(scale: 1.05).combined(with: .opacity)))
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func page(of song: Song, side: CGFloat, sideways: Bool) -> some View {
+        let cover = ArtworkImage(source: song.artworkSource, cornerRadius: 12, points: side)
+            .frame(width: side, height: side)
+            .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+        let titles = VStack(alignment: sideways ? .leading : .center, spacing: 4) {
+            Text(song.title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+            Text(song.artist)
+                .foregroundStyle(.white.opacity(0.7))
+            ProgressView()
+                .tint(.white)
+                .padding(.top, 14)
+        }
+        .lineLimit(2)
+        .multilineTextAlignment(sideways ? .leading : .center)
+        if sideways {
+            HStack(spacing: 32) {
+                cover
+                titles.frame(maxWidth: 300, alignment: .leading)
+            }
+        } else {
+            VStack(spacing: 28) {
+                cover
+                titles.padding(.horizontal, 32)
+            }
+        }
     }
 }
 

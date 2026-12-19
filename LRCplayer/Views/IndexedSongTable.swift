@@ -86,6 +86,7 @@ final class SongTableCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
+        adoptsRowHover()
         // A light veil instead of the opaque gray, so colored pages (playlists)
         // keep their color under the finger, like album pages.
         let selected = UIView()

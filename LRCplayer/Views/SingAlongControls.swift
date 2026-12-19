@@ -102,9 +102,9 @@ struct SingAlongCard: View {
     @State private var confirmsClear = false
 
     var body: some View {
-        CollapsibleGlassCard(title: "Sing Along", systemImage: "music.microphone", expanded: $open) {
+        CollapsibleGlassCard(title: "Vocal Separation", systemImage: "music.microphone", expanded: $open) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Turn the vocals down under the lyrics")
+                Text("Separates the vocals from the music, for Sing Along, A Cappella, Mashup and Music Tiles")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 switch model.state {

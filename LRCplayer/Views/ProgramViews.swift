@@ -122,7 +122,9 @@ struct PressScaleStyle: ButtonStyle {
 // MARK: - Shelf
 
 /// The Programs, between the pinned playlists and the list: a tile each,
-/// with its play button.
+/// with its play button. "Rearrange Programs" in a tile's menu starts the
+/// Home Screen-style jiggle mode of the pinned shelf: hold a tile to carry
+/// it, the minus badge deletes, Done saves the order.
 struct ProgramsShelf: View {
     let width: CGFloat
     @ObservedObject private var store = ProgramStore.shared
@@ -132,6 +134,27 @@ struct ProgramsShelf: View {
     @State private var emptyRun: PlaybackProgram?
     @State private var pendingDelete: PlaybackProgram?
 
+    @State private var isRearranging = false
+    /// The working order while rearranging.
+    @State private var order: [UUID] = []
+    /// The tile being carried; its slot stays empty while it floats.
+    @State private var dragged: PlaybackProgram?
+    @State private var floatOrigin: CGPoint = .zero
+    @State private var floatSize: CGSize = .zero
+    @State private var isLifted = false
+    /// Finger minus tile origin, kept for the whole drag.
+    @State private var grabOffset: CGSize = .zero
+    /// Each tile's slot, in the column's coordinates.
+    @State private var frames: [UUID: CGRect] = [:]
+    @State private var swapCount = 0
+
+    private static let space = "programsShelf"
+
+    private var shown: [PlaybackProgram] {
+        guard isRearranging else { return store.programs }
+        return order.compactMap(store.program(withID:))
+    }
+
     var body: some View {
         if !store.programs.isEmpty {
             // Long and low, one under the other.
@@ -140,23 +163,48 @@ struct ProgramsShelf: View {
                 HStack(alignment: .firstTextBaseline) {
                     SectionHeader(title: "Programs")
                     Spacer()
-                    Button("New Program…", systemImage: "plus") { store.newProgram() }
-                        .labelStyle(.iconOnly)
-                        .font(.body.weight(.semibold))
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
+                    if isRearranging {
+                        Button("Done") { finish() }
+                            .font(.body.weight(.semibold))
+                            .buttonStyle(.glass)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    } else {
+                        Button("New Program…", systemImage: "plus") { store.newProgram() }
+                            .labelStyle(.iconOnly)
+                            .font(.body.weight(.semibold))
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
                 }
                 .padding(.horizontal, 20)
 
                 VStack(spacing: 10) {
-                    ForEach(store.programs) { program in
-                        tile(program, size: tileSize)
-                            .transition(.scale(scale: 0.94).combined(with: .opacity))
+                    ForEach(shown) { program in
+                        if isRearranging {
+                            rearrangedTile(program, size: tileSize)
+                        } else {
+                            tile(program, size: tileSize)
+                                .transition(.scale(scale: 0.94).combined(with: .opacity))
+                        }
                     }
                 }
+                .overlay(alignment: .topLeading) { floatingTile(size: tileSize) }
+                .coordinateSpace(name: Self.space)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
             }
+            .animation(.smooth(duration: 0.3), value: isRearranging)
+            .sensoryFeedback(.impact(weight: .medium), trigger: isRearranging) { _, new in new }
+            .sensoryFeedback(.impact(weight: .light), trigger: isLifted) { _, new in new }
+            .sensoryFeedback(.selection, trigger: swapCount)
+            .onChange(of: store.programs.map(\.id)) { _, ids in
+                // Added or deleted meanwhile (here or on another device).
+                guard isRearranging else { return }
+                order = order.filter(ids.contains) + ids.filter { !order.contains($0) }
+                if order.count < 2 { finish() }
+            }
+            .onDisappear { if isRearranging { finish() } }
             .alert("Nothing to Play", isPresented: Binding(get: { emptyRun != nil }, set: { if !$0 { emptyRun = nil } })) {
                 if let program = emptyRun {
                     Button("Edit Program") { store.edit(program) }
@@ -175,12 +223,21 @@ struct ProgramsShelf: View {
         }
     }
 
-    private func tile(_ program: PlaybackProgram, size: CGSize) -> some View {
-        let state: ProgramTile.RunState = runner.activeID == program.id ? .playing(step: runner.currentStep, of: runner.stepCount)
+    private func runState(of program: PlaybackProgram) -> ProgramTile.RunState {
+        runner.activeID == program.id ? .playing(step: runner.currentStep, of: runner.stepCount)
             : runner.paused[program.id].map { .paused(step: $0.step, of: $0.stepCount) } ?? .idle
-        return ProgramTile(program: program, size: size, state: state,
-                           onPlay: { play(program) }, onPause: { pause(program) }, onStop: { stop(program) },
-                           onEdit: { store.edit(program) })
+    }
+
+    private func tileView(_ program: PlaybackProgram, size: CGSize) -> ProgramTile {
+        ProgramTile(program: program, summary: program.subtitle(in: libraryVM), size: size, state: runState(of: program),
+                    stopsAt: runner.activeID == program.id ? runner.stopsAt : nil,
+                    onPlay: { play(program) }, onPause: { pause(program) }, onStop: { stop(program) },
+                    onEdit: { store.edit(program) })
+    }
+
+    private func tile(_ program: PlaybackProgram, size: CGSize) -> some View {
+        let state = runState(of: program)
+        return tileView(program, size: size)
             .contextMenu {
                 switch state {
                 case .idle:
@@ -195,9 +252,106 @@ struct ProgramsShelf: View {
                 }
                 Button("Edit", systemImage: "slider.horizontal.3") { store.edit(program) }
                 Button("Duplicate", systemImage: "plus.square.on.square") { withAnimation(.smooth) { store.duplicate(program) } }
+                if store.programs.count > 1 {
+                    Button("Rearrange Programs", systemImage: "arrow.up.arrow.down") { startRearranging() }
+                }
                 Divider()
                 Button("Delete", destructiveImage: "trash") { pendingDelete = program }
             }
+    }
+
+    // MARK: Rearranging
+
+    private func rearrangedTile(_ program: PlaybackProgram, size: CGSize) -> some View {
+        tileView(program, size: size)
+            .allowsHitTesting(false)
+            .overlay(alignment: .topLeading) { deleteBadge(program) }
+            // Wide tiles: a smaller angle, or their ends would swing.
+            .modifier(Jiggle(isOn: true, seed: program.id.hashValue, amplitude: 0.6))
+            .contentShape(Rectangle())
+            // The carried tile floats above; its slot stays empty.
+            .opacity(dragged?.id == program.id ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames[program.id] = $0 }
+            .gesture(PickUpGesture(space: Self.space) { finger in
+                pickUp(program, at: finger)
+            } onMove: { finger in
+                move(to: finger)
+            } onEnd: {
+                drop()
+            })
+    }
+
+    @ViewBuilder
+    private func floatingTile(size: CGSize) -> some View {
+        if let dragged {
+            tileView(dragged, size: size)
+                .frame(width: floatSize.width, height: floatSize.height, alignment: .topLeading)
+                .scaleEffect(isLifted ? 1.04 : 1)
+                .shadow(color: .black.opacity(isLifted ? 0.35 : 0), radius: 18, y: 10)
+                .offset(x: floatOrigin.x, y: floatOrigin.y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func deleteBadge(_ program: PlaybackProgram) -> some View {
+        Button {
+            pendingDelete = program
+        } label: {
+            Image(systemName: "minus")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.primary)
+                .frame(width: 26, height: 26)
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .offset(x: -9, y: -9)
+        .transition(.scale.combined(with: .opacity))
+        .accessibilityLabel("Delete \(program.name)")
+    }
+
+    private func startRearranging() {
+        order = store.programs.map(\.id)
+        isRearranging = true
+    }
+
+    private func finish() {
+        dragged = nil
+        isLifted = false
+        if isRearranging { store.setOrder(order) }
+        isRearranging = false
+    }
+
+    private func pickUp(_ program: PlaybackProgram, at finger: CGPoint) {
+        guard dragged == nil, let slot = frames[program.id] else { return }
+        grabOffset = CGSize(width: finger.x - slot.minX, height: finger.y - slot.minY)
+        floatSize = slot.size
+        floatOrigin = slot.origin
+        dragged = program
+        withAnimation(.spring(duration: 0.25, bounce: 0.3)) { isLifted = true }
+    }
+
+    /// Puts the floating tile under the finger and its slot under the tile.
+    private func move(to finger: CGPoint) {
+        guard let id = dragged?.id else { return }
+        floatOrigin = CGPoint(x: finger.x - grabOffset.width, y: finger.y - grabOffset.height)
+        guard let target = order.first(where: { $0 != id && (frames[$0]?.contains(finger) ?? false) }),
+              let from = order.firstIndex(of: id),
+              let to = order.firstIndex(of: target) else { return }
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+            order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+        swapCount += 1
+    }
+
+    private func drop() {
+        guard let program = dragged else { return }
+        // Settle into the slot, then hand back to the column.
+        withAnimation(.spring(duration: 0.35, bounce: 0.2)) {
+            if let slot = frames[program.id] { floatOrigin = slot.origin }
+            isLifted = false
+        } completion: {
+            if dragged?.id == program.id { dragged = nil }
+        }
     }
 
     /// Resumes a paused Program, or starts it.
@@ -245,8 +399,13 @@ private struct ProgramTile: View {
     }
 
     let program: PlaybackProgram
+    /// Under its name: what it plays, or its description off, how many
+    /// actions and how long (`PlaybackProgram.subtitle(in:)`).
+    let summary: String
     let size: CGSize
     let state: RunState
+    /// Playing, when its sleep timer stops it.
+    var stopsAt: Date?
     let onPlay: () -> Void
     let onPause: () -> Void
     let onStop: () -> Void
@@ -308,6 +467,9 @@ private struct ProgramTile: View {
             }
             .padding(.trailing, 10)
         }
+        // Lifted with its buttons (they keep their own glass highlight).
+        .contentShape(.hoverEffect, shape)
+        .hoverEffect(.lift)
         .animation(.smooth, value: state)
     }
 
@@ -332,6 +494,12 @@ private struct ProgramTile: View {
                 Image(systemName: "waveform")
                     .uncoveredSymbolEffect(.variableColor.iterative.reversing)
                 Text("Step \(step + 1) of \(stepCount)")
+                // When its sleep timer stops it.
+                if let stopsAt {
+                    Text(verbatim: "·")
+                    Image(systemName: "moon.fill")
+                    Text(stopsAt, style: .time)
+                }
             }
         } else if case .paused(let step, let stepCount) = state {
             HStack(spacing: 4) {
@@ -344,14 +512,65 @@ private struct ProgramTile: View {
             }
         } else {
             HStack(spacing: 4) {
-                Text(program.steps.count == 1 ? String(localized: "1 action") : String(localized: "\(program.steps.count) actions"))
-                if let minutes = program.stopAfter {
+                Text(summary)
+                // Its outline already counts the sleep timer.
+                if program.summaryVisible, let minutes = program.stopAfter {
                     Text(verbatim: "·")
                     Image(systemName: "moon.fill")
                     Text(ProgramFormat.minutes(minutes))
                 }
             }
         }
+    }
+}
+
+// MARK: - Summary
+
+extension PlaybackProgram {
+    /// "Show Description", on by default.
+    var summaryVisible: Bool {
+        get { showsSummary ?? true }
+        set { showsSummary = newValue ? nil : false }
+    }
+
+    /// Under its name, on its tile and in the widget: its description, or
+    /// with that off, its outline.
+    @MainActor
+    func subtitle(in library: LibraryViewModel) -> String {
+        summaryVisible ? summary(in: library) : outline(in: library)
+    }
+
+    /// How many actions, and about how long it plays: "2 actions · 45 min".
+    @MainActor
+    func outline(in library: LibraryViewModel) -> String {
+        guard !steps.isEmpty else { return String(localized: "No Actions") }
+        let count = steps.count == 1 ? String(localized: "1 action") : String(localized: "\(steps.count) actions")
+        guard let duration = ProgramEstimates.duration(of: self, in: library) else { return count }
+        return "\(count) · \(ProgramFormat.duration(duration))"
+    }
+
+    /// What the Program plays, in a few words, under its name: "Library,
+    /// Shuffled", "Kid A, then Radiohead", "Kid A, then 3 more".
+    @MainActor
+    func summary(in library: LibraryViewModel) -> String {
+        guard let first = steps.first else { return String(localized: "No Actions") }
+        let text: String
+        if steps.count == 1 {
+            let title = first.shortTitle(in: library)
+            if first.kind != .song, first.amount != .all {
+                text = "\(title) · \(first.amount.title)"
+            } else if first.kind != .song, first.order == .shuffled {
+                text = String(localized: "\(title), Shuffled", comment: "A program that plays one source in random order: “Library, Shuffled”")
+            } else {
+                text = title
+            }
+        } else if steps.count == 2 {
+            text = String(localized: "\(first.shortTitle(in: library)), then \(steps[1].shortTitle(in: library))", comment: "A program's two steps: “Kid A, then Radiohead”")
+        } else {
+            text = String(localized: "\(first.shortTitle(in: library)), then \(steps.count - 1) more", comment: "A program's first step and how many follow: “Kid A, then 3 more”")
+        }
+        // "années 1990" opening the line.
+        return text.prefix(1).localizedUppercase + text.dropFirst()
     }
 }
 
@@ -422,6 +641,16 @@ extension ProgramStep {
         case .selection: selection?.title
         case .library: kind.placeholder
         }
+    }
+
+    /// The step in a word or two, for a tile: its album, artist, playlist…
+    /// A song played more than once says how many times.
+    @MainActor
+    func shortTitle(in library: LibraryViewModel) -> String {
+        if kind == .library { return String(localized: "Library") }
+        guard hasSource, let title = sourceTitle(in: library) else { return kind.placeholder }
+        if kind == .song, repeats > 1 { return String(localized: "\(title) ×\(repeats)", comment: "A song played several times in a row, in a program's summary") }
+        return title
     }
 
     var hasSource: Bool {
@@ -629,6 +858,144 @@ private struct ProgramStepCard: View {
     }
 }
 
+// MARK: - Time scale
+
+/// Down the left of the editor's actions: about when each one starts,
+/// and when the Program ends.
+/// Where each action's card sits on screen, for the time scale in the margin.
+@MainActor @Observable
+private final class ProgramCardFrames {
+    var cards: [UUID: CGRect] = [:]
+}
+
+/// The editor's time scale: a ruler's fine notches in the margin, against
+/// the screen's edge, with the minute each action starts at (and the
+/// end's). Between two marks the notches count that action's minutes, so a
+/// long one has more. Drawn over the list, so the cards keep their place.
+private struct ProgramTimeRuler: View {
+    struct Mark: Hashable {
+        let step: UUID
+        let seconds: TimeInterval
+        var minutes: Int { Int((seconds / 60).rounded()) }
+        /// The last action's bottom: when the Program ends.
+        var isEnd = false
+        /// The end comes from the sleep timer.
+        var isAsleep = false
+        /// Starts after the sleep timer: never reached.
+        var isPastEnd = false
+    }
+
+    let frames: ProgramCardFrames
+    let marks: [Mark]
+
+    /// The card's first line, from its content's top.
+    private static let lineY: CGFloat = 21
+    /// The row's own inset: its content starts this far into the card.
+    private static let rowInset: CGFloat = 20
+    /// No notch this close to a label.
+    private static let gap: CGFloat = 12
+    /// Notches at least this far apart: a long action gets coarser ones.
+    private static let spacing: CGFloat = 5
+    /// Minutes between two notches, finest first: every fifth is long, on a
+    /// round time (1, 2, 5, 10, 15, 30 minutes…).
+    private static let units: [Double] = [0.2, 0.4, 1, 2, 3, 6, 12, 30, 60]
+    private static let fade: CGFloat = 18
+
+    var body: some View {
+        GeometryReader { proxy in
+            let origin = proxy.frame(in: .global).origin
+            let placed: [(mark: Mark, y: CGFloat)] = marks.compactMap { mark in
+                guard let card = frames.cards[mark.step] else { return nil }
+                return (mark, (mark.isEnd ? card.maxY - Self.lineY : card.minY + Self.lineY) - origin.y)
+            }
+            let margin = marks.first.flatMap { frames.cards[$0.step] }.map { $0.minX - Self.rowInset - origin.x } ?? 16
+            let x = max(margin, 12) / 2
+            ZStack(alignment: .topLeading) {
+                let notches = Self.notches(between: placed)
+                Path { path in
+                    for notch in notches where !notch.isLong {
+                        path.move(to: CGPoint(x: 0, y: notch.y))
+                        path.addLine(to: CGPoint(x: 4, y: notch.y))
+                    }
+                }
+                .stroke(.quaternary, lineWidth: 1)
+                Path { path in
+                    for notch in notches where notch.isLong {
+                        path.move(to: CGPoint(x: 0, y: notch.y))
+                        path.addLine(to: CGPoint(x: 7, y: notch.y))
+                    }
+                }
+                .stroke(.tertiary, lineWidth: 1)
+                ForEach(placed, id: \.mark) { item in
+                    label(item.mark)
+                        .frame(width: max(margin - 2, 10))
+                        .position(x: x, y: item.y)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Not under the bars: faded in below them.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: proxy.safeAreaInsets.top)
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                    Color.clear.frame(height: proxy.safeAreaInsets.bottom)
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .animation(.smooth, value: marks)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// A notch per unit of time between each mark and the next, placed
+    /// along the space between them; one in five is longer.
+    private static func notches(between placed: [(mark: Mark, y: CGFloat)]) -> [(y: CGFloat, isLong: Bool)] {
+        var notches: [(y: CGFloat, isLong: Bool)] = []
+        for (above, below) in zip(placed, placed.dropFirst()) {
+            let from = above.mark.seconds / 60, to = below.mark.seconds / 60
+            let height = below.y - above.y
+            guard to > from, height > gap * 2 else { continue }
+            let perMinute = height / (to - from)
+            guard let unit = units.first(where: { perMinute * $0 >= spacing }) else { continue }
+            let long = unit * 5
+            var step = (from / unit).rounded(.down) + 1
+            while step * unit < to {
+                let time = step * unit
+                let y = above.y + (time - from) * perMinute
+                if y > above.y + gap, y < below.y - gap {
+                    let isLong = abs((time / long).rounded() * long - time) < unit / 10
+                    notches.append((y, isLong))
+                }
+                step += 1
+            }
+        }
+        return notches
+    }
+
+    private func label(_ mark: Mark) -> some View {
+        VStack(spacing: -1) {
+            Text(mark.minutes, format: .number)
+                .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(mark.isPastEnd ? .quaternary : .tertiary)
+                .contentTransition(.numericText(value: Double(mark.minutes)))
+            Group {
+                if mark.isAsleep {
+                    Image(systemName: "moon.zzz.fill")
+                } else {
+                    Text("min", comment: "Minutes, under a number on the Program editor's time scale")
+                }
+            }
+            .font(.system(size: 7, weight: .medium))
+            .foregroundStyle(.quaternary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+    }
+}
+
 // MARK: - Editor
 
 struct ProgramEditorView: View {
@@ -643,6 +1010,8 @@ struct ProgramEditorView: View {
     @ObservedObject private var runner = ProgramRunner.shared
 
     @State private var showsActions = false
+    /// Read by the time scale only: scrolling redraws nothing else.
+    @State private var cardFrames = ProgramCardFrames()
     @State private var showsIcon = false
     @State private var showsDescribe = false
     @State private var sourceStep: StepRef?
@@ -674,6 +1043,7 @@ struct ProgramEditorView: View {
 
                 Section {
                     ForEach($program.steps) { $step in
+                        let id = step.id
                         ProgramStepCard(step: $step,
                                         isFirst: program.steps.first?.id == step.id,
                                         isMissing: estimate.missing.contains(step.id),
@@ -683,6 +1053,9 @@ struct ProgramEditorView: View {
                                         onLeaveOut: { leaveOutStep = StepRef(id: step.id) },
                                         onDuplicate: { duplicate(step) },
                                         onDelete: { remove(step) })
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [cardFrames] frame in
+                                cardFrames.cards[id] = frame
+                            }
                     }
                     .onMove { source, destination in
                         withAnimation(.smooth) { program.steps.move(fromOffsets: source, toOffset: destination) }
@@ -710,6 +1083,16 @@ struct ProgramEditorView: View {
                     Text("Playback stops even if songs are left, like a sleep timer.")
                 }
 
+                Section {
+                    Toggle("Show Description", isOn: $program.summaryVisible.animation(.smooth))
+                } footer: {
+                    if !program.steps.isEmpty {
+                        // What shows instead, with it off.
+                        Text("Under its name, on the Playlists page and in the widget: “\(program.subtitle(in: libraryVM))”.")
+                            .contentTransition(.opacity)
+                    }
+                }
+
                 if !isNew {
                     Section {
                         Button("Delete Program", role: .destructive) { confirmsDelete = true }
@@ -718,6 +1101,7 @@ struct ProgramEditorView: View {
                 }
             }
             .listRowSpacing(10)
+            .overlay { ProgramTimeRuler(frames: cardFrames, marks: rulerMarks) }
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom) { bottomBar }
             .navigationTitle(isNew ? "New Program" : "Edit Program")
@@ -870,6 +1254,36 @@ struct ProgramEditorView: View {
         .padding(.vertical, 6)
         .moveDisabled(true)
         .deleteDisabled(true)
+    }
+
+    /// The time scale's minutes: when each action starts, and the end.
+    private var rulerMarks: [ProgramTimeRuler.Mark] {
+        guard !isGenerating else { return [] }
+        let times = stepTimes
+        guard times.starts.count == program.steps.count, let last = program.steps.last else { return [] }
+        var marks = zip(program.steps, times.starts).map { step, start in
+            ProgramTimeRuler.Mark(step: step.id, seconds: start,
+                                  isPastEnd: times.stop.map { start >= $0 } ?? false)
+        }
+        if let end = times.end {
+            marks.append(.init(step: last.id, seconds: end, isEnd: true, isAsleep: times.endsAsleep))
+        }
+        return marks
+    }
+
+    /// When each action starts, and when the Program ends (on its sleep
+    /// timer, if that comes first): its songs as picked for the estimate.
+    private var stepTimes: (starts: [TimeInterval], end: TimeInterval?, stop: TimeInterval?, endsAsleep: Bool) {
+        var elapsed: [TimeInterval] = [0]
+        elapsed.reserveCapacity(estimate.songs.count + 1)
+        for song in estimate.songs { elapsed.append(elapsed[elapsed.count - 1] + song.duration) }
+        let starts = !estimate.songs.isEmpty && estimate.stepStarts.count == program.steps.count
+            ? estimate.stepStarts.map { elapsed[min($0, elapsed.count - 1)] }
+            : []
+        let total = elapsed[elapsed.count - 1]
+        let stop = program.stopAfter.map { TimeInterval($0 * 60) }
+        let end: TimeInterval? = estimate.songs.isEmpty ? nil : min(total, stop ?? total)
+        return (starts, end, stop, stop.map { $0 < total } ?? false)
     }
 
     @ViewBuilder private var estimateFooter: some View {

@@ -1283,6 +1283,10 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling, @unchecked Se
         func playlist() -> (String, String, INMediaItemType)? {
             library.playlists.first { matches($0.name, name, strict: strict) }.map { ("playlist:\($0.id)", $0.name, .playlist) }
         }
+        // "Play Morning Run": a Program, said by its name.
+        func program() -> (String, String, INMediaItemType)? {
+            ProgramStore.shared.programs.first { matches($0.name, name, strict: strict) }.map { ("program:\($0.id)", $0.name, .playlist) }
+        }
         func albumMatch(_ q: String) -> (String, String, INMediaItemType)? {
             SiriLibrary.albums().first { matches($0.title, q, strict: strict) && (artist.isEmpty || matches($0.artist, artist)) }
                 .map { ("album:\($0.title)\u{1F}\($0.artist)", $0.title, .album) }
@@ -1308,12 +1312,12 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling, @unchecked Se
         }
         func pick() -> (String, String, INMediaItemType)? {
             switch type {
-            case .playlist: return playlist()
+            case .playlist: return playlist() ?? program()
             case .album: return albumMatch(name)
             case .artist: return artistMatch(name)
             case .genre: return genreMatch(name)
             case .song: return song()
-            default: return song() ?? artistMatch(name) ?? playlist() ?? albumMatch(name) ?? genreMatch(name)
+            default: return song() ?? artistMatch(name) ?? playlist() ?? program() ?? albumMatch(name) ?? genreMatch(name)
             }
         }
         // An exact name anywhere beats a near one: "Ridan" is the artist, not "Riding…".
@@ -1337,6 +1341,9 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling, @unchecked Se
             let songs = p.songs.compactMap { library.song(withID: $0) }
             guard !songs.isEmpty else { return false }
             player.play(songs, shuffled: shuffle)
+        case "program":
+            guard let uuid = UUID(uuidString: value) else { return false }
+            return ProgramRemote.shared.play(uuid)
         case "album":
             let bits = value.split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
             guard bits.count == 2 else { return false }

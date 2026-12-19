@@ -273,7 +273,7 @@ final class PlayerViewModel: ObservableObject {
         if isPlaying {
             if trackedSong == nil { trackedSong = currentSong }
             segmentStart = Date()
-            if let currentSong { ListenBrainzService.songStarted(countedSong(currentSong)) }
+            if let currentSong, !isExcludedFromStats(currentSong) { ListenBrainzService.songStarted(countedSong(currentSong)) }
         } else if let start = segmentStart {
             listenedSeconds += Date().timeIntervalSince(start)
             segmentStart = nil
@@ -284,7 +284,10 @@ final class PlayerViewModel: ObservableObject {
         if let start = segmentStart {
             listenedSeconds += Date().timeIntervalSince(start)
         }
-        if let song = trackedSong, listenedSeconds >= 10, !PrivateListening.isOn {
+        if let song = trackedSong, listenedSeconds >= 10, !PrivateListening.isOn, isExcludedFromStats(song) {
+            // Never included in the stats: its time only.
+            ListeningStatsService.shared.recordUnlisted(seconds: min(listenedSeconds, max(song.duration, 10)))
+        } else if let song = trackedSong, listenedSeconds >= 10, !PrivateListening.isOn {
             let counted = countedSong(song)
             ListeningStatsService.shared.recordPlay(song: counted, durationPlayed: listenedSeconds)
             libraryService.recordPlay(songID: counted.id)
@@ -294,6 +297,11 @@ final class PlayerViewModel: ObservableObject {
         trackedSong = nil
         listenedSeconds = 0
         segmentStart = nil
+    }
+
+    /// Never included in the stats, itself or the song its play counts for.
+    private func isExcludedFromStats(_ song: Song) -> Bool {
+        StatsExcludedSongs.contains(song.id) || StatsExcludedSongs.contains(countedSong(song).id)
     }
 
     /// The song a play counts for in the stats: a mashup's goes to the

@@ -184,10 +184,14 @@ struct AutolistRules: Codable, Hashable, Sendable {
     var refresh: Refresh = .everyTwoDays
     /// Empty: any artist.
     var artists: [String] = []
+    /// Every artist but these ("Select All", then a few unticked).
+    var excludedArtists: [String] = []
     /// Empty: any genre.
     var genres: [String] = []
-    /// First year of the decade (1990 for the 1990s).
-    var decade: Int?
+    /// Every genre but these.
+    var excludedGenres: [String] = []
+    /// First year of each decade (1990 for the 1990s), oldest first. Empty: any year.
+    var decades: [Int] = []
     var requiresLyrics = false
     /// Empty: the name follows the rules.
     var customName = ""
@@ -205,7 +209,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
 
     var automaticName: String {
         let base = limit.map { String(localized: "\($0) \(selection.title)", comment: "Autolist name: song count, then the selection (“25 Most Played”)") } ?? selection.title
-        let filters = [Self.artistsSummary(artists), Self.genresSummary(genres), decade.map(Self.decadeTitle)].compactMap(\.self)
+        let filters = [Self.artistsSummary(artists, excluded: excludedArtists), Self.genresSummary(genres, excluded: excludedGenres), Self.decadesSummary(decades)].compactMap(\.self)
         return filters.isEmpty ? base : "\(base) · \(filters.joined(separator: ", "))"
     }
 
@@ -218,9 +222,9 @@ struct AutolistRules: Codable, Hashable, Sendable {
     var caption: String {
         var parts: [String] = []
         if selection.usesPeriod { parts.append(period.title) }
-        if let artists = Self.artistsSummary(artists) { parts.append(artists) }
-        if let genres = Self.genresSummary(genres) { parts.append(genres) }
-        if let decade { parts.append(Self.decadeTitle(decade)) }
+        if let artists = Self.artistsSummary(artists, excluded: excludedArtists) { parts.append(artists) }
+        if let genres = Self.genresSummary(genres, excluded: excludedGenres) { parts.append(genres) }
+        if let decades = Self.decadesSummary(decades) { parts.append(decades) }
         if requiresLyrics { parts.append(String(localized: "With Lyrics")) }
         if selection == .random, parts.isEmpty, let caption = refreshCaption { parts.append(caption) }
         return parts.joined(separator: " · ")
@@ -253,16 +257,37 @@ struct AutolistRules: Codable, Hashable, Sendable {
 
     var effectiveOrder: Order { selection.hasRanking ? order : .shuffled }
 
-    static func decadeTitle(_ decade: Int) -> String { String(localized: "\(decade)s", comment: "A decade, from its first year (“1990s”)") }
-
-    /// "Nova Lane", "3 Artists", or nil for none.
-    static func artistsSummary(_ names: [String]) -> String? {
-        summary(of: names) { String(localized: "\($0) Artists") }
+    /// The year as is: "1990s", never "1,990s".
+    static func decadeTitle(_ decade: Int) -> String {
+        String(localized: "decadeTitle", defaultValue: "\(String(decade))s", comment: "A decade, from its first year (“1990s”)")
     }
 
-    /// "Pop", "3 Genres", or nil for none.
-    static func genresSummary(_ names: [String]) -> String? {
-        summary(of: names) { String(localized: "\($0) Genres") }
+    /// "Nova Lane", "3 Artists", "All but Nova Lane", or nil for any.
+    static func artistsSummary(_ names: [String], excluded: [String] = []) -> String? {
+        if !excluded.isEmpty {
+            return excluded.count == 1 ? String(localized: "All but \(excluded[0])") : String(localized: "All but \(excluded.count) Artists")
+        }
+        return summary(of: names) { String(localized: "\($0) Artists") }
+    }
+
+    /// "Pop", "3 Genres", "All but Pop", or nil for any.
+    static func genresSummary(_ names: [String], excluded: [String] = []) -> String? {
+        if !excluded.isEmpty {
+            return excluded.count == 1 ? String(localized: "All but \(excluded[0])") : String(localized: "All but \(excluded.count) Genres")
+        }
+        return summary(of: names) { String(localized: "\($0) Genres") }
+    }
+
+    /// "1990s", "1980s–2000s" when they follow each other, "3 Decades", or
+    /// nil for any.
+    static func decadesSummary(_ decades: [Int]) -> String? {
+        let sorted = decades.sorted()
+        guard let first = sorted.first, let last = sorted.last else { return nil }
+        if sorted.count == 1 { return decadeTitle(first) }
+        if last - first == (sorted.count - 1) * 10 {
+            return String(localized: "\(String(first))s–\(String(last))s", comment: "Decades that follow each other, from the first one’s first year to the last one’s (“1980s–2000s”)")
+        }
+        return String(localized: "\(sorted.count) Decades")
     }
 
     private static func summary(of names: [String], counted: (Int) -> String) -> String? {
@@ -276,7 +301,10 @@ struct AutolistRules: Codable, Hashable, Sendable {
     // MARK: Coding
 
     private enum CodingKeys: String, CodingKey {
-        case selection, period, limit, order, refresh, artists, genres, decade, requiresLyrics, customName, palette, style, usesMix, seed
+        case selection, period, limit, order, refresh, artists, excludedArtists, genres, excludedGenres, decades, requiresLyrics, customName, palette, style, usesMix, seed
+        /// The one decade of versions before several could be picked; still
+        /// how one is written.
+        case decade
     }
 
     /// Single-value filters saved by the first version.
@@ -297,13 +325,40 @@ struct AutolistRules: Codable, Hashable, Sendable {
             ?? (try legacy.decodeIfPresent(String.self, forKey: .artist)).map { [$0] } ?? []
         genres = try c.decodeIfPresent([String].self, forKey: .genres)
             ?? (try legacy.decodeIfPresent(String.self, forKey: .genre)).map { [$0] } ?? []
-        decade = try c.decodeIfPresent(Int.self, forKey: .decade)
+        excludedArtists = try c.decodeIfPresent([String].self, forKey: .excludedArtists) ?? []
+        excludedGenres = try c.decodeIfPresent([String].self, forKey: .excludedGenres) ?? []
+        decades = try c.decodeIfPresent([Int].self, forKey: .decades)
+            ?? (try c.decodeIfPresent(Int.self, forKey: .decade)).map { [$0] } ?? []
         requiresLyrics = try c.decodeIfPresent(Bool.self, forKey: .requiresLyrics) ?? false
         customName = try c.decodeIfPresent(String.self, forKey: .customName) ?? ""
         palette = try? c.decodeIfPresent(CoverPalette.self, forKey: .palette)
         style = (try? c.decode(CoverStyle.self, forKey: .style)) ?? .classic
         usesMix = try c.decodeIfPresent(Bool.self, forKey: .usesMix) ?? false
         seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? .random(in: .min ... .max)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(selection, forKey: .selection)
+        try c.encode(period, forKey: .period)
+        try c.encodeIfPresent(limit, forKey: .limit)
+        try c.encode(order, forKey: .order)
+        try c.encode(refresh, forKey: .refresh)
+        try c.encode(artists, forKey: .artists)
+        if !excludedArtists.isEmpty { try c.encode(excludedArtists, forKey: .excludedArtists) }
+        try c.encode(genres, forKey: .genres)
+        if !excludedGenres.isEmpty { try c.encode(excludedGenres, forKey: .excludedGenres) }
+        // One decade is written as before, and a new key only holds what
+        // older versions can't read: rules they could read stay the same to
+        // the byte, so they don't send them back changed.
+        if decades.count == 1 { try c.encode(decades[0], forKey: .decade) }
+        if decades.count > 1 { try c.encode(decades, forKey: .decades) }
+        try c.encode(requiresLyrics, forKey: .requiresLyrics)
+        try c.encode(customName, forKey: .customName)
+        try c.encodeIfPresent(palette, forKey: .palette)
+        try c.encode(style, forKey: .style)
+        try c.encode(usesMix, forKey: .usesMix)
+        try c.encode(seed, forKey: .seed)
     }
 }
 
@@ -426,23 +481,33 @@ enum AutolistEngine {
     /// The rules' filters, with the name lists turned into sets once.
     private struct Filters {
         let artists: Set<String>
+        let excludedArtists: Set<String>
         let genres: Set<String>
-        let decade: Int?
+        let excludedGenres: Set<String>
+        let decades: Set<Int>
         let requiresLyrics: Bool
 
         init(_ rules: AutolistRules) {
             artists = Set(rules.artists)
+            excludedArtists = Set(rules.excludedArtists)
             genres = Set(rules.genres)
-            decade = rules.decade
+            excludedGenres = Set(rules.excludedGenres)
+            decades = Set(rules.decades)
             requiresLyrics = rules.requiresLyrics
         }
 
         func matches(_ song: Song) -> Bool {
-            if !artists.isEmpty, !artists.contains(LibraryIndex.artistName(for: song)), !artists.contains(song.artist) {
-                return false
+            if !artists.isEmpty || !excludedArtists.isEmpty {
+                let names = [LibraryIndex.artistName(for: song), song.artist]
+                if !artists.isEmpty, !names.contains(where: artists.contains) { return false }
+                if names.contains(where: excludedArtists.contains) { return false }
             }
-            if !genres.isEmpty, !genres.contains(AutolistEngine.genreName(of: song)) { return false }
-            if let decade, song.year < decade || song.year >= decade + 10 { return false }
+            if !genres.isEmpty || !excludedGenres.isEmpty {
+                let genre = AutolistEngine.genreName(of: song)
+                if !genres.isEmpty, !genres.contains(genre) { return false }
+                if excludedGenres.contains(genre) { return false }
+            }
+            if !decades.isEmpty, song.year <= 0 || !decades.contains(song.year / 10 * 10) { return false }
             if requiresLyrics, song.lrcFilePath == nil { return false }
             return true
         }

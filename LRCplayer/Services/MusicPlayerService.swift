@@ -263,6 +263,7 @@ final class MusicPlayerService: NSObject, ObservableObject {
             }
             DispatchQueue.main.async {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
+                WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.quickPlay)
             }
         }
     }
@@ -305,6 +306,7 @@ final class MusicPlayerService: NSObject, ObservableObject {
             defaults.set(data, forKey: WidgetStateKey.snapshot)
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.quickPlay)
     }
 
     // MARK: - Audio Session

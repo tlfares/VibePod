@@ -329,32 +329,6 @@ class PageHostingController: UIHostingController<AnyView>, UISearchResultsUpdati
         adoptMainScrollView()
     }
 
-    /// UIKit collapses the large title and minimizes the tab bar by watching
-    /// the page's scroll view, which it can't find inside SwiftUI's hierarchy:
-    /// hand it the page's main (largest vertical) one.
-    private func adoptMainScrollView() {
-        if let current = contentScrollView(for: .top), current.window != nil { return }
-        var best: UIScrollView?
-        // Walked by index: on a page with no such scroll view this runs at
-        // each layout, and taking each view off the front moved the rest.
-        var queue: [UIView] = [view]
-        var next = 0
-        while next < queue.count {
-            let candidate = queue[next]
-            next += 1
-            if let scrollView = candidate as? UIScrollView,
-               scrollView.bounds.height > view.bounds.height * 0.5,
-               scrollView.bounds.width > view.bounds.width * 0.8 {
-                best = scrollView
-                break
-            }
-            queue.append(contentsOf: candidate.subviews)
-        }
-        guard let best else { return }
-        setContentScrollView(best, for: .top)
-        setContentScrollView(best, for: .bottom)
-    }
-
     @available(*, unavailable)
     @MainActor required dynamic init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
@@ -1184,5 +1158,33 @@ extension LibraryRoute {
         // Their header names them.
         case .listenBrainz: PageTitle(text: "", large: false)
         }
+    }
+}
+
+extension UIViewController {
+    /// UIKit collapses the large title and minimizes the tab bar by watching
+    /// the page's scroll view, which it can't find inside SwiftUI's hierarchy:
+    /// hand it the page's main (largest vertical) one.
+    func adoptMainScrollView() {
+        if let current = contentScrollView(for: .top), current.window != nil { return }
+        var best: UIScrollView?
+        // Walked by index: on a page with no such scroll view this runs at
+        // each layout, and taking each view off the front moved the rest.
+        var queue: [UIView] = [view]
+        var next = 0
+        while next < queue.count {
+            let candidate = queue[next]
+            next += 1
+            if let scrollView = candidate as? UIScrollView,
+               scrollView.bounds.height > view.bounds.height * 0.5,
+               scrollView.bounds.width > view.bounds.width * 0.8 {
+                best = scrollView
+                break
+            }
+            queue.append(contentsOf: candidate.subviews)
+        }
+        guard let best else { return }
+        setContentScrollView(best, for: .top)
+        setContentScrollView(best, for: .bottom)
     }
 }

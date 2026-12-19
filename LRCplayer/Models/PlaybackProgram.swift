@@ -18,6 +18,10 @@ struct PlaybackProgram: Identifiable, Codable, Hashable, Sendable {
     var stopAfter: Int?
     /// The last minute of a stop fades out instead of cutting.
     var fadesOut = true
+    /// Whether its tile shows what it plays under its name. `nil`: yes, and
+    /// left out of the file: a Program with it on reads the same to the byte
+    /// as for older versions, which then never send it back changed.
+    var showsSummary: Bool?
     var createdAt = Date()
     var modifiedAt = Date()
 
@@ -190,6 +194,7 @@ enum ProgramFormat {
     static func duration(_ seconds: TimeInterval) -> String {
         minutes(max(1, Int((seconds / 60).rounded())))
     }
+
 }
 
 // MARK: - Store
@@ -216,6 +221,9 @@ final class ProgramStore: ObservableObject {
     }()
 
     private static let seededKey = "programsSeeded"
+    /// Their order, as IDs: a setting, so it syncs apart from the Programs
+    /// themselves (each its own document), and older versions keep it.
+    static let orderKey = "programOrder"
 
     private init() {
         if let data = try? Data(contentsOf: Self.fileURL),
@@ -230,6 +238,7 @@ final class ProgramStore: ObservableObject {
                 persist()
             }
         }
+        followStoredOrder()
     }
 
     func program(withID id: UUID) -> PlaybackProgram? {
@@ -251,6 +260,7 @@ final class ProgramStore: ObservableObject {
             programs[index] = program
         } else {
             programs.append(program)
+            saveOrder()
         }
         persist()
     }
@@ -266,19 +276,70 @@ final class ProgramStore: ObservableObject {
         } else {
             programs.append(copy)
         }
+        saveOrder()
         persist()
     }
 
     func delete(_ program: PlaybackProgram) {
+        let stored = programs.first { $0.id == program.id } ?? program
+        let index = programs.firstIndex { $0.id == program.id } ?? programs.count
+        let orderIndex = UserDefaults.standard.stringArray(forKey: Self.orderKey)?.firstIndex(of: program.id.uuidString)
+        UndoCenter.shared.offer(String(localized: "Program Deleted")) { [weak self] in
+            self?.restore(stored, at: index, orderIndex: orderIndex)
+        }
         programs.removeAll { $0.id == program.id }
         if ProgramRunner.shared.activeID == program.id { ProgramRunner.shared.end() }
         ProgramRunner.shared.forget(program.id)
+        if var ids = UserDefaults.standard.stringArray(forKey: Self.orderKey) {
+            ids.removeAll { $0 == program.id.uuidString }
+            UserDefaults.standard.set(ids, forKey: Self.orderKey)
+        }
         persist()
     }
 
-    func move(from source: IndexSet, to destination: Int) {
-        programs.move(fromOffsets: source, toOffset: destination)
+    /// Undo of a deletion: back where it was, in the saved order too.
+    private func restore(_ program: PlaybackProgram, at index: Int, orderIndex: Int?) {
+        guard !programs.contains(where: { $0.id == program.id }) else { return }
+        withAnimation(.smooth) { programs.insert(program, at: min(max(index, 0), programs.count)) }
+        if let orderIndex, var ids = UserDefaults.standard.stringArray(forKey: Self.orderKey) {
+            ids.insert(program.id.uuidString, at: min(orderIndex, ids.count))
+            UserDefaults.standard.set(ids, forKey: Self.orderKey)
+        }
         persist()
+    }
+
+    /// Rearranged: these IDs first, in this order.
+    func setOrder(_ ids: [UUID]) {
+        let rank = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let sorted = Self.sorted(programs) { rank[$0] }
+        guard sorted.map(\.id) != programs.map(\.id) else { return }
+        programs = sorted
+        saveOrder()
+        persist()
+    }
+
+    /// The order saved here or synced from another device. Programs it
+    /// doesn't list (new ones) stay after the others, in their own order.
+    func followStoredOrder() {
+        guard let ids = UserDefaults.standard.stringArray(forKey: Self.orderKey) else { return }
+        let rank = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let sorted = Self.sorted(programs) { rank[$0.uuidString] }
+        guard sorted.map(\.id) != programs.map(\.id) else { return }
+        withAnimation(.smooth) { programs = sorted }
+        persist()
+    }
+
+    private static func sorted(_ programs: [PlaybackProgram], rank: (UUID) -> Int?) -> [PlaybackProgram] {
+        programs.enumerated().sorted { lhs, rhs in
+            let l = rank(lhs.element.id) ?? .max, r = rank(rhs.element.id) ?? .max
+            return l != r ? l < r : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    /// Only when this device's user orders them: one only receiving a
+    /// Program mustn't push its own order over the sender's.
+    private func saveOrder() {
+        UserDefaults.standard.set(programs.map(\.id.uuidString), forKey: Self.orderKey)
     }
 
     /// iCloud Sync: a Program as another device saved it (its dates kept).
@@ -288,6 +349,8 @@ final class ProgramStore: ObservableObject {
             programs[index] = program
         } else {
             programs.append(program)
+            // Its place may have come first, with the order.
+            followStoredOrder()
         }
         persist()
     }
@@ -438,6 +501,35 @@ enum ProgramResolver {
                 return library.songs
             }
         }
+    }
+}
+
+/// About how long each Program plays, for its outline: kept until its
+/// actions or the library change, as its tile asks on every redraw.
+@MainActor
+enum ProgramEstimates {
+    private struct Entry {
+        let steps: [ProgramStep]
+        let stopAfter: Int?
+        let songCount: Int
+        let duration: TimeInterval?
+    }
+
+    private static var cache: [UUID: Entry] = [:]
+
+    /// Nil when none of its actions finds songs.
+    static func duration(of program: PlaybackProgram, in library: LibraryViewModel) -> TimeInterval? {
+        let songCount = library.songs.count
+        if let entry = cache[program.id], entry.steps == program.steps, entry.stopAfter == program.stopAfter,
+           entry.songCount == songCount {
+            return entry.duration
+        }
+        let plan = ProgramResolver.resolve(program, library: library)
+        var duration: TimeInterval? = plan.songs.isEmpty ? nil : plan.duration
+        // Its sleep timer stops it first.
+        if let total = duration, let minutes = program.stopAfter { duration = min(total, TimeInterval(minutes * 60)) }
+        cache[program.id] = Entry(steps: program.steps, stopAfter: program.stopAfter, songCount: songCount, duration: duration)
+        return duration
     }
 }
 

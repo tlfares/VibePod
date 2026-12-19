@@ -40,7 +40,7 @@ enum YearInMusic {
     }
 
     /// The year, from its first instant to the next one's, here.
-    private static func span(of year: Int) -> Range<Date>? {
+    static func span(of year: Int) -> Range<Date>? {
         let calendar = Calendar.current
         guard let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
               let end = calendar.date(byAdding: .year, value: 1, to: start) else { return nil }
@@ -168,7 +168,7 @@ struct YearInMusicData: Identifiable {
             .filter { !StatsHidden.contains(.song($0.id)) }
             .prefix(40)
             .map { $0 }
-        seconds = entries.reduce(0) { $0 + $1.durationPlayed }
+        seconds = entries.reduce(0) { $0 + $1.durationPlayed } + (YearInMusic.span(of: year).map { stats.unlistedTime(since: $0.lowerBound, until: $0.upperBound) } ?? 0)
         plays = entries.count
         songCount = songTotals.count
         artistCount = artistTotals.count

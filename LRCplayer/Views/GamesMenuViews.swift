@@ -135,6 +135,22 @@ final class LibraryGamesViewController: UIViewController {
     /// A game (or its setup) is on screen: games own the playback.
     static var isGameOnScreen: Bool { current?.presentedViewController != nil }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        adoptBoardScrollView()
+    }
+
+    /// The large title collapses and the page scrolls clear of the bar once
+    /// UIKit watches the board's scroll view, which SwiftUI puts in after the
+    /// first layout: looked for again until it's there.
+    private func adoptBoardScrollView(attempt: Int = 0) {
+        adoptMainScrollView()
+        guard contentScrollView(for: .top) == nil, attempt < 20 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.adoptBoardScrollView(attempt: attempt + 1)
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         Self.current = self
@@ -233,10 +249,6 @@ final class LibraryGamesViewController: UIViewController {
         case .aCappella:
             guard let playable = counts.decodable else { return }
             songs = playable
-        case .songVoice:
-            guard let playable = counts.decodable else { return }
-            let synced = Set((syncedSongs ?? []).map(\.id))
-            songs = playable.filter { synced.contains($0.id) }
         case .echoes:
             guard let lyrical = counts.lyrical else { return }
             songs = lyrical
@@ -295,6 +307,10 @@ private struct GamesBoard: View {
     let onFilter: (LibraryGamesViewController.Game) -> Void
     let onPlayground: (PlaygroundMode) -> Void
     @ObservedObject private var model = SingAlongModel.shared
+    /// Asked to download the vocal model before opening it.
+    @State private var asksModelFor: PlaygroundMode?
+    /// Opens once the model it's downloading is in.
+    @State private var opensAfterDownload: PlaygroundMode?
 
     var body: some View {
         ScrollView {
@@ -318,7 +334,7 @@ private struct GamesBoard: View {
             .padding(.top, 20)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 16)], spacing: 16) {
-                ForEach(PlaygroundMode.allCases.filter { $0 != .songVoice || HiddenSettings.alphaFeatures }) { mode in
+                ForEach(PlaygroundMode.allCases) { mode in
                     playgroundCard(mode)
                 }
             }
@@ -335,6 +351,53 @@ private struct GamesBoard: View {
                     .padding(.bottom, 24)
             }
         }
+        .alert("Download the Vocal Model?", isPresented: Binding(get: { asksModelFor != nil }, set: { if !$0 { asksModelFor = nil } }), presenting: asksModelFor) { mode in
+            Button("Download (\(SingAlongModel.downloadSize))") {
+                opensAfterDownload = mode
+                withAnimation(.smooth) { model.download() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It separates the vocals from the music, on this device. You can delete it at any time in Settings › Extras › Vocal Separation.")
+        }
+        .onChange(of: model.state) { _, state in
+            guard let mode = opensAfterDownload else { return }
+            switch state {
+            case .installed:
+                opensAfterDownload = nil
+                onPlayground(mode)
+            case .notInstalled, .failed:
+                opensAfterDownload = nil
+            default:
+                break
+            }
+        }
+    }
+
+    /// Needs the separation model, not downloaded yet.
+    private func needsModel(_ mode: PlaygroundMode) -> Bool {
+        (mode == .aCappella || mode == .mashup) && !model.isInstalled
+    }
+
+    /// The orange line under a card that needs the model.
+    private func modelLine(_ mode: PlaygroundMode) -> String? {
+        guard needsModel(mode), SingAlongModel.isSupported else { return nil }
+        switch model.state {
+        case .downloading(let fraction):
+            return String(localized: "Downloading the vocal model… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
+        case .installing:
+            return String(localized: "Installing the vocal model…")
+        default:
+            return String(localized: "Requires the vocal model")
+        }
+    }
+
+    private func open(_ mode: PlaygroundMode) {
+        guard needsModel(mode) else { return onPlayground(mode) }
+        switch model.state {
+        case .downloading, .installing: opensAfterDownload = mode
+        default: asksModelFor = mode
+        }
     }
 
     /// Server songs heard over the network only.
@@ -346,14 +409,11 @@ private struct GamesBoard: View {
     private func playgroundDetail(_ mode: PlaygroundMode) -> String? {
         switch mode {
         case .aCappella:
-            guard model.isInstalled else { return HiddenSettings.needsModelNote }
-            return nil
-        case .songVoice:
-            return counts.synced?.isEmpty == true ? String(localized: "Needs songs with synced lyrics") : nil
+            return SingAlongModel.isSupported || model.isInstalled ? nil : HiddenSettings.needsModelNote
         case .echoes:
             return counts.lyrical.map { $0.count < 2 ? String(localized: "Needs the lyrics of two songs") : nil } ?? nil
         case .mashup:
-            guard model.isInstalled else { return HiddenSettings.needsModelNote }
+            guard SingAlongModel.isSupported || model.isInstalled else { return HiddenSettings.needsModelNote }
             return counts.decodable.map { $0.count < 2 ? String(localized: "Needs two songs") : nil } ?? nil
         }
     }
@@ -362,10 +422,9 @@ private struct GamesBoard: View {
         if mode == .echoes { return (counts.lyrical?.count ?? 0) >= 2 }
         guard counts.decodable?.isEmpty == false else { return false }
         switch mode {
-        case .aCappella: return model.isInstalled
-        case .songVoice: return counts.synced?.isEmpty == false
+        case .aCappella: return model.isInstalled || SingAlongModel.isSupported
         case .echoes: return false
-        case .mashup: return model.isInstalled && (counts.decodable?.count ?? 0) >= 2
+        case .mashup: return (model.isInstalled || SingAlongModel.isSupported) && (counts.decodable?.count ?? 0) >= 2
         }
     }
 
@@ -385,10 +444,18 @@ private struct GamesBoard: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if available, let line = modelLine(mode) {
+                    Text(line)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.numericText())
+                        .transition(.blurReplace)
+                }
             }
             Spacer(minLength: 4)
             Button {
-                onPlayground(mode)
+                open(mode)
             } label: {
                 Image(systemName: "chevron.right")
                     .frame(width: 20, height: 20)
@@ -405,7 +472,7 @@ private struct GamesBoard: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .opacity(available ? 1 : 0.55)
         .contentShape(.rect(cornerRadius: 24))
-        .onTapGesture { if available { onPlayground(mode) } }
+        .onTapGesture { if available { open(mode) } }
     }
 
     private func isAvailable(_ game: LibraryGamesViewController.Game) -> Bool {
@@ -834,14 +901,13 @@ struct GamePauseButton: View {
 // MARK: - Playground
 
 enum PlaygroundMode: CaseIterable, Identifiable {
-    case aCappella, mashup, songVoice, echoes
+    case aCappella, mashup, echoes
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .aCappella: String(localized: "A Cappella")
-        case .songVoice: String(localized: "Song Voice")
         case .echoes: String(localized: "Echoes")
         case .mashup: String(localized: "Mashup")
         }
@@ -850,7 +916,6 @@ enum PlaygroundMode: CaseIterable, Identifiable {
     var tagline: String {
         switch self {
         case .aCappella: String(localized: "Just the vocals, no music.")
-        case .songVoice: String(localized: "Type anything, the singer sings it.")
         case .echoes: String(localized: "The lines your songs have in common.")
         case .mashup: String(localized: "The vocals of one song over the music of another.")
         }
@@ -859,7 +924,6 @@ enum PlaygroundMode: CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .aCappella: "music.mic"
-        case .songVoice: "text.bubble.fill"
         case .echoes: EchoesView.symbol
         case .mashup: "waveform.and.mic"
         }
@@ -868,14 +932,13 @@ enum PlaygroundMode: CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .aCappella: AppTint.red.color
-        case .songVoice: AppTint.yellow.color
         case .echoes: AppTint.green.color
         case .mashup: AppTint.purple.color
         }
     }
 }
 
-/// Picks the song to play with (A Cappella), or opens Song Voice.
+/// Picks the song to play with (A Cappella), or opens a playground.
 struct PlaygroundView: View {
     let mode: PlaygroundMode
     let songs: [Song]
@@ -895,16 +958,6 @@ struct PlaygroundView: View {
             }
             .fullScreenCover(item: $playing) { song in
                 ACappellaView(song: song) { playing = nil }
-            }
-        case .songVoice:
-            NavigationStack {
-                SongVoiceView(songs: songs)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(role: .close) { onClose() }
-                        }
-                    }
             }
         case .mashup:
             MashupView(songs: songs, onClose: onClose)
@@ -1349,1074 +1402,5 @@ private struct ACappellaView: View {
             model.playFromVoice()
         }
         .onDisappear { model.close() }
-    }
-}
-
-// MARK: Song Voice
-
-/// A sung word, its syllables and when it's sung.
-struct VoiceWord: Sendable {
-    let key: String
-    /// As written, and as they sound (roughly), syllable by syllable.
-    let spelled: [String]
-    let sounds: [String]
-    let start: TimeInterval
-    let end: TimeInterval
-    /// Synced word by word, not guessed from the line.
-    let timed: Bool
-
-    /// When syllables `from..<to` are sung, sharing the word by length.
-    func slice(_ from: Int, _ to: Int) -> (TimeInterval, TimeInterval) {
-        let weights = spelled.map { 1 + 0.12 * Double($0.count) }
-        let total = weights.reduce(0, +)
-        let before = weights[..<from].reduce(0, +)
-        let inside = weights[from..<to].reduce(0, +)
-        let span = end - start
-        return (start + span * before / total, start + span * (before + inside) / total)
-    }
-}
-
-struct VoiceLine: Sendable {
-    let song: Int
-    let words: [VoiceWord]
-}
-
-/// A cut to play: part of one song.
-struct VoiceClip: Sendable {
-    let song: Int
-    let start: TimeInterval
-    let end: TimeInterval
-    /// Whole words: their edges are found in the voice itself.
-    let trims: Bool
-    let precise: Bool
-    /// Glued to the one before, inside a word.
-    let joinsPrevious: Bool
-    /// The words it says, to find them in what's heard.
-    let keys: [String]
-    /// For a piece of a word: the part of it, from 0 to 1.
-    var part: (Double, Double)? = nil
-}
-
-/// A word the recognizer heard in an excerpt's voice, in seconds from its start.
-struct HeardWord: Sendable {
-    let key: String
-    let start: TimeInterval
-    let end: TimeInterval
-}
-
-/// What was typed, as shown: sung as is, or in pieces.
-struct VoicePiece: Sendable {
-    let text: String
-    let found: Bool
-}
-
-struct VoicePhrase: Identifiable, Sendable {
-    let id = UUID()
-    let text: String
-    let pieces: [VoicePiece]
-    let isWhole: Bool
-    let source: String?
-}
-
-enum SongVoice {
-    static func key<S: StringProtocol>(_ text: S) -> String {
-        String(text).lowercased().folding(options: .diacriticInsensitive, locale: nil).filter { $0.isLetter || $0.isNumber }
-    }
-
-    private static let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
-    private static let onsets: Set<String> = ["bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "tr", "vr",
-                                              "ch", "ph", "th", "sh", "gn", "qu", "wh", "kn", "wr"]
-
-    /// Split between vowel groups, keeping clusters like "tr" together.
-    static func syllables(_ key: String) -> [String] {
-        let letters = Array(key)
-        var groups: [(start: Int, end: Int)] = []
-        var index = 0
-        while index < letters.count {
-            guard vowels.contains(letters[index]) else {
-                index += 1
-                continue
-            }
-            var end = index
-            while end < letters.count, vowels.contains(letters[end]) { end += 1 }
-            groups.append((index, end))
-            index = end
-        }
-        guard groups.count > 1 else { return [key] }
-        var result: [String] = []
-        var start = 0
-        for group in 1..<groups.count {
-            let clusterStart = groups[group - 1].end
-            let clusterEnd = groups[group].start
-            let cut: Int
-            if clusterEnd - clusterStart <= 1 {
-                cut = clusterStart
-            } else if onsets.contains(String(letters[(clusterEnd - 2)..<clusterEnd])) {
-                cut = clusterEnd - 2
-            } else {
-                cut = clusterEnd - 1
-            }
-            result.append(String(letters[start..<cut]))
-            start = cut
-        }
-        result.append(String(letters[start...]))
-        return result
-    }
-
-    /// Roughly how a syllable sounds, so different spellings meet
-    /// ("eau" and "o", "ph" and "f", soft and hard "c", silent endings).
-    static func sound(_ syllable: String, isLast: Bool) -> String {
-        var text = syllable
-        for (from, to) in [("eau", "o"), ("ph", "f"), ("qu", "k"), ("ck", "k"), ("sh", "ch"), ("au", "o"), ("ai", "e"), ("ei", "e"), ("y", "i"), ("x", "ks"), ("z", "s"), ("q", "k")] {
-            text = text.replacingOccurrences(of: from, with: to)
-        }
-        let letters = Array(text)
-        var result = ""
-        for (index, letter) in letters.enumerated() {
-            let next = index + 1 < letters.count ? letters[index + 1] : nil
-            switch letter {
-            case "c":
-                result.append(next == "h" ? "c" : (next == "e" || next == "i") ? "s" : "k")
-            case "h":
-                if index > 0, letters[index - 1] == "c" { result.append("h") }
-            default:
-                if result.last != letter { result.append(letter) }
-            }
-        }
-        if isLast, result.count > 1, let last = result.last, "stdxp".contains(last) { result.removeLast() }
-        return result.isEmpty ? syllable : result
-    }
-
-    static func nucleus(_ sound: String) -> String {
-        let vowelsOnly = sound.filter { vowels.contains($0) }
-        return vowelsOnly.isEmpty ? sound : vowelsOnly
-    }
-
-    static func word(key: String, start: TimeInterval, end: TimeInterval, timed: Bool) -> VoiceWord {
-        let spelled = syllables(key)
-        let sounds = spelled.enumerated().map { sound($0.element, isLast: $0.offset == spelled.count - 1) }
-        return VoiceWord(key: key, spelled: spelled, sounds: sounds, start: start, end: end, timed: timed)
-    }
-}
-
-/// Every sung word of the songs given, indexed by word and by syllable.
-struct VoiceLibrary: Sendable {
-    struct WordRef: Sendable { let line: Int; let word: Int }
-    struct SyllableRef: Sendable { let line: Int; let word: Int; let syllable: Int }
-
-    let songs: [Song]
-    let lines: [VoiceLine]
-    private let words: [String: [WordRef]]
-    private let syllables: [String: [SyllableRef]]
-    private let nuclei: [String: [SyllableRef]]
-
-    var isEmpty: Bool { lines.isEmpty }
-
-    static func build(_ sources: [(song: Song, lyrics: URL)]) -> VoiceLibrary {
-        var songs: [Song] = []
-        var lines: [VoiceLine] = []
-        for source in sources {
-            guard let parsed = LRCParser.parse(url: source.lyrics) else { continue }
-            let (lyrics, timings) = LyricsMarks.forGames(parsed, songID: source.song.id)
-            guard lyrics.hasTimedLyrics else { continue }
-            let song = songs.count
-            let offset = lyrics.offset
-            var added = false
-            for (index, line) in lyrics.lines.enumerated() where !line.isInstrumentalGap {
-                let ranges = LyricWords.ranges(in: line.text)
-                guard !ranges.isEmpty else { continue }
-                var words: [VoiceWord] = []
-                if let lineTimings = timings[line.id] {
-                    for (range, timing) in zip(ranges, lineTimings) where timing.end > timing.start {
-                        let key = SongVoice.key(line.text[range])
-                        if !key.isEmpty { words.append(SongVoice.word(key: key, start: timing.start - offset, end: timing.end - offset, timed: true)) }
-                    }
-                } else {
-                    // Spread over the line by syllables.
-                    let next = lyrics.lines.indices.contains(index + 1) ? lyrics.lines[index + 1].time : line.time + 4
-                    let span = max(0.3, min(next - line.time, Double(ranges.count) * 0.4 + 0.4) * 0.92)
-                    let counts = ranges.map { VocalTimeline.syllableCount(line.text[$0]) }
-                    let total = Double(max(1, counts.reduce(0, +)))
-                    var time = line.time - offset
-                    for (range, count) in zip(ranges, counts) {
-                        let length = span * Double(count) / total
-                        let key = SongVoice.key(line.text[range])
-                        if !key.isEmpty { words.append(SongVoice.word(key: key, start: time, end: time + length, timed: false)) }
-                        time += length
-                    }
-                }
-                if !words.isEmpty {
-                    lines.append(VoiceLine(song: song, words: words))
-                    added = true
-                }
-            }
-            if added { songs.append(source.song) }
-        }
-        var words: [String: [WordRef]] = [:]
-        var syllables: [String: [SyllableRef]] = [:]
-        var nuclei: [String: [SyllableRef]] = [:]
-        // Word-synced ones first: their timing is right.
-        let order = lines.indices.sorted { (lines[$0].words.first?.timed == true ? 0 : 1) < (lines[$1].words.first?.timed == true ? 0 : 1) }
-        for line in order {
-            for (index, word) in lines[line].words.enumerated() {
-                words[word.key, default: []].append(WordRef(line: line, word: index))
-                for (syllable, sound) in word.sounds.enumerated() {
-                    let ref = SyllableRef(line: line, word: index, syllable: syllable)
-                    syllables[sound, default: []].append(ref)
-                    nuclei[SongVoice.nucleus(sound), default: []].append(ref)
-                }
-            }
-        }
-        return VoiceLibrary(songs: songs, lines: lines, words: words, syllables: syllables, nuclei: nuclei)
-    }
-
-    private func word(_ line: Int, _ index: Int) -> VoiceWord { lines[line].words[index] }
-
-    /// A word sung too fast or too slow for its syllables is probably
-    /// badly timed.
-    private func timingCost(_ word: VoiceWord) -> Double {
-        let expected = 0.1 + 0.12 * Double(word.spelled.count)
-        let length = max(0.03, word.end - word.start)
-        return (word.timed ? 0 : 0.35) + 0.25 * min(2, abs(log(length / expected)))
-    }
-
-    private struct Typed {
-        let text: String
-        let key: String
-        let spelled: [String]
-        let sounds: [String]
-    }
-
-    private enum Step {
-        case run(line: Int, word: Int, count: Int)
-        case pieces([(text: String, ref: SyllableRef?, count: Int)])
-    }
-
-    /// The cuts that say `text` best: runs of the same words in a row in a
-    /// song first (sung together, they sound natural), then whole words,
-    /// then syllables that sound alike.
-    func plan(_ text: String) -> (phrases: [VoicePhrase], clips: [VoiceClip]) {
-        let typed: [Typed] = text.split(whereSeparator: { $0.isWhitespace }).compactMap { token in
-            let key = SongVoice.key(token)
-            guard !key.isEmpty else { return nil }
-            let word = SongVoice.word(key: key, start: 0, end: 0, timed: true)
-            return Typed(text: String(token), key: key, spelled: word.spelled, sounds: word.sounds)
-        }
-        let count = typed.count
-        guard count > 0 else { return ([], []) }
-        var best = [Double](repeating: .infinity, count: count + 1)
-        var steps = [(from: Int, step: Step)?](repeating: nil, count: count + 1)
-        best[0] = 0
-        for start in 0..<count where best[start] < .infinity {
-            for ref in (words[typed[start].key] ?? []).prefix(600) {
-                let line = lines[ref.line]
-                var cost = 1.0
-                var length = 0
-                while start + length < count, ref.word + length < line.words.count, line.words[ref.word + length].key == typed[start + length].key {
-                    cost += timingCost(line.words[ref.word + length])
-                    length += 1
-                    if best[start] + cost < best[start + length] {
-                        best[start + length] = best[start] + cost
-                        steps[start + length] = (start, .run(line: ref.line, word: ref.word, count: length))
-                    }
-                }
-            }
-            let (pieces, cost) = pieces(for: typed[start])
-            if best[start] + 2.5 + cost < best[start + 1] {
-                best[start + 1] = best[start] + 2.5 + cost
-                steps[start + 1] = (start, .pieces(pieces))
-            }
-        }
-        var chosen: [(from: Int, to: Int, step: Step)] = []
-        var end = count
-        while end > 0, let step = steps[end] {
-            chosen.append((step.from, end, step.step))
-            end = step.from
-        }
-        chosen.reverse()
-
-        var phrases: [VoicePhrase] = []
-        var clips: [VoiceClip] = []
-        for item in chosen {
-            let text = typed[item.from..<item.to].map(\.text).joined(separator: " ")
-            switch item.step {
-            case let .run(line, first, length):
-                let words = lines[line].words[first..<(first + length)]
-                let song = lines[line].song
-                clips.append(VoiceClip(song: song, start: words.first!.start, end: words.last!.end, trims: true,
-                                       precise: words.allSatisfy(\.timed), joinsPrevious: false, keys: words.map(\.key)))
-                phrases.append(VoicePhrase(text: text, pieces: [VoicePiece(text: text, found: true)], isWhole: true, source: songs[song].title))
-            case let .pieces(pieces):
-                var shown: [VoicePiece] = []
-                var sources = Set<Int>()
-                var isFirst = true
-                for piece in pieces {
-                    shown.append(VoicePiece(text: piece.text, found: piece.ref != nil))
-                    guard let ref = piece.ref else { continue }
-                    let source = word(ref.line, ref.word)
-                    let (start, end) = source.slice(ref.syllable, ref.syllable + piece.count)
-                    let song = lines[ref.line].song
-                    sources.insert(song)
-                    let span = max(0.001, source.end - source.start)
-                    clips.append(VoiceClip(song: song, start: start, end: end, trims: false, precise: source.timed, joinsPrevious: !isFirst,
-                                           keys: [source.key], part: ((start - source.start) / span, (end - source.start) / span)))
-                    isFirst = false
-                }
-                let source = sources.count == 1 ? songs[sources.first!].title : sources.isEmpty ? nil : String(localized: "\(sources.count) songs")
-                phrases.append(VoicePhrase(text: text, pieces: shown, isWhole: false, source: source))
-            }
-        }
-        return (phrases, clips)
-    }
-
-    /// A word no song sings, from syllables of others: the same sounds in a
-    /// row, at the same place in their word, when there are.
-    private func pieces(for typed: Typed) -> ([(text: String, ref: SyllableRef?, count: Int)], Double) {
-        let count = typed.sounds.count
-        var best = [Double](repeating: .infinity, count: count + 1)
-        var steps = [(from: Int, ref: SyllableRef?, count: Int)?](repeating: nil, count: count + 1)
-        best[0] = 0
-        func relax(_ from: Int, _ length: Int, _ cost: Double, _ ref: SyllableRef?) {
-            if best[from] + cost < best[from + length] {
-                best[from + length] = best[from] + cost
-                steps[from + length] = (from, ref, length)
-            }
-        }
-        for start in 0..<count where best[start] < .infinity {
-            let matches = (syllables[typed.sounds[start]] ?? []).prefix(400)
-            for ref in matches {
-                let source = word(ref.line, ref.word)
-                var length = 0
-                var spelling = 0.0
-                while start + length < count, ref.syllable + length < source.sounds.count,
-                      source.sounds[ref.syllable + length] == typed.sounds[start + length] {
-                    if source.spelled[ref.syllable + length] != typed.spelled[start + length] { spelling += 0.15 }
-                    length += 1
-                    var cost = 1 + spelling + timingCost(source)
-                    if (ref.syllable == 0) != (start == 0) { cost += 0.4 }
-                    if (ref.syllable + length == source.sounds.count) != (start + length == count) { cost += 0.4 }
-                    relax(start, length, cost, ref)
-                }
-            }
-            if matches.isEmpty {
-                for ref in (nuclei[SongVoice.nucleus(typed.sounds[start])] ?? []).prefix(200) {
-                    let source = word(ref.line, ref.word)
-                    var cost = 2.2 + timingCost(source)
-                    if (ref.syllable == 0) != (start == 0) { cost += 0.4 }
-                    if (ref.syllable + 1 == source.sounds.count) != (start + 1 == count) { cost += 0.4 }
-                    relax(start, 1, cost, ref)
-                }
-            }
-            relax(start, 1, 5, nil)
-        }
-        var result: [(text: String, ref: SyllableRef?, count: Int)] = []
-        var end = count
-        while end > 0, let step = steps[end] {
-            result.append((typed.spelled[step.from..<end].joined(), step.ref, step.count))
-            end = step.from
-        }
-        return (result.reversed(), best[count])
-    }
-}
-
-/// Part of a song decoded around some cuts, its vocals separated if they
-/// could be.
-struct VoiceExcerpt: Sendable {
-    let track: StageTrack
-    let start: TimeInterval
-    let hasVocals: Bool
-    var heard: [HeardWord] = []
-}
-
-/// On-device speech recognition run on a separated voice, to know where
-/// each word really is.
-enum VoiceListener {
-    static func authorize() async -> Bool {
-        let status = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) }
-        }
-        return status == .authorized
-    }
-
-    /// The language the lyrics are written in.
-    static func locale(for text: String) -> Locale {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        let language = recognizer.dominantLanguage?.rawValue ?? "en"
-        let identifiers = ["fr": "fr-FR", "en": "en-US", "es": "es-ES", "de": "de-DE", "it": "it-IT", "pt": "pt-BR", "ja": "ja-JP", "ko": "ko-KR"]
-        return Locale(identifier: identifiers[language] ?? language)
-    }
-
-    static func words(in track: StageTrack, locale: Locale) async -> [HeardWord] {
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else { return [] }
-        let rate = 16_000.0
-        let step = StageTrack.sampleRate / rate
-        let count = Int(Double(track.count) / step)
-        guard count > 1600,
-              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
-              let samples = buffer.floatChannelData?[0] else { return [] }
-        // Down to 16 kHz mono, averaging so nothing aliases.
-        var peak: Float = 0
-        for i in 0..<count {
-            let from = Int(Double(i) * step)
-            let to = min(track.count, max(from + 1, Int(Double(i + 1) * step)))
-            var sum: Float = 0
-            for j in from..<to { sum += track.vocalsLeft[j] + track.vocalsRight[j] }
-            samples[i] = sum / Float(2 * (to - from))
-            peak = max(peak, abs(samples[i]))
-        }
-        if peak > 0.001 { for i in 0..<count { samples[i] *= 0.8 / peak } }
-        buffer.frameLength = AVAudioFrameCount(count)
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = false
-        request.taskHint = .dictation
-        request.addsPunctuation = false
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
-        request.append(buffer)
-        request.endAudio()
-        let done = Mutex(false)
-        let segments: [HeardWord] = await withCheckedContinuation { continuation in
-            let finish: @Sendable ([HeardWord]) -> Void = { words in
-                let first = done.withLock { done in
-                    defer { done = true }
-                    return !done
-                }
-                if first { continuation.resume(returning: words) }
-            }
-            recognizer.recognitionTask(with: request) { result, error in
-                if let result, result.isFinal {
-                    finish(result.bestTranscription.segments.compactMap { segment in
-                        let key = SongVoice.key(segment.substring)
-                        guard !key.isEmpty, segment.duration > 0 else { return nil }
-                        return HeardWord(key: key, start: segment.timestamp, end: segment.timestamp + segment.duration)
-                    })
-                } else if error != nil {
-                    finish([])
-                }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 20) { finish([]) }
-        }
-        return segments
-    }
-}
-
-extension SongVoice {
-    /// The cuts one after the other, each as loud as the others, a breath
-    /// between words and crossfaded inside them.
-    static func assemble(_ clips: [VoiceClip], windows: [Int], excerpts: [Int: VoiceExcerpt], withMusic: Bool) -> ([Float], [Float]) {
-        var used: [Int: Set<Int>] = [:]
-        let rate = StageTrack.sampleRate
-        var left: [Float] = []
-        var right: [Float] = []
-        let gap = Int(0.07 * rate)
-        let cross = Int(0.012 * rate)
-        let edge = Int(0.006 * rate)
-        for (index, clip) in clips.enumerated() {
-            guard let excerpt = excerpts[windows[index]] else { continue }
-            let track = excerpt.track
-            let pad = clip.trims && excerpt.hasVocals ? (clip.precise ? 0.06 : 0.14) : 0.012
-            var from = max(0, Int((clip.start - pad - excerpt.start) * rate))
-            var to = min(track.count, Int((clip.end + pad - excerpt.start) * rate))
-            if let heard = located(clip, in: excerpt, avoiding: used[windows[index], default: []]) {
-                // Where the recognizer heard the words: cut right there.
-                used[windows[index], default: []].formUnion(heard.indices)
-                from = max(0, Int((heard.start - excerpt.start) * rate))
-                to = min(track.count, Int((heard.end - excerpt.start) * rate))
-                if clip.part == nil { (from, to) = tightened(track, from, to) }
-            } else if clip.trims, excerpt.hasVocals {
-                (from, to) = trimmed(track, from, to)
-            }
-            guard to - from > Int(0.03 * rate) else { continue }
-            let voice = excerpt.hasVocals && !withMusic
-            let sourceL = voice ? track.vocalsLeft : track.left
-            let sourceR = voice ? track.vocalsRight : track.right
-            // Loudness measured on the voice, so every cut sounds as loud.
-            let measureL = excerpt.hasVocals ? track.vocalsLeft : track.left
-            let measureR = excerpt.hasVocals ? track.vocalsRight : track.right
-            var energy: Float = 0
-            for i in from..<to {
-                let mono = (measureL[i] + measureR[i]) / 2
-                energy += mono * mono
-            }
-            let rms = (energy / Float(to - from)).squareRoot()
-            let gain = rms > 0.0001 ? min(8, 0.1 / rms) : 1
-            let joinsNext = index + 1 < clips.count && clips[index + 1].joinsPrevious
-            let fadeIn = min((to - from) / 2, clip.joinsPrevious ? cross : edge)
-            let fadeOut = min((to - from) / 2, joinsNext ? cross : edge)
-            var cutL = [Float](repeating: 0, count: to - from)
-            var cutR = [Float](repeating: 0, count: to - from)
-            for i in from..<to {
-                let j = i - from
-                var shape: Float = 1
-                if j < fadeIn { shape = Float(j) / Float(fadeIn) }
-                if to - 1 - i < fadeOut { shape = min(shape, Float(to - 1 - i) / Float(fadeOut)) }
-                cutL[j] = sourceL[i] * gain * shape
-                cutR[j] = sourceR[i] * gain * shape
-            }
-            if clip.joinsPrevious, !left.isEmpty {
-                let overlap = min(fadeIn, left.count, cutL.count)
-                for k in 0..<overlap {
-                    left[left.count - overlap + k] += cutL[k]
-                    right[right.count - overlap + k] += cutR[k]
-                }
-                left += cutL[overlap...]
-                right += cutR[overlap...]
-            } else {
-                if !left.isEmpty {
-                    left += repeatElement(0, count: gap)
-                    right += repeatElement(0, count: gap)
-                }
-                left += cutL
-                right += cutR
-            }
-        }
-        // As loud as can be without clipping.
-        let peak = zip(left, right).reduce(Float(0)) { max($0, abs($1.0), abs($1.1)) }
-        if peak > 0.001 {
-            let gain = 0.9 / peak
-            left = left.map { $0 * gain }
-            right = right.map { $0 * gain }
-        }
-        return (left, right)
-    }
-
-    /// The clip's words among those heard near where the lyrics put them,
-    /// in song time; a piece of a word gets its part of the heard word.
-    private static func located(_ clip: VoiceClip, in excerpt: VoiceExcerpt, avoiding: Set<Int>) -> (start: TimeInterval, end: TimeInterval, indices: [Int])? {
-        let heard = excerpt.heard
-        guard !heard.isEmpty, let firstKey = clip.keys.first else { return nil }
-        let tolerance = clip.precise ? 0.7 : 1.6
-        let expected = clip.part == nil ? clip.start : clip.start - (clip.end - clip.start) * (clip.part!.0 / max(0.01, clip.part!.1 - clip.part!.0))
-        var best: (score: Double, start: TimeInterval, end: TimeInterval, indices: [Int])?
-        for (index, word) in heard.enumerated() where !avoiding.contains(index) && matches(word.key, firstKey) {
-            let start = word.start + excerpt.start
-            let distance = abs(start - expected)
-            guard distance < tolerance else { continue }
-            // The rest of the words, in a row after it.
-            var indices = [index]
-            var next = index + 1
-            var missed = 0
-            for key in clip.keys.dropFirst() {
-                if next < heard.count, matches(heard[next].key, key) {
-                    indices.append(next)
-                    next += 1
-                } else if next + 1 < heard.count, matches(heard[next + 1].key, key) {
-                    indices.append(next + 1)
-                    next += 2
-                } else {
-                    missed += 1
-                }
-            }
-            guard missed * 3 <= clip.keys.count else { continue }
-            var end = heard[indices.last!].end + excerpt.start
-            if missed > 0, clip.keys.count > 1 { end = max(end, clip.end) }
-            let score = distance + Double(missed) * 0.5 + (word.key == firstKey ? 0 : 0.3)
-            if best == nil || score < best!.score { best = (score, start, end, indices) }
-        }
-        guard var found = best else { return nil }
-        if let part = clip.part {
-            let span = found.end - found.start
-            (found.start, found.end) = (found.start + span * part.0, found.start + span * part.1)
-            return (found.start - 0.01, found.end + 0.01, found.indices)
-        }
-        return (found.start - 0.05, found.end + 0.07, found.indices)
-    }
-
-    private static func matches(_ heard: String, _ key: String) -> Bool {
-        if heard == key { return true }
-        guard min(heard.count, key.count) >= 3 else { return false }
-        if heard.hasPrefix(key) || key.hasPrefix(heard) { return true }
-        return key.count >= 4 && distance(Array(heard), Array(key)) <= (key.count >= 7 ? 2 : 1)
-    }
-
-    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
-        var row = Array(0...b.count)
-        for i in 1...max(1, a.count) where !a.isEmpty {
-            var previous = row[0]
-            row[0] = i
-            for j in 1...max(1, b.count) where !b.isEmpty {
-                let current = row[j]
-                row[j] = min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] == b[j - 1] ? 0 : 1))
-                previous = current
-            }
-        }
-        return row[b.count]
-    }
-
-    /// Only the silence at the edges taken off, nothing sung.
-    private static func tightened(_ track: StageTrack, _ from: Int, _ to: Int) -> (Int, Int) {
-        let hop = 220
-        func level(_ at: Int) -> Float {
-            var energy: Float = 0
-            for i in at..<min(to, at + hop) {
-                let mono = (track.vocalsLeft[i] + track.vocalsRight[i]) / 2
-                energy += mono * mono
-            }
-            return (energy / Float(hop)).squareRoot()
-        }
-        guard to - from > hop * 6 else { return (from, to) }
-        var newFrom = from
-        while newFrom + hop * 4 < to, level(newFrom) < 0.006 { newFrom += hop }
-        var newTo = to
-        while newTo - hop * 4 > newFrom, level(newTo - hop) < 0.006 { newTo -= hop }
-        return (max(from, newFrom - hop), min(to, newTo + hop))
-    }
-
-    /// Tightened to where the voice is heard, never by more than a third
-    /// on either side.
-    private static func trimmed(_ track: StageTrack, _ from: Int, _ to: Int) -> (Int, Int) {
-        let hop = 220
-        var envelope: [Float] = []
-        var start = from
-        while start + hop <= to {
-            var energy: Float = 0
-            for i in start..<(start + hop) {
-                let mono = (track.vocalsLeft[i] + track.vocalsRight[i]) / 2
-                energy += mono * mono
-            }
-            envelope.append((energy / Float(hop)).squareRoot())
-            start += hop
-        }
-        guard let peak = envelope.max(), peak > 0.005 else { return (from, to) }
-        let threshold = max(0.008, peak * 0.12)
-        guard let first = envelope.firstIndex(where: { $0 > threshold }),
-              let last = envelope.lastIndex(where: { $0 > threshold }) else { return (from, to) }
-        let length = to - from
-        let newFrom = min(from + max(0, first - 3) * hop, from + length / 3)
-        let newTo = max(min(to, from + (last + 4) * hop), to - length / 3)
-        return newTo > newFrom ? (newFrom, newTo) : (from, to)
-    }
-}
-
-/// Builds the library, finds the cuts, gathers them and plays the result.
-@MainActor
-final class SongVoiceModel: ObservableObject {
-    @Published private(set) var library: VoiceLibrary?
-    @Published private(set) var status: String?
-    @Published private(set) var phrases: [VoicePhrase] = []
-    @Published private(set) var isBusy = false
-    @Published private(set) var isPlaying = false
-
-    private var libraryKey: String?
-    private var buildJob: Task<Void, Never>?
-    private var job: Task<Void, Never>?
-    private var stage: PlaygroundStage?
-    private var timer: Timer?
-    private var resumesPlayer = false
-
-    func prepare(songs: [Song]) {
-        let key = "\(songs.count)-\(songs.first?.id.uuidString ?? "")-\(songs.last?.id.uuidString ?? "")"
-        guard key != libraryKey || (library == nil && buildJob == nil) else { return }
-        libraryKey = key
-        library = nil
-        phrases = []
-        buildJob?.cancel()
-        buildJob = nil
-        guard !songs.isEmpty else {
-            status = nil
-            return
-        }
-        status = String(localized: "Reading the lyrics…")
-        let service = AppModel.shared.libraryService
-        let sources = songs.compactMap { song in service.resolvedLyricsURL(for: song).map { (song: song, lyrics: $0) } }
-        buildJob = Task {
-            let library = await Task.detached(priority: .userInitiated) { VoiceLibrary.build(sources) }.value
-            guard !Task.isCancelled, libraryKey == key else { return }
-            buildJob = nil
-            self.library = library
-            status = library.isEmpty ? String(localized: "No synced lyrics to take words from.") : nil
-        }
-    }
-
-    func sing(_ text: String, withMusic: Bool) {
-        guard let library else { return }
-        job?.cancel()
-        stopPlayback()
-        isBusy = true
-        status = String(localized: "Finding the words…")
-        let separates = SingAlongModel.shared.isInstalled
-        job = Task {
-            defer { if !Task.isCancelled { isBusy = false } }
-            let plan = await Task.detached(priority: .userInitiated) { library.plan(text) }.value
-            guard !Task.isCancelled else { return }
-            withAnimation(.smooth) { phrases = plan.phrases }
-            guard !plan.clips.isEmpty else {
-                status = String(localized: "None of these sounds are in the songs.")
-                return
-            }
-            let samples = await gather(plan.clips, songs: library.songs, withMusic: withMusic, separates: separates)
-            guard !Task.isCancelled else { return }
-            guard let samples, !samples.0.isEmpty else {
-                status = String(localized: "The songs couldn't be read.")
-                return
-            }
-            status = nil
-            play(samples.0, samples.1)
-        }
-    }
-
-    /// Decodes the songs around the cuts (close cuts together) and
-    /// separates the voice there: from what Sing Along kept, or now.
-    private func gather(_ clips: [VoiceClip], songs: [Song], withMusic: Bool, separates: Bool) async -> ([Float], [Float])? {
-        var windows: [(song: Int, start: TimeInterval, end: TimeInterval)] = []
-        var windowOf = [Int](repeating: 0, count: clips.count)
-        for index in clips.indices.sorted(by: { (clips[$0].song, clips[$0].start) < (clips[$1].song, clips[$1].start) }) {
-            let clip = clips[index]
-            if let last = windows.last, last.song == clip.song, clip.start - last.end < 2, clip.end - last.start < 25 {
-                windows[windows.count - 1].end = max(last.end, clip.end)
-            } else {
-                windows.append((clip.song, clip.start, clip.end))
-            }
-            windowOf[index] = windows.count - 1
-        }
-        var excerpts: [Int: VoiceExcerpt] = [:]
-        let listens = separates ? await VoiceListener.authorize() : false
-        var locales: [Int: Locale] = [:]
-        for (index, window) in windows.enumerated() {
-            let locale = locales[window.song] ?? VoiceListener.locale(for: library?.lines.filter { $0.song == window.song }.prefix(40)
-                .map { $0.words.map(\.key).joined(separator: " ") }.joined(separator: ". ") ?? "")
-            locales[window.song] = locale
-            status = windows.count > 1 ? String(localized: "Gathering the voice… \(index + 1)/\(windows.count)") : String(localized: "Gathering the voice…")
-            let song = songs[window.song]
-            let url = song.isMediaLibraryItem ? song.fileURL : song.playableFileURL
-            let start = max(0, window.start - 1.5)
-            let range = start...(window.end + 1.5)
-            let id = song.id
-            let excerpt = await Task.detached(priority: .userInitiated) { () -> VoiceExcerpt? in
-                guard let track = await StageTrack.load(url, range: range) else { return nil }
-                var hasVocals = false
-                if separates {
-                    hasVocals = VocalsCache.excerpt(id, from: Int(start * StageTrack.sampleRate), into: track)
-                    if !hasVocals, !Task.isCancelled { hasVocals = await VocalSeparator.separateExcerpt(track) }
-                }
-                var excerpt = VoiceExcerpt(track: track, start: start, hasVocals: hasVocals)
-                if hasVocals, listens, !Task.isCancelled { excerpt.heard = await VoiceListener.words(in: track, locale: locale) }
-                return excerpt
-            }.value
-            if Task.isCancelled { return nil }
-            excerpts[index] = excerpt
-        }
-        status = String(localized: "Putting it together…")
-        let assembled = windowOf
-        return await Task.detached(priority: .userInitiated) {
-            SongVoice.assemble(clips, windows: assembled, excerpts: excerpts, withMusic: withMusic)
-        }.value
-    }
-
-    func replay() {
-        guard let stage else { return }
-        stage.seek(to: 0)
-        start()
-    }
-
-    var canReplay: Bool { stage != nil && !isBusy }
-
-    private func play(_ left: [Float], _ right: [Float]) {
-        stage?.stop()
-        stage = PlaygroundStage(left: left, right: right)
-        start()
-    }
-
-    private func start() {
-        let player = AppModel.shared.playerVM
-        if player.isPlaying {
-            resumesPlayer = true
-            player.togglePlayPause()
-        }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        stage?.play()
-        isPlaying = true
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.update() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    private func update() {
-        guard let stage, stage.isPlaying else {
-            stage?.pause()
-            isPlaying = false
-            timer?.invalidate()
-            timer = nil
-            return
-        }
-    }
-
-    private func stopPlayback() {
-        stage?.stop()
-        stage = nil
-        timer?.invalidate()
-        timer = nil
-        isPlaying = false
-    }
-
-    /// Leaving: everything stops, and the music comes back if it was playing.
-    func close() {
-        job?.cancel()
-        job = nil
-        isBusy = false
-        stopPlayback()
-        if resumesPlayer {
-            resumesPlayer = false
-            AppModel.shared.playerVM.togglePlayPause()
-        }
-    }
-}
-
-/// Type a sentence, the singer sings it: runs of words and whole words cut
-/// from the songs, other words pieced together from syllables.
-private struct SongVoiceView: View {
-    let songs: [Song]
-
-    @StateObject private var model = SongVoiceModel()
-    @ObservedObject private var separator = SingAlongModel.shared
-    @AppStorage("songVoiceAllSongs") private var allSongs = false
-    @State private var songID: UUID?
-    @State private var text = ""
-    @State private var withMusic = false
-    @FocusState private var isTyping: Bool
-
-    private var song: Song? { songs.first { $0.id == songID } }
-    private var sources: [Song] { allSongs ? songs : song.map { [$0] } ?? [] }
-    /// Without the model, the words come with their music.
-    private var keepsMusic: Bool { withMusic || !separator.isInstalled }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("Voice", selection: $allSongs) {
-                    Text("One Song").tag(false)
-                    Text("All Songs").tag(true)
-                }
-                .pickerStyle(.segmented)
-
-                if allSongs {
-                    Text("The best bits of \(songs.count) songs with synced lyrics.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    NavigationLink {
-                        PlaygroundSongPicker(songs: songs) { songID = $0.id }
-                    } label: {
-                        HStack(spacing: 12) {
-                            if let song {
-                                ArtworkImage(source: song.artworkSource, points: 48)
-                                    .frame(width: 48, height: 48)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.title.titleDisplay).font(.headline).foregroundStyle(.primary)
-                                    Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                .lineLimit(1)
-                            } else {
-                                Text("Choose a Song").font(.headline)
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
-                }
-
-                TextField("What should they sing?", text: $text, axis: .vertical)
-                    .lineLimit(2...6)
-                    .focused($isTyping)
-                    .padding(14)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 18))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle("With the Music", isOn: $withMusic)
-                        .disabled(!separator.isInstalled)
-                    Text(separator.isInstalled ? "Off, it's the voice alone." : "The voice alone needs the Sing Along model, in Settings.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 10) {
-                    Button {
-                        isTyping = false
-                        model.sing(text, withMusic: keepsMusic)
-                    } label: {
-                        Label("Sing It", systemImage: "waveform")
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(model.library?.isEmpty != false || SongVoice.key(text).isEmpty || model.isBusy)
-
-                    if model.canReplay {
-                        Button { model.replay() } label: {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(.system(size: 17, weight: .semibold))
-                                .frame(width: 50, height: 50)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Play Again")
-                    }
-                }
-
-                if let status = model.status {
-                    HStack(spacing: 8) {
-                        if model.isBusy || model.library == nil { ProgressView().controlSize(.small) }
-                        Text(status).monospacedDigit()
-                    }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
-                }
-
-                if !model.phrases.isEmpty {
-                    PlaygroundFlow(spacing: 8) {
-                        ForEach(model.phrases) { phrase in
-                            phraseChip(phrase)
-                        }
-                    }
-                    Text("Highlighted words are sung as is; the others are pieced together from syllables of other words.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(20)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Song Voice")
-        .onAppear { model.prepare(songs: sources) }
-        .onChange(of: allSongs) { model.prepare(songs: sources) }
-        .onChange(of: songID) { model.prepare(songs: sources) }
-        .onDisappear { model.close() }
-    }
-
-    private func phraseChip(_ phrase: VoicePhrase) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 2) {
-                if phrase.isWhole {
-                    Text(phrase.text)
-                } else {
-                    ForEach(Array(phrase.pieces.enumerated()), id: \.offset) { index, piece in
-                        if index > 0 { Text("·").foregroundStyle(.tertiary) }
-                        Text(piece.text)
-                            .strikethrough(!piece.found)
-                            .foregroundStyle(piece.found ? .primary : .tertiary)
-                    }
-                }
-            }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glassEffect(phrase.isWhole ? .regular.tint(.accentColor.opacity(0.6)) : .regular, in: .capsule)
-            if allSongs, let source = phrase.source {
-                Text(source)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 140)
-            }
-        }
-    }
-}
-
-/// The songs, most played first, searchable (Song Voice's picker).
-private struct PlaygroundSongList: View {
-    let songs: [Song]
-    let onPick: (Song) -> Void
-
-    @State private var query = ""
-
-    private var results: [Song] {
-        let sorted = songs.sorted {
-            $0.playCount != $1.playCount ? $0.playCount > $1.playCount : $0.title.localizedStandardCompare($1.title) == .orderedAscending
-        }
-        let text = query.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return sorted }
-        return sorted.filter { $0.title.localizedStandardContains(text) || $0.artist.localizedStandardContains(text) }
-    }
-
-    var body: some View {
-        List(results) { song in
-            Button { onPick(song) } label: {
-                HStack(spacing: 12) {
-                    ArtworkImage(source: song.artworkSource, points: 48)
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title.titleDisplay).foregroundStyle(.primary)
-                        Text(song.artist.artistDisplay).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .listStyle(.plain)
-        .scrollDismissesKeyboard(.immediately)
-        .overlay {
-            if results.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
-        }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs and Artists")
-    }
-}
-
-private struct PlaygroundSongPicker: View {
-    let songs: [Song]
-    let onPick: (Song) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        PlaygroundSongList(songs: songs) { song in
-            onPick(song)
-            dismiss()
-        }
-        .navigationTitle("Choose a Song")
-    }
-}
-
-/// Lines of chips, wrapping.
-private struct PlaygroundFlow: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
-                y += line + spacing
-                x = 0
-                line = 0
-            }
-            x += size.width + spacing
-            line = max(line, size.height)
-            widest = max(widest, x - spacing)
-        }
-        return CGSize(width: min(width, widest), height: y + line)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                y += line + spacing
-                x = bounds.minX
-                line = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            line = max(line, size.height)
-        }
     }
 }

@@ -389,6 +389,7 @@ struct SearchView: View {
                                 remember(.song(song.id))
                             }
                             .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
+                            .songsDraggable([song.id])
                             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
                             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song) }
                     }
@@ -414,6 +415,7 @@ struct SearchView: View {
                             remember(.song(match.song.id))
                         }
                         .contextMenu { SongContextMenu(song: match.song, onInfo: { infoSong = match.song }) }
+                        .songsDraggable([match.song.id])
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: match.song) }
                         .swipeActions(edge: .trailing) { SwipeLeftButtons(song: match.song) }
                     }
@@ -471,6 +473,7 @@ struct SearchView: View {
                 remember(.song(song.id))
             }
             .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
+            .songsDraggable([song.id])
             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song) }
         }
@@ -600,6 +603,7 @@ struct SearchView: View {
                         remember(.song(song.id))
                     }
                     .contextMenu { SongContextMenu(song: song, onInfo: { infoSong = song }) }
+                    .songsDraggable([song.id])
                     .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
             }
         }
@@ -955,8 +959,73 @@ final class LyricsTextIndex: @unchecked Sendable {
         return loose.map { ($0, false) }
     }
 
+    /// The lines where a word or phrase stands whole, or with a plural or
+    /// verb ending: "bomb" finds "bombs" and "bombing", not "bombard"; "boom"
+    /// doesn't find "boomer".
+    func wholeWordLines(for song: Song, word: String) -> [String] {
+        lock.lock()
+        let entry = song.lrcFilePath == nil ? nil : entries[song.id]
+        lock.unlock()
+        guard let entry, entry.path == song.lrcFilePath else { return [] }
+        let matcher = WholeWord(word)
+        return entry.words.indices.compactMap { matcher.isIn(entry.words[$0]) ? entry.lines[$0] : nil }
+    }
+
+    /// A word or phrase to find whole, its last word with its endings.
+    struct WholeWord {
+        private let stem: String
+        private let forms: [String]
+
+        init(_ word: String) {
+            let parts = LyricsTextIndex.words(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)).split(separator: " ").map(String.init)
+            let last = parts.last ?? ""
+            let head = parts.dropLast().joined(separator: " ")
+            stem = String(last.prefix(max(3, last.count - 3)))
+            forms = last.isEmpty ? [] : LyricsTextIndex.forms(of: last).map { " " + (head.isEmpty ? $0 : head + " " + $0) + " " }
+        }
+
+        /// In any text: it's folded and split here.
+        func isIn(text: String) -> Bool {
+            isIn(LyricsTextIndex.words(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)))
+        }
+
+        /// In letters and digits one space apart, folded.
+        func isIn(_ words: String) -> Bool {
+            guard !forms.isEmpty, words.contains(stem) else { return false }
+            let line = " " + words + " "
+            return forms.contains(where: line.contains)
+        }
+    }
+
+    /// A word with its plural and verb endings, English and French.
+    fileprivate static func forms(of word: String) -> [String] {
+        var forms = [word, word + "s", word + "es", word + "ed", word + "d", word + "ing", word + "x", word + "e"]
+        if word.hasSuffix("e") {
+            let base = String(word.dropLast())
+            forms += [base + "ing", base + "er", base + "ait", base + "ent"]
+        }
+        // "Exploser": explose, explosent, explosait, explosé.
+        if word.count >= 5, word.hasSuffix("er") {
+            let base = String(word.dropLast(2))
+            forms += ["e", "es", "ent", "ez", "ons", "ait", "aient", "ee", "ees", "a", "ant"].map { base + $0 }
+        }
+        if word.hasSuffix("y") { forms += [String(word.dropLast()) + "ies", String(word.dropLast()) + "ied"] }
+        // "Exploding": explode, explodes, exploded.
+        if word.count >= 6, word.hasSuffix("ing") {
+            let base = String(word.dropLast(3))
+            forms += [base, base + "e", base + "es", base + "ed", base + "s"]
+        } else if word.count >= 5, word.hasSuffix("ed") {
+            let base = String(word.dropLast(2))
+            forms += [base, base + "s", base + "ing", base + "es"]
+        }
+        if word.count >= 3, let last = word.last, !"aeiouy".contains(last) {
+            forms += [word + String(last) + "ed", word + String(last) + "ing"]
+        }
+        return forms
+    }
+
     /// Letters and digits, the rest as single spaces ("I'm  alive," → "i m alive").
-    private static func words(_ folded: String) -> String {
+    fileprivate static func words(_ folded: String) -> String {
         folded.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 }

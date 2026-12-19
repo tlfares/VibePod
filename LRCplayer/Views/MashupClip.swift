@@ -813,6 +813,9 @@ struct MashupClipSheet: View {
         }
         .tint(.white)
         .environment(\.colorScheme, .dark)
+        // Opaque, as a full-height sheet: the Mashup screen's colors don't
+        // tint it through the glass.
+        .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255))
         .presentationDetents([.large])
         .onAppear(perform: prepare)
         .onDisappear {

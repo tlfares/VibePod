@@ -339,36 +339,60 @@ struct CoverChoiceRow<ID: Hashable>: View {
     }
 }
 
-/// Pushed page to tick any number of names (artists, genres). Nothing ticked
-/// means "Any".
+/// Pushed page to tick any number of names (artists, genres, decades).
+/// Nothing ticked means "Any". With `excluded`, Select All ticks every name,
+/// new ones included, and the names then unticked are left out.
 struct MultiSelectionPage<Leading: View>: View {
     let title: LocalizedStringKey
     let options: [String]
     @Binding var selection: [String]
+    /// The names left out once everything is ticked; nil: Select All ticks
+    /// the names one by one.
+    var excluded: Binding<[String]>?
+    var isSearchable = true
+    /// The row for no filter ("Any"; « Toutes » for decades in French).
+    var anyTitle = String(localized: "Any")
     /// Drawn before each name (artist photos).
     @ViewBuilder var leading: (String) -> Leading
     @State private var searchText = ""
+    /// Everything ticked but `excluded`.
+    @State private var isExcluding: Bool
+
+    init(title: LocalizedStringKey, options: [String], selection: Binding<[String]>, excluded: Binding<[String]>? = nil,
+         isSearchable: Bool = true, anyTitle: String = String(localized: "Any"), @ViewBuilder leading: @escaping (String) -> Leading) {
+        self.title = title
+        self.options = options
+        _selection = selection
+        self.excluded = excluded
+        self.isSearchable = isSearchable
+        self.anyTitle = anyTitle
+        self.leading = leading
+        _isExcluding = State(initialValue: !(excluded?.wrappedValue.isEmpty ?? true))
+    }
+
+    private var left: [String] { excluded?.wrappedValue ?? [] }
+
+    private func isTicked(_ name: String) -> Bool {
+        isExcluding ? !left.contains(name) : selection.contains(name)
+    }
+
+    private var isAllTicked: Bool {
+        isExcluding ? left.isEmpty : !options.isEmpty && options.allSatisfy(selection.contains)
+    }
 
     var body: some View {
         let shown = searchText.isEmpty ? options : options.filter { $0.localizedStandardContains(searchText) }
         List {
             if searchText.isEmpty {
                 Section {
-                    row(String(localized: "Any"), showsLeading: false, isOn: selection.isEmpty) {
-                        selection.removeAll()
+                    row(anyTitle, showsLeading: false, isOn: !isExcluding && selection.isEmpty) {
+                        tickNone()
                     }
                 }
             }
             Section {
                 ForEach(shown, id: \.self) { name in
-                    row(name, showsLeading: true, isOn: selection.contains(name)) {
-                        if let index = selection.firstIndex(of: name) {
-                            selection.remove(at: index)
-                        } else {
-                            // Kept in the list's order, so names read the same everywhere.
-                            selection = options.filter { selection.contains($0) || $0 == name }
-                        }
-                    }
+                    row(name, showsLeading: true, isOn: isTicked(name)) { toggle(name) }
                 }
             }
         }
@@ -377,16 +401,52 @@ struct MultiSelectionPage<Leading: View>: View {
                 ContentUnavailableView.search(text: searchText)
             }
         }
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
+        .modifier(SearchableIf(isOn: isSearchable, text: $searchText))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !selection.isEmpty {
+            if options.count > 1 {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear") { withAnimation(.smooth) { selection.removeAll() } }
+                    Button(isAllTicked ? "Deselect All" : "Select All") {
+                        withAnimation(.smooth) { isAllTicked ? tickNone() : tickAll() }
+                    }
+                    .contentTransition(.opacity)
                 }
             }
         }
+    }
+
+    private func toggle(_ name: String) {
+        if isExcluding, let excluded {
+            if let index = excluded.wrappedValue.firstIndex(of: name) {
+                excluded.wrappedValue.remove(at: index)
+            } else {
+                let list = options.filter { excluded.wrappedValue.contains($0) || $0 == name }
+                // Nothing ticked anymore: back to Any.
+                if options.allSatisfy(list.contains) { tickNone() } else { excluded.wrappedValue = list }
+            }
+        } else if let index = selection.firstIndex(of: name) {
+            selection.remove(at: index)
+        } else {
+            // Kept in the list's order, so names read the same everywhere.
+            selection = options.filter { selection.contains($0) || $0 == name }
+        }
+    }
+
+    private func tickAll() {
+        if let excluded {
+            selection = []
+            excluded.wrappedValue = []
+            isExcluding = true
+        } else {
+            selection = options
+        }
+    }
+
+    private func tickNone() {
+        selection = []
+        excluded?.wrappedValue = []
+        isExcluding = false
     }
 
     private func row(_ name: String, showsLeading: Bool, isOn: Bool, action: @escaping () -> Void) -> some View {
@@ -409,8 +469,23 @@ struct MultiSelectionPage<Leading: View>: View {
 }
 
 extension MultiSelectionPage where Leading == EmptyView {
-    init(title: LocalizedStringKey, options: [String], selection: Binding<[String]>) {
-        self.init(title: title, options: options, selection: selection) { _ in EmptyView() }
+    init(title: LocalizedStringKey, options: [String], selection: Binding<[String]>, excluded: Binding<[String]>? = nil,
+         isSearchable: Bool = true, anyTitle: String = String(localized: "Any")) {
+        self.init(title: title, options: options, selection: selection, excluded: excluded, isSearchable: isSearchable, anyTitle: anyTitle) { _ in EmptyView() }
+    }
+}
+
+/// A search field only for long lists.
+private struct SearchableIf: ViewModifier {
+    let isOn: Bool
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always))
+        } else {
+            content
+        }
     }
 }
 

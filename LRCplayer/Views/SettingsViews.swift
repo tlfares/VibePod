@@ -301,9 +301,11 @@ struct SettingsView: View {
     @State private var widgetOpen = false
     /// In the app group, where the widget reads it.
     @AppStorage(WidgetStateKey.showsProgress, store: WidgetAppGroup.defaults) private var widgetShowsProgress = false
+    @AppStorage(ProgramsWidgetLayout.storageKey, store: WidgetAppGroup.defaults) private var programsWidgetLayout = ProgramsWidgetLayout.list.rawValue
     @State private var toolsOpen = false
     @State private var hiddenOpen = false
     @State private var hiddenUnlocked = HiddenSettings.isUnlocked
+    @State private var showsWhatsNew = false
     @State private var hideArtwork = HiddenSettings.hideNowPlayingArtwork
     @State private var alphaFeatures = UserDefaults.standard.bool(forKey: HiddenSettings.alphaFeaturesKey)
     @AppStorage(YearInMusic.earlyKey) private var yearInMusicEarly = false
@@ -515,6 +517,24 @@ struct SettingsView: View {
                             Text("On the medium widget. It only shows where the song is: widgets can't be dragged, so it can't be used to seek.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                            Divider().padding(.vertical, 4)
+                            Text("Programs Widget").font(.subheadline).foregroundStyle(.secondary)
+                            GlassSegmentedPicker(
+                                "Programs Widget",
+                                options: ProgramsWidgetLayout.allCases,
+                                selection: Binding(
+                                    get: { ProgramsWidgetLayout(rawValue: programsWidgetLayout) ?? .list },
+                                    set: { programsWidgetLayout = $0.rawValue }
+                                ),
+                                title: \.title,
+                                symbol: \.symbol
+                            )
+                            .onChange(of: programsWidgetLayout) {
+                                WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.programs)
+                            }
+                            Text("On the medium and large widgets.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -588,17 +608,29 @@ struct SettingsView: View {
                     }
                 }
 
-                Text(Self.versionText)
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
+                VStack(spacing: 6) {
+                    Button("What’s New") {
+                        guard SettingsSwipe.allowsTaps else { return }
+                        showsWhatsNew = true
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    Text(Self.versionText)
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
         .scrollIndicators(.hidden)
+        .sheet(isPresented: $showsWhatsNew) {
+            WhatsNewView(content: .update)
+        }
         // Home's glow carries on here: no seam while the panel slides in.
         .background {
             Color(uiColor: .settingsBackground)
@@ -1462,6 +1494,23 @@ private struct FeatureTile: View {
 }
 
 /// One part of the widget and the action it opens, as a menu.
+private extension ProgramsWidgetLayout {
+    /// The albums' Grid and List, with their icons.
+    var title: String {
+        switch self {
+        case .list: String(localized: "List")
+        case .grid: String(localized: "Grid")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .list: AlbumLayout.list.symbol
+        case .grid: AlbumLayout.grid.symbol
+        }
+    }
+}
+
 private struct WidgetTapActionRow: View {
     let zone: WidgetTapZone
     @AppStorage private var rawValue: String

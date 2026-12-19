@@ -45,6 +45,71 @@ enum SyncValue {
     static func hash(_ data: Data) -> String {
         SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// A part as this version encodes it (`snapshot`), with what the part as
+    /// last synced (`known`) holds under keys this version loses when it
+    /// reads it and writes it again (`roundTrip`): a newer version's fields,
+    /// which an older one would otherwise send back deleted. `known` itself
+    /// when the two then say the same, so nothing goes up for nothing.
+    ///
+    /// With the same `modifiedAt` on both, it wasn't edited here since: what
+    /// it lacks was lost by an older version that wrote it to disk (this
+    /// device before its update), so even fields this version knows stay.
+    static func carryingForward(snapshot: Data, known: Data, roundTrip: Data?) -> Data {
+        guard let mine = try? JSONSerialization.jsonObject(with: snapshot, options: .fragmentsAllowed),
+              let theirs = try? JSONSerialization.jsonObject(with: known, options: .fragmentsAllowed) else { return snapshot }
+        let read = roundTrip.flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
+        let unedited = isSameEdit(mine, theirs)
+        guard unedited || read != nil else { return snapshot }
+        var grafted = false
+        let carried = graft(mine, from: theirs, read: unedited ? nil : read, grafted: &grafted)
+        if NSArray(object: carried).isEqual(NSArray(object: theirs)) { return known }
+        guard grafted else { return snapshot }
+        return (try? JSONSerialization.data(withJSONObject: carried, options: [.sortedKeys, .fragmentsAllowed])) ?? snapshot
+    }
+
+    private static func isSameEdit(_ mine: Any, _ theirs: Any) -> Bool {
+        guard let date = (mine as? [String: Any])?["modifiedAt"],
+              let other = (theirs as? [String: Any])?["modifiedAt"] else { return false }
+        return NSArray(object: date).isEqual(NSArray(object: other))
+    }
+
+    /// Adds to `mine` what `theirs` has under keys missing from both `mine`
+    /// and `read` (theirs read back by this version): a key `read` keeps is
+    /// one this version knows, so its absence from `mine` is a real removal.
+    private static func graft(_ mine: Any, from theirs: Any, read: Any?, grafted: inout Bool) -> Any {
+        if var mine = mine as? [String: Any], let theirs = theirs as? [String: Any] {
+            let read = read as? [String: Any]
+            for (key, value) in theirs {
+                if let own = mine[key] {
+                    mine[key] = graft(own, from: value, read: read?[key], grafted: &grafted)
+                } else if read?[key] == nil {
+                    mine[key] = value
+                    grafted = true
+                }
+            }
+            return mine
+        }
+        if var mine = mine as? [Any], let theirs = theirs as? [Any] {
+            let read = read as? [Any]
+            // Items with an ID are matched by it (they may have moved),
+            // others by position when the count didn't change.
+            func id(_ item: Any) -> String? { (item as? [String: Any])?["id"] as? String }
+            let theirsByID = Dictionary(theirs.compactMap { item in id(item).map { ($0, item) } }, uniquingKeysWith: { first, _ in first })
+            let readByID = Dictionary((read ?? []).compactMap { item in id(item).map { ($0, item) } }, uniquingKeysWith: { first, _ in first })
+            for index in mine.indices {
+                if let key = id(mine[index]) {
+                    guard let match = theirsByID[key] else { continue }
+                    mine[index] = graft(mine[index], from: match, read: readByID[key], grafted: &grafted)
+                } else if theirs.count == mine.count {
+                    let readItem = read.flatMap { index < $0.count ? $0[index] : nil }
+                    mine[index] = graft(mine[index], from: theirs[index], read: readItem, grafted: &grafted)
+                }
+            }
+            return mine
+        }
+        return mine
+    }
 }
 
 /// One kind of synced data. Documents are named `prefix.something`.
@@ -68,6 +133,9 @@ protocol SyncDomain: AnyObject {
     /// False for a part this version doesn't know (a newer one wrote it):
     /// its snapshot leaves it out, which doesn't mean it was deleted.
     func knows(section: String) -> Bool
+    /// The part as this device holds it (`snapshot`), keeping the fields of
+    /// a newer version found in the part as last synced (`known`).
+    func carryingForward(section: String, snapshot: Data, known: Data) -> Data
     func beginApplying()
     func endApplying()
 }
@@ -77,6 +145,7 @@ extension SyncDomain {
     func remove(_ name: String) {}
     func merge(section: String, local: Data, remote: Data) -> Data? { nil }
     func knows(section: String) -> Bool { true }
+    func carryingForward(section: String, snapshot: Data, known: Data) -> Data { snapshot }
     func beginApplying() {}
     func endApplying() {}
 }
@@ -931,8 +1000,11 @@ final class CloudSync: ObservableObject {
         var mine = SyncDoc()
         if let snapshot {
             let now = Date()
-            for (section, data) in snapshot.sections {
-                if let known = base.sections[section], known.data == data {
+            for (section, raw) in snapshot.sections {
+                let known = base.sections[section]
+                // What a newer version wrote and this one can't read stays.
+                let data = known.map { $0.data == raw ? raw : domain.carryingForward(section: section, snapshot: raw, known: $0.data) } ?? raw
+                if let known, known.data == data {
                     mine.sections[section] = known
                 } else {
                     let edited = !first && base.sections[section] != nil

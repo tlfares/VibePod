@@ -237,6 +237,7 @@ final class LibraryService: ObservableObject {
     }
 
     func deleteSong(_ song: Song) {
+        LocalMusicVideo.remove(for: song.id)
         removeSong(song)
         ArtworkStore.remove(for: song.id)
         if !song.isMediaLibraryItem {
@@ -384,6 +385,29 @@ final class LibraryService: ObservableObject {
         saveLibrary()
     }
 
+    /// Undo of a deletion: back where it was, as it was.
+    func restorePlaylist(_ playlist: Playlist, at index: Int) {
+        guard !playlists.contains(where: { $0.id == playlist.id }) else { return }
+        playlists.insert(playlist, at: min(max(index, 0), playlists.count))
+        saveLibrary()
+    }
+
+    /// Undo of songs taken out: these songs back in their order, with any
+    /// added since kept at the end.
+    func restorePlaylistSongs(playlistId: UUID, songs: [UUID], manualSongOrder: [UUID]?) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        let current = playlists[index].songs
+        let restored = songs + current.filter { !songs.contains($0) }
+        guard restored != current else { return }
+        playlists[index].songs = restored
+        if let manualSongOrder {
+            let currentManual = playlists[index].manualSongOrder ?? []
+            playlists[index].manualSongOrder = manualSongOrder + currentManual.filter { !manualSongOrder.contains($0) }
+        }
+        playlists[index].modifiedAt = Date()
+        saveLibrary()
+    }
+
     func renamePlaylist(_ playlist: Playlist, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let index = playlists.firstIndex(where: { $0.id == playlist.id }), !trimmed.isEmpty else { return }
@@ -421,6 +445,31 @@ final class LibraryService: ObservableObject {
         if playlists[index].manualSongOrder != nil {
             playlists[index].manualSongOrder?.append(songId)
         }
+        playlists[index].modifiedAt = Date()
+        saveLibrary()
+    }
+
+    /// Several at once (dropped on the playlist): at the end, those already
+    /// there skipped.
+    func addSongsToPlaylist(songIds: [UUID], playlistId: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        var present = Set(playlists[index].songs)
+        let added = songIds.filter { present.insert($0).inserted }
+        guard !added.isEmpty else { return }
+        playlists[index].songs.append(contentsOf: added)
+        if playlists[index].manualSongOrder != nil {
+            playlists[index].manualSongOrder?.append(contentsOf: added)
+        }
+        playlists[index].modifiedAt = Date()
+        saveLibrary()
+    }
+
+    func removeSongsFromPlaylist(songIds: [UUID], playlistId: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        let removed = Set(songIds)
+        guard playlists[index].songs.contains(where: removed.contains) else { return }
+        playlists[index].songs.removeAll { removed.contains($0) }
+        playlists[index].manualSongOrder?.removeAll { removed.contains($0) }
         playlists[index].modifiedAt = Date()
         saveLibrary()
     }
@@ -501,10 +550,22 @@ final class LibraryService: ObservableObject {
     /// Counts a play (same rule as the listening history: 10 seconds), whether
     /// or not the history is recorded.
     func recordPlay(songID: UUID, at date: Date = Date()) {
-        guard let index = songIndexByID[songID] else { return }
+        guard let index = songIndexByID[songID], !StatsExcludedSongs.contains(songID) else { return }
         songs[index].playCount += 1
         songs[index].lastPlayedAt = date
         saveLibrary()
+    }
+
+    /// Songs never included in the stats keep no count.
+    func clearPlays(of ids: Set<UUID>) {
+        var changed = false
+        for id in ids {
+            guard let index = songIndexByID[id], songs[index].playCount > 0 || songs[index].lastPlayedAt != nil else { continue }
+            songs[index].playCount = 0
+            songs[index].lastPlayedAt = nil
+            changed = true
+        }
+        if changed { saveLibrary() }
     }
 
     /// Play counts weren't kept before Autolists: start them from the

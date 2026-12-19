@@ -61,10 +61,12 @@ struct NowPlayingWidgetView: View {
 
 /// One layout for both sizes, the cover at the top left in each: resizing
 /// the widget carries the same pieces to their new places.
-private struct NowPlayingLayout: View {
+struct NowPlayingLayout: View {
     let state: WidgetNowPlayingState
     let isWide: Bool
     let size: CGSize
+    /// Room at the top right for a button over it (Quick Play's back button).
+    var reservesCorner = false
 
     /// Inside the 14-point margins.
     private var artworkSide: CGFloat {
@@ -80,6 +82,7 @@ private struct NowPlayingLayout: View {
                     VStack(alignment: .leading, spacing: 0) {
                         details
                             .padding(.top, 2)
+                            .padding(.trailing, reservesCorner ? 30 : 0)
                         Spacer(minLength: 6)
                         // The title gives up its second line before these shrink.
                         Group {

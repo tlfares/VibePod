@@ -6,15 +6,23 @@ struct AlbumDetailView: View {
     let albumID: AlbumID
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playerVM: PlayerViewModel
+    /// "More by" as a Cover Flow rather than a row of tiles.
+    @AppStorage(AlbumDetailViewController.moreByCoverFlowKey) private var moreByCoverFlow = true
 
     var body: some View {
         if let album = libraryVM.album(withID: albumID) {
-            AlbumDetailRepresentable(album: album)
+            AlbumDetailRepresentable(album: album, moreByCoverFlow: moreByCoverFlow)
                 .ignoresSafeArea()
                 .background(Color(uiColor: Song.albumBackgroundUIColor(for: album.artworkSource)))
                 .pageTitle("", large: false)
                 .pageTrailingItem {
                     Menu {
+                        // Only with a "More by" to show it in.
+                        if AlbumDetailViewController.otherAlbums(than: album, in: libraryVM).isEmpty == false {
+                            Section {
+                                Toggle("Cover Flow", systemImage: "rectangle.stack", isOn: $moreByCoverFlow)
+                            }
+                        }
                         HomeItemMenu(item: .album(album))
                     } label: {
                         BarIcon("More", systemImage: "ellipsis")
@@ -31,6 +39,7 @@ struct AlbumDetailView: View {
 
 private struct AlbumDetailRepresentable: UIViewControllerRepresentable {
     let album: Album
+    let moreByCoverFlow: Bool
     @Environment(\.appServices) private var services
 
     func makeUIViewController(context: Context) -> CollectionSplitController<AlbumDetailViewController> {
@@ -38,6 +47,7 @@ private struct AlbumDetailRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: CollectionSplitController<AlbumDetailViewController>, context: Context) {
+        controller.page.setMoreByCoverFlow(moreByCoverFlow)
         controller.page.configure(album: album)
     }
 }
@@ -62,6 +72,8 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
     private var isFullScreen = CollectionHeaderStyle.isFullScreen
     private var activeHeader: UIView { isFullScreen ? fullScreenHeader : headerView }
     private let footerLabel = UILabel()
+    /// "More by": the artist's other albums, under the songs.
+    private var moreByHost: UIHostingController<MoreByArtistSection>?
     private var album: Album?
     private(set) var accentColor = UIColor.black {
         didSet { applyPageColor() }
@@ -106,6 +118,7 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
         tableView.estimatedRowHeight = 52
         tableView.showsVerticalScrollIndicator = false
         tableView.register(AlbumSongTableCell.self, forCellReuseIdentifier: AlbumSongTableCell.reuseID)
+        tableView.dragDelegate = self
 
         footerLabel.font = .preferredFont(forTextStyle: .footnote)
         footerLabel.textColor = UIColor.white.withAlphaComponent(0.6)
@@ -186,6 +199,7 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
         showsTrackArtists = Set(album.songs.map(\.artist)).count > 1
         configureHeader()
         footerLabel.text = Self.footerText(for: album)
+        updateMoreBy(album: album)
         tableView.reloadData()
         sizeHeaderAndFooter(force: true)
         // The header column fits the title.
@@ -241,13 +255,78 @@ final class AlbumDetailViewController: UITableViewController, SplitCollectionPag
             }
         }
 
+        // The Cover Flow's covers are sized for the page's width.
+        if let album, let moreByHost, moreByHost.rootView.width != width { updateMoreBy(album: album) }
         let labelSize = footerLabel.sizeThatFits(CGSize(width: width - 40, height: .greatestFiniteMagnitude))
-        let footerHeight = labelSize.height + 40
+        let moreByHeight = moreByHost?.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height ?? 0
+        let footerHeight = labelSize.height + 40 + (moreByHeight > 0 ? moreByHeight + 16 : 0)
         if force || tableView.tableFooterView == nil || abs((tableView.tableFooterView?.frame.height ?? 0) - footerHeight) > 0.5 || abs((tableView.tableFooterView?.frame.width ?? 0) - width) > 0.5 {
             let footer = UIView(frame: CGRect(x: 0, y: 0, width: width, height: footerHeight))
             footerLabel.frame = CGRect(x: 20, y: 14, width: width - 40, height: labelSize.height)
             footer.addSubview(footerLabel)
+            if let moreByHost, moreByHeight > 0 {
+                moreByHost.view.frame = CGRect(x: 0, y: labelSize.height + 34, width: width, height: moreByHeight)
+                footer.addSubview(moreByHost.view)
+            }
             tableView.tableFooterView = footer
+        }
+    }
+
+    static let moreByCoverFlowKey = "moreByCoverFlow"
+    private var moreByCoverFlow = true
+
+    /// From the page's menu: the section built again, the page faded across.
+    func setMoreByCoverFlow(_ on: Bool) {
+        guard on != moreByCoverFlow else { return }
+        moreByCoverFlow = on
+        guard let album, moreByHost != nil else { return }
+        UIView.transition(with: tableView, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.updateMoreBy(album: album)
+            self.sizeHeaderAndFooter(force: true)
+        }
+    }
+
+    /// The artist's other albums, newest first like their page.
+    static func otherAlbums(than album: Album, in libraryVM: LibraryViewModel) -> [Album] {
+        let artist = ArtistMerges.main(for: album.artist)
+        guard !artist.isEmpty else { return [] }
+        return libraryVM.albums
+            .filter { $0.id != album.id && ArtistMerges.main(for: $0.artist) == artist }
+            .sorted { ($0.year == 0 ? Int.max : -$0.year, $0.title) < ($1.year == 0 ? Int.max : -$1.year, $1.title) }
+    }
+
+    /// None, no section.
+    private func updateMoreBy(album: Album) {
+        let artist = ArtistMerges.main(for: album.artist)
+        let others = Self.otherAlbums(than: album, in: libraryVM)
+        guard !others.isEmpty else {
+            if let moreByHost {
+                moreByHost.willMove(toParent: nil)
+                moreByHost.view.removeFromSuperview()
+                moreByHost.removeFromParent()
+                self.moreByHost = nil
+            }
+            return
+        }
+        let services = AppServices(libraryVM: libraryVM, playerVM: playerVM, router: router, importService: AppModel.shared.importService)
+        let root = MoreByArtistSection(
+            artist: artist.artistDisplay,
+            albums: others,
+            width: tableView.bounds.width,
+            coverFlow: moreByCoverFlow,
+            services: services,
+            opensArtist: libraryVM.artist(named: artist) != nil,
+            onArtist: { [weak self] in self?.router.open(.artist(artist)) }
+        )
+        if let moreByHost {
+            moreByHost.rootView = root
+        } else {
+            let host = UIHostingController(rootView: root)
+            host.view.backgroundColor = .clear
+            host.safeAreaRegions = []
+            addChild(host)
+            host.didMove(toParent: self)
+            moreByHost = host
         }
     }
 
@@ -506,6 +585,7 @@ final class AlbumSongTableCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         overrideUserInterfaceStyle = .dark
+        adoptsRowHover()
         let selected = UIView()
         selected.backgroundColor = UIColor.white.withAlphaComponent(0.1)
         selectedBackgroundView = selected
@@ -1314,5 +1394,74 @@ final class FullScreenArtworkHeaderView: UIView, ZoomArtworkProviding {
         let fill = max(frame.width / max(imageSize.width, 1), frame.height / max(imageSize.height, 1))
         let drawn = CGSize(width: imageSize.width * fill, height: imageSize.height * fill)
         return CGRect(x: frame.midX - drawn.width / 2, y: frame.midY - drawn.height / 2, width: drawn.width, height: drawn.height)
+    }
+}
+
+// MARK: - More by
+
+/// "More by Radiohead" under the songs, as in Apple Music: the artist's other
+/// albums, a tap away from their page.
+struct MoreByArtistSection: View {
+    let artist: String
+    let albums: [Album]
+    let width: CGFloat
+    let coverFlow: Bool
+    let services: AppServices
+    let opensArtist: Bool
+    let onArtist: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if opensArtist {
+                    Button(action: onArtist) { header }
+                        .buttonStyle(.plain)
+                } else {
+                    header
+                }
+            }
+            .padding(.horizontal, 20)
+            if coverFlow {
+                AlbumCoverFlow(albums: albums, width: width, zoomPrefix: "more-by")
+            } else {
+                AlbumCarousel(albums: albums, zoomPrefix: "more-by")
+            }
+        }
+        .padding(.bottom, 8)
+        .appEnvironment(services)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            SectionHeader(title: "More by \(artist)")
+                .lineLimit(1)
+            if opensArtist {
+                Image(systemName: "chevron.forward")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Drag
+
+/// Songs picked up to drop on a playlist or on the player.
+extension AlbumDetailViewController: UITableViewDragDelegate {
+    func tableView(_ tableView: UITableView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+        dragItems(at: indexPath)
+    }
+
+    /// Tapped while dragging: joins the others.
+    func tableView(_ tableView: UITableView, itemsForAddingTo session: UIDragSession, at indexPath: IndexPath, point: CGPoint) -> [UIDragItem] {
+        dragItems(at: indexPath)
+    }
+
+    private func dragItems(at indexPath: IndexPath) -> [UIDragItem] {
+        guard SongDragPayload.isEnabled, let song = album?.songs[safe: indexPath.row] else { return [] }
+        return [SongDragPayload(ids: [song.id]).dragItem()]
     }
 }

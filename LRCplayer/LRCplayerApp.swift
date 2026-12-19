@@ -1,5 +1,6 @@
 import SwiftUI
 import Intents
+import TipKit
 
 @main
 struct LRCplayerApp: App {
@@ -13,6 +14,8 @@ struct LRCplayerApp: App {
         DiscordPresence.shared.refresh()
         HeadGestures.shared.refresh()
         ArtworkStore.tidyInBackground()
+        // The Mashup screen's tips, each shown once.
+        try? Tips.configure([.displayFrequency(.immediate)])
     }
 
     var body: some Scene {

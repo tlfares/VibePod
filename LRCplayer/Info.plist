@@ -108,5 +108,18 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>VibePod Songs</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.fares.lrc.player.songs</string>
+		</dict>
+	</array>
 </dict>
 </plist>

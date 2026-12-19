@@ -146,7 +146,8 @@ final class SongsSyncDomain: SyncDomain {
         }
         if WordSyncStore.isHidden(for: id) { snapshot.sections["wordSyncHidden"] = SyncValue.encode(true) }
         if let entry = LyricsSummaries.shared.entries[id] { snapshot.sections["summary"] = SyncValue.encode(entry) }
-        if var choice = MusicVideoStore.storedChoice(for: id), choice.isOn || choice.videoID != nil {
+        // An imported video is on this device only.
+        if var choice = MusicVideoStore.storedChoice(for: id), choice.isOn || choice.videoID != nil, !LocalMusicVideo.isLocal(choice.videoID) {
             // Search results stay on each device.
             choice.candidates = nil
             snapshot.sections["video"] = SyncValue.encode(choice)
@@ -240,6 +241,8 @@ final class SongsSyncDomain: SyncDomain {
             case "summary":
                 LyricsSummaries.shared.replaceEntry(SyncValue.decode(LyricsSummaries.Entry.self, from: data), for: id)
             case "video":
+                // An imported video stays (another device can't have it).
+                guard !LocalMusicVideo.isLocal(MusicVideoStore.storedChoice(for: id)?.videoID) else { break }
                 var choice = SyncValue.decode(MusicVideoChoice.self, from: data) ?? MusicVideoChoice()
                 choice.candidates = MusicVideoStore.storedChoice(for: id)?.candidates
                 MusicVideoStore.setChoice(choice, for: id)
@@ -387,6 +390,11 @@ final class PlaylistsSyncDomain: SyncDomain {
         return DocSnapshot(sections: ["content": keys.tokenize(SyncValue.encode(playlist))])
     }
 
+    func carryingForward(section: String, snapshot: Data, known: Data) -> Data {
+        let read = SyncValue.decode(Playlist.self, from: keys.detokenize(known)).map { keys.tokenize(SyncValue.encode($0)) }
+        return SyncValue.carryingForward(snapshot: snapshot, known: known, roundTrip: read)
+    }
+
     func apply(_ name: String, sections: [String: Data]) -> Bool {
         guard let library, let id = name.syncUUID, let content = sections["content"] else { return true }
         if content == SyncValue.null {
@@ -451,6 +459,11 @@ final class ProgramsSyncDomain: SyncDomain {
     func snapshot(_ name: String) -> DocSnapshot? {
         guard let id = name.syncUUID, let program = ProgramStore.shared.program(withID: id) else { return nil }
         return DocSnapshot(sections: ["content": keys.tokenize(SyncValue.encode(program))])
+    }
+
+    func carryingForward(section: String, snapshot: Data, known: Data) -> Data {
+        let read = SyncValue.decode(PlaybackProgram.self, from: keys.detokenize(known)).map { keys.tokenize(SyncValue.encode($0)) }
+        return SyncValue.carryingForward(snapshot: snapshot, known: known, roundTrip: read)
     }
 
     func apply(_ name: String, sections: [String: Data]) -> Bool {
@@ -635,7 +648,7 @@ final class SettingsSyncDomain: SyncDomain {
         "volumeLeveling", "volumeLevelingMaxBoost", "equalizerEnabled", "equalizerGains",
         "musicHapticsEnabled", "musicHapticsApple", "musicHapticsIntensity", "musicHapticsFocus",
         "motionArtworkEnabled", "motionArtworkKeepsPlaying", "motionArtworkClassicUnderLyrics",
-        "musicVideoEnabled", "musicVideoAutoMode", "musicVideoCompactControls",
+        "musicVideoEnabled", "musicVideoAutoMode", "musicVideoCompactControls", "musicVideoArtistChannels",
         "lyricsTranslationEnabled", "lyricsTranslationAutomatic", "lyricsTranslationTarget",
         // Features
         "aiFeaturesEnabled", "aiProvider", "generateLyricsWordByWord",
@@ -645,14 +658,14 @@ final class SettingsSyncDomain: SyncDomain {
         "hiddenSettingsUnlocked", "hideNowPlayingArtwork", "alphaFeatures", "yearInMusicEarly", "yearInMusicHiddenYear",
         // Library data
         "artistMerges", "pinnedAlbums", "pinnedPlaylists", "recentlyPlayedEntries", "playlistFilterModes",
-        "artistsWithSeparateSingles", "statsHiddenItems", "replayedLines",
+        "artistsWithSeparateSingles", "statsHiddenItems", "statsExcludedSongs", "replayedLines", "programOrder",
         "artistPhotoSources", "artistCoverAlbums", "motionArtworkHiddenAlbums",
         "autoMatchArtists", "aiSyncedOriginalLyrics",
         "sharedPlaylistLinks", "sharedPlaylistOwner",
         // Games
         "whatSongBestScore", "coversSnakeBestScore", "guessLyricsBestScore",
         "whatSongDuration", "whatSongDifficulty", "whoSingsDifficulty", "musicTilesDifficulty",
-        "songVoiceAllSongs", "musicTilesRecent", "aCappellaRecent",
+        "musicTilesRecent", "aCappellaRecent",
     ]
 
     private static let prefixes = ["headGesture.", "widgetTapAction.", "whoSingsBestScore.", "musicTilesBest."]
@@ -701,6 +714,8 @@ final class SettingsSyncDomain: SyncDomain {
                 if Self.clearable.contains(key) { defaults.removeObject(forKey: key) }
             } else if let value = Self.value(from: keys.detokenize(data)) {
                 defaults.set(value, forKey: key)
+                if key == ProgramStore.orderKey { ProgramStore.shared.followStoredOrder() }
+                if key == StatsExcludedSongs.key { StatsExcludedSongs.apply() }
             }
         }
         return true

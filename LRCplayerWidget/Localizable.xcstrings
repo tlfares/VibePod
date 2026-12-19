@@ -11,6 +11,26 @@
         }
       }
     },
+    "Albums and playlists you play appear here.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les albums et playlists que vous écoutez apparaissent ici."
+          }
+        }
+      }
+    },
+    "Albums you add appear here.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les albums que vous ajoutez apparaissent ici."
+          }
+        }
+      }
+    },
     "App Only": {
       "localizations": {
         "fr": {
@@ -31,12 +51,72 @@
         }
       }
     },
+    "Autolist": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autolist"
+          }
+        }
+      }
+    },
+    "Back": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retour"
+          }
+        }
+      }
+    },
+    "Back to Albums and Playlists": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revenir aux albums et aux playlists"
+          }
+        }
+      }
+    },
+    "Choose a Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez un programme"
+          }
+        }
+      }
+    },
     "Choose what the artwork, the song details and the rest of the widget open in VibePod's settings.": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Choisissez ce qu’ouvrent la pochette, les infos du morceau et le reste du widget dans les réglages de VibePod."
+          }
+        }
+      }
+    },
+    "Chosen Playlists": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playlists choisies"
+          }
+        }
+      }
+    },
+    "Item": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Élément"
           }
         }
       }
@@ -51,12 +131,52 @@
         }
       }
     },
+    "New Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouveau programme"
+          }
+        }
+      }
+    },
+    "Next": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suivant"
+          }
+        }
+      }
+    },
     "Next Track": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Piste suivante"
+          }
+        }
+      }
+    },
+    "No Programs": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun programme"
+          }
+        }
+      }
+    },
+    "None of this program’s actions found songs in your library.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune action de ce programme n’a trouvé de morceaux dans votre bibliothèque."
           }
         }
       }
@@ -81,6 +201,96 @@
         }
       }
     },
+    "Pause": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause"
+          }
+        }
+      }
+    },
+    "Pause Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mettre en pause le programme"
+          }
+        }
+      }
+    },
+    "Pauses the program playing, to resume it later where it stopped.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Met en pause le programme en cours, pour le reprendre plus tard là où il s’est arrêté."
+          }
+        }
+      }
+    },
+    "Pin albums and playlists in VibePod to find them here.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Épinglez des albums et des playlists dans VibePod pour les retrouver ici."
+          }
+        }
+      }
+    },
+    "Pinned": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Épinglés"
+          }
+        }
+      }
+    },
+    "Play ${program}": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lire ${program}"
+          }
+        }
+      }
+    },
+    "Play %@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lire %@"
+          }
+        }
+      }
+    },
+    "Play Album or Playlist": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lire un album ou une playlist"
+          }
+        }
+      }
+    },
+    "Play Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lire un programme"
+          }
+        }
+      }
+    },
     "Play/Pause": {
       "localizations": {
         "fr": {
@@ -101,12 +311,42 @@
         }
       }
     },
+    "Playlist": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playlist"
+          }
+        }
+      }
+    },
     "Playlist or Album": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Playlist ou album"
+          }
+        }
+      }
+    },
+    "Playlists": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playlists"
+          }
+        }
+      }
+    },
+    "Plays one of your programs, or resumes it where it was paused.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lit l’un de vos programmes, ou le reprend là où il s’était arrêté."
           }
         }
       }
@@ -121,6 +361,36 @@
         }
       }
     },
+    "Plays, pauses and stops your programs.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lancez, mettez en pause et arrêtez vos programmes."
+          }
+        }
+      }
+    },
+    "Plays, pauses and stops your programs. Touch and hold the widget to choose which ones it shows.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lancez, mettez en pause et arrêtez vos programmes. Maintenez le doigt sur le widget pour choisir ceux qu’il affiche."
+          }
+        }
+      }
+    },
+    "Previous": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Précédent"
+          }
+        }
+      }
+    },
     "Previous Track": {
       "localizations": {
         "fr": {
@@ -131,12 +401,92 @@
         }
       }
     },
+    "Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Programme"
+          }
+        }
+      }
+    },
+    "Programs": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Programmes"
+          }
+        }
+      }
+    },
+    "Quick Play": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lecture rapide"
+          }
+        }
+      }
+    },
+    "Recently Added": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajouts récents"
+          }
+        }
+      }
+    },
+    "Recently Played": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Écoutés récemment"
+          }
+        }
+      }
+    },
     "Rest of the Widget": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Reste du widget"
+          }
+        }
+      }
+    },
+    "Resume": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprendre"
+          }
+        }
+      }
+    },
+    "Show": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher"
+          }
+        }
+      }
+    },
+    "Show Album or Playlist": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher un album ou une playlist"
           }
         }
       }
@@ -161,12 +511,102 @@
         }
       }
     },
+    "Starts an album or a playlist with a tap: the widget then turns into the player.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lancez un album ou une playlist d’un tap : le widget devient alors le lecteur."
+          }
+        }
+      }
+    },
+    "Stop": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrêter"
+          }
+        }
+      }
+    },
+    "Stop Program": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrêter le programme"
+          }
+        }
+      }
+    },
+    "Stops a program and forgets where it was.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrête un programme et oublie où il en était."
+          }
+        }
+      }
+    },
+    "Suggestions": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions"
+          }
+        }
+      }
+    },
+    "Tap to create one in VibePod.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touchez pour en créer un dans VibePod."
+          }
+        }
+      }
+    },
     "Title & Artist": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Titre et artiste"
+          }
+        }
+      }
+    },
+    "Touch and hold the widget to choose one.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maintenez le doigt sur le widget pour en choisir un."
+          }
+        }
+      }
+    },
+    "Touch and hold the widget to choose playlists.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maintenez le doigt sur le widget pour choisir des playlists."
+          }
+        }
+      }
+    },
+    "Your albums and playlists appear here.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vos albums et vos playlists s’affichent ici."
           }
         }
       }

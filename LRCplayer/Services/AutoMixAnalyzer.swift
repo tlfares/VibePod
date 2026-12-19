@@ -231,6 +231,15 @@ actor AutoMixAnalyzer {
         return profiles[id]
     }
 
+    /// A song whose sound changed (a mashup updated): measured again when
+    /// it's next needed.
+    func forget(_ id: UUID) {
+        loadIfNeeded()
+        running[id] = nil
+        guard profiles.removeValue(forKey: id) != nil else { return }
+        save()
+    }
+
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
@@ -516,6 +525,12 @@ final class LibrarySoundAnalysis: ObservableObject {
         profiles = [:]
         progress = 0
         try? FileManager.default.removeItem(at: Self.storeURL)
+    }
+
+    /// A song whose sound changed: measured again with the next ones.
+    func forget(_ id: UUID) {
+        guard profiles.removeValue(forKey: id) != nil else { return }
+        save()
     }
 
     private func save() {

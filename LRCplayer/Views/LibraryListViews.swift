@@ -356,6 +356,7 @@ struct AlbumGridView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu { HomeItemMenu(item: .album(album)) }
+                                .songsDraggable(album.songs.map(\.id))
                             }
                         }
                         .padding(.horizontal, 20)
@@ -668,6 +669,7 @@ private final class PlaylistTableViewController: UITableViewController {
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .onDrag
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.cellID)
+        tableView.dropDelegate = self
         (rows, pinnedIDs) = currentRows()
 
         // After willSet: the sink reads the model.
@@ -681,7 +683,12 @@ private final class PlaylistTableViewController: UITableViewController {
             .removeDuplicates()
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateHeader() }
+            .sink { [weak self] _ in
+                self?.updateHeader()
+                // A deleted tile keeps its room while it fades out: measured
+                // again once it's gone, or a gap stays under the shelf.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.updateHeader() }
+            }
             .store(in: &cancellables)
     }
 
@@ -877,6 +884,7 @@ private final class PlaylistTableViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: Self.cellID, for: indexPath)
         configure(cell, with: rows[indexPath.row])
+        cell.adoptsRowHover()
         return cell
     }
 
@@ -1000,5 +1008,40 @@ private final class PlaylistTableViewController: UITableViewController {
             }
         ])
         return UIMenu(children: [delete, play, more, edit])
+    }
+}
+
+// MARK: - Drop
+
+/// Songs dropped on a playlist are added to it.
+extension PlaylistTableViewController: UITableViewDropDelegate {
+    func tableView(_ tableView: UITableView, canHandle session: UIDropSession) -> Bool {
+        SongDragPayload.canHandle(session)
+    }
+
+    func tableView(_ tableView: UITableView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UITableViewDropProposal {
+        guard dropTarget(for: session) != nil else { return UITableViewDropProposal(operation: .cancel) }
+        return UITableViewDropProposal(operation: .copy, intent: .insertIntoDestinationIndexPath)
+    }
+
+    func tableView(_ tableView: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {
+        guard let (indexPath, playlist) = dropTarget(for: coordinator.session) else { return }
+        SongDragPayload.ids(in: coordinator.session) { [weak self] ids in
+            self?.libraryVM.addDroppedSongs(ids, to: playlist.id)
+        }
+        if let cell = tableView.cellForRow(at: indexPath) {
+            for item in coordinator.items {
+                coordinator.drop(item.dragItem, intoRowAt: indexPath, rect: cell.bounds)
+            }
+        }
+    }
+
+    /// The playlist under the finger, if it takes songs (not an Autolist).
+    private func dropTarget(for session: UIDropSession) -> (IndexPath, Playlist)? {
+        guard !isRearranging,
+              let indexPath = tableView.indexPathForRow(at: session.location(in: tableView)),
+              indexPath.section == Section.playlists.rawValue,
+              let playlist = rows[safe: indexPath.row], playlist.takesSongs else { return nil }
+        return (indexPath, playlist)
     }
 }

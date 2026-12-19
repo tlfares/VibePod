@@ -148,6 +148,7 @@ struct FloatingMiniPlayer: View {
                     .opacity(morph.hidesFloatingGlass ? 0.02 : 1)
             }
         }
+            .modifier(PlayLaterDrop())
             .padding(.trailing, state.sideBarInset)
             .padding(.horizontal, 20)
             .padding(.bottom, state.barTopInset + FloatingMiniPlayerState.spacing)

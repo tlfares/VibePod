@@ -21,10 +21,13 @@ struct LyricsView: View {
     /// Over a full-screen video: always live, without the sing-along
     /// button.
     private let isOverlay: Bool
+    /// How far past its column the view reaches (landscape), clipped by it.
+    private let spread: CGFloat
 
-    init(playerVM: PlayerViewModel, isOverlay: Bool = false) {
+    init(playerVM: PlayerViewModel, isOverlay: Bool = false, spread: CGFloat = 0) {
         self.playerVM = playerVM
         self.isOverlay = isOverlay
+        self.spread = spread
         _state = StateObject(wrappedValue: LyricsDisplayState(playerVM: playerVM, alwaysVisible: isOverlay))
     }
 
@@ -96,7 +99,9 @@ struct LyricsView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if state.lyrics?.hasTimedLyrics == true, !isOverlay {
+                // Spread, the column would cut it: it ends where the lines do.
                 SingAlongButton()
+                    .padding(.trailing, spread > 0 ? 12 : 0)
             }
         }
         .animation(.smooth, value: generationStage)

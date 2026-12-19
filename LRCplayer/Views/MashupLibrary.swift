@@ -212,8 +212,295 @@ enum MashupCoverStyle: Hashable, CaseIterable {
     case duo
     /// The two covers cut along the diagonal.
     case blend
+    /// The title big on both covers' colors.
+    case poster
+    /// The vocals' cover as a sleeve, the record out of it on the music's.
+    case vinyl
+    /// Half of each cover, side by side.
+    case halves
+    /// Each cover twice, corner to corner.
+    case mosaic
     /// A photo from the library.
     case photo
+
+    /// Drawn from both songs' covers, in this order.
+    static let drawn: [MashupCoverStyle] = [.blend, .poster, .vinyl, .halves, .mosaic]
+
+    var name: LocalizedStringKey {
+        switch self {
+        case .duo: "Duo"
+        case .blend: "Blend"
+        case .poster: "Poster"
+        case .vinyl: "Vinyl"
+        case .halves: "Halves"
+        case .mosaic: "Mosaic"
+        case .photo: "Photo"
+        }
+    }
+}
+
+/// The covers a mashup can get, drawn from its two songs' covers.
+struct MashupCoverSet: Sendable {
+    var covers: [MashupCoverStyle: UIImage] = [:]
+    /// Both covers' colors, for the poster's title to go on.
+    var backdrop: UIImage?
+
+    /// The covers' side in the library, in pixels.
+    static let side: CGFloat = 1000
+
+    /// Every style but the photo and the poster (it follows, with its
+    /// title). `duo`: the Mashup screen's, where it's open.
+    @MainActor static func draw(vocals: Song, music: Song, duo: MashupClipSource? = nil) async -> MashupCoverSet {
+        // Bigger covers than the screen's, for a cover of its own.
+        let vocalsCover = await ArtworkImageCache.shared.image(for: vocals.artworkSource, points: 300)
+        let musicCover = await ArtworkImageCache.shared.image(for: music.artworkSource, points: 300)
+        let first = vocalsCover ?? duo?.vocals.cover
+        let second = musicCover ?? duo?.music.cover
+        let source = duo ?? MashupClipSource.still(vocals: vocals, music: music, vocalsCover: first, musicCover: second)
+        let side = side
+        return await Task.detached(priority: .userInitiated) {
+            var set = MashupCoverSet()
+            let pixels = Int(side)
+            let both = MashupCoverArt.Covers(vocals: MashupCoverArt.bitmap(first), music: MashupCoverArt.bitmap(second))
+            let colors = MashupCoverArt.backdrop(both, side: pixels)
+            set.covers[.duo] = MashupClipRenderer.duoArtwork(source, side: side)
+            set.covers[.blend] = MashupClipRenderer.blendArtwork(vocals: first, music: second, side: side)
+            set.covers[.vinyl] = MashupCoverArt.vinyl(both, side: pixels, backdrop: colors).map { UIImage(cgImage: $0) }
+            set.covers[.halves] = MashupCoverArt.halves(both, side: pixels).map { UIImage(cgImage: $0) }
+            set.covers[.mosaic] = MashupCoverArt.mosaic(both, side: pixels).map { UIImage(cgImage: $0) }
+            set.backdrop = colors.map { UIImage(cgImage: $0) }
+            return set
+        }.value
+    }
+
+    /// The poster: the title big on `backdrop`.
+    static func poster(on backdrop: UIImage, title: String, artists: String) async -> UIImage? {
+        let label = String(localized: "Mashup")
+        let side = Int(side)
+        return await Task.detached(priority: .userInitiated) {
+            MashupCoverArt.title(backdrop: backdrop.cgImage, label: label, title: title, artists: artists, side: side)
+                .map { UIImage(cgImage: $0) }
+        }.value
+    }
+
+    /// Both songs' artists, once if it's the same.
+    static func artists(_ vocals: String, _ music: String) -> String {
+        vocals == music ? vocals : "\(vocals) × \(music)"
+    }
+}
+
+extension MashupClipSource {
+    /// Just what a still cover needs: the songs, their covers and colors.
+    @MainActor static func still(vocals: Song, music: Song, vocalsCover: UIImage?, musicCover: UIImage?) -> MashupClipSource {
+        func lane(_ song: Song, role: MashupModel.Role, cover: UIImage?) -> Lane {
+            Lane(symbol: role.symbol, title: song.title, artist: song.artist, cover: cover, bars: [], fallback: [],
+                 start: 0, stretch: 1, beats: nil, color: UIColor(MashupModel.colors(for: song).0))
+        }
+        return MashupClipSource(
+            vocals: lane(vocals, role: .vocals, cover: vocalsCover),
+            music: lane(music, role: .music, cover: musicCover),
+            top: UIColor(MashupModel.colors(for: vocals).1),
+            bottom: UIColor(MashupModel.colors(for: music).1),
+            lines: [],
+            duration: 0,
+            mix: MashupStage.Mix(),
+            name: "\(vocals.title) × \(music.title)"
+        )
+    }
+}
+
+/// The covers to choose from, on one line, scrolled across when they
+/// don't fit; the photo last, from the library.
+struct MashupCoverChoices: View {
+    let covers: [MashupCoverStyle: UIImage]
+    @Binding var selection: MashupCoverStyle?
+    @Binding var photoItem: PhotosPickerItem?
+    /// false: one of the songs is gone, only a photo can be chosen.
+    var drawsFromSongs = true
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollView(.horizontal) {
+                row
+                    .padding(.horizontal, 20)
+            }
+            .scrollIndicators(.hidden)
+            .padding(.horizontal, -20)
+        }
+    }
+
+    private var row: some View {
+        // Made here: the picker's label is built off the main actor.
+        let photoTile = thumbnail(.photo)
+        return HStack(alignment: .top, spacing: 18) {
+            if drawsFromSongs {
+                choice(.duo)
+                ForEach(MashupCoverStyle.drawn, id: \.self) { option in
+                    choice(option)
+                }
+            }
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                photoTile
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(covers[.photo] == nil ? Text("Choose Photo…") : Text("Choose Another Photo…"))
+        }
+    }
+
+    private func choice(_ option: MashupCoverStyle) -> some View {
+        Button {
+            withAnimation(.smooth) { selection = option }
+        } label: {
+            thumbnail(option)
+        }
+        .buttonStyle(.plain)
+        .disabled(covers[option] == nil)
+        .accessibilityLabel(Text(option.name))
+        .accessibilityAddTraits(selection == option ? .isSelected : [])
+    }
+
+    private func thumbnail(_ option: MashupCoverStyle) -> some View {
+        let isSelected = selection == option
+        return VStack(spacing: 6) {
+            ZStack {
+                if let image = covers[option] {
+                    Image(uiImage: image)
+                        .resizable()
+                        .transition(.opacity)
+                } else {
+                    Color.primary.opacity(0.08)
+                    if option == .photo {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .padding(3)
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.primary, lineWidth: 2.5)
+                    .opacity(isSelected ? 1 : 0)
+            }
+            Text(option.name)
+                .font(.caption)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        }
+        .contentShape(Rectangle())
+        .animation(.smooth(duration: 0.25), value: covers[option] == nil)
+    }
+}
+
+/// Another cover for a mashup of the library: one drawn from its songs'
+/// covers, as when it was added, or a photo. Opened from its Info.
+struct MashupCoverPicker: View {
+    let song: Song
+    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var covers: [MashupCoverStyle: UIImage] = [:]
+    @State private var backdrop: UIImage?
+    @State private var selection: MashupCoverStyle?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var songsGone = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 24) {
+                preview
+                VStack(spacing: 3) {
+                    Text(song.title.titleDisplay)
+                        .font(.headline)
+                    Text(song.artist.artistDisplay)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                MashupCoverChoices(covers: covers, selection: $selection, photoItem: $photoItem, drawsFromSongs: !songsGone)
+                if songsGone {
+                    Text("One of its songs is no longer in your library: only a photo can be chosen.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .navigationTitle("Cover")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use", systemImage: "checkmark", action: save)
+                        .disabled(selection.flatMap { covers[$0] } == nil)
+                }
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task {
+                    guard let data = try? await item.loadTransferable(type: Data.self),
+                          let image = UIImage(data: data),
+                          let square = PlaylistEditorView.squareJPEG(image).flatMap(UIImage.init(data:)) else { return }
+                    withAnimation(.smooth) {
+                        covers[.photo] = square
+                        selection = .photo
+                    }
+                }
+            }
+            .task { await prepare() }
+            .task(id: backdrop != nil) {
+                guard let backdrop else { return }
+                let poster = await MashupCoverSet.poster(on: backdrop, title: song.title, artists: song.artist)
+                withAnimation(.smooth) { covers[.poster] = poster }
+            }
+            .sensoryFeedback(.selection, trigger: selection)
+        }
+    }
+
+    private var preview: some View {
+        Group {
+            if let selection, let image = covers[selection] {
+                Image(uiImage: image).resizable()
+            } else {
+                ArtworkImage(source: song.artworkSource, cornerRadius: 0, points: 220)
+            }
+        }
+        .frame(width: 220, height: 220)
+        .clipShape(.rect(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+        .id(selection)
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .animation(.smooth(duration: 0.35), value: selection)
+    }
+
+    private func prepare() async {
+        guard covers.isEmpty else { return }
+        guard let origin = song.mashup,
+              let vocals = libraryVM.song(withID: origin.vocals),
+              let music = libraryVM.song(withID: origin.music) else {
+            songsGone = true
+            return
+        }
+        let set = await MashupCoverSet.draw(vocals: vocals, music: music)
+        withAnimation(.smooth) {
+            covers.merge(set.covers) { _, new in new }
+        }
+        backdrop = set.backdrop
+    }
+
+    private func save() {
+        guard let selection, let data = covers[selection]?.jpegData(compressionQuality: 0.9) else { return }
+        ArtworkStore.replaceByHand(data, for: [song.id])
+        libraryVM.objectWillChange.send()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        dismiss()
+    }
 }
 
 /// Adds the mashup to the library: its cover, its name, where it starts
@@ -226,9 +513,9 @@ struct MashupSaveSheet: View {
     @State private var overview: [MashupClipRange.Column] = []
     @State private var title = ""
     @State private var style: MashupCoverStyle = .duo
-    @State private var duo: UIImage?
-    @State private var blend: UIImage?
-    @State private var photo: UIImage?
+    @State private var covers: [MashupCoverStyle: UIImage] = [:]
+    /// Both covers' colors, for the poster's title to go on.
+    @State private var backdrop: UIImage?
     @State private var photoItem: PhotosPickerItem?
     @State private var range: ClosedRange<TimeInterval> = 0...0
     @State private var suggestion: ClosedRange<TimeInterval>?
@@ -237,10 +524,10 @@ struct MashupSaveSheet: View {
     @State private var wasPlaying = false
     @State private var saving = false
     @State private var failed = false
+    /// The same mashup already in the library: updated, or a second one added.
+    @State private var existing: Song?
+    @State private var asksHowToAdd = false
     @FocusState private var editingTitle: Bool
-
-    /// The cover's side in the library, in pixels.
-    private static let artworkSide: CGFloat = 1000
 
     var body: some View {
         NavigationStack {
@@ -268,6 +555,9 @@ struct MashupSaveSheet: View {
         }
         .tint(.white)
         .environment(\.colorScheme, .dark)
+        // Opaque, as a full-height sheet: the Mashup screen's colors don't
+        // tint it through the glass.
+        .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255))
         .presentationDetents([.large])
         .interactiveDismissDisabled(saving)
         .onAppear(perform: prepare)
@@ -292,10 +582,13 @@ struct MashupSaveSheet: View {
                       let image = UIImage(data: data),
                       let square = PlaylistEditorView.squareJPEG(image).flatMap(UIImage.init(data:)) else { return }
                 withAnimation(.smooth) {
-                    photo = square
+                    covers[.photo] = square
                     style = .photo
                 }
             }
+        }
+        .task(id: PosterKey(title: cleanTitle, artists: artists, ready: backdrop != nil)) {
+            await drawPoster()
         }
         .sensoryFeedback(.selection, trigger: range)
         .sensoryFeedback(.selection, trigger: style)
@@ -309,11 +602,24 @@ struct MashupSaveSheet: View {
     // MARK: Cover
 
     private func image(for style: MashupCoverStyle) -> UIImage? {
-        switch style {
-        case .duo: duo
-        case .blend: blend
-        case .photo: photo
+        covers[style]
+    }
+
+    private struct PosterKey: Equatable {
+        var title: String
+        var artists: String
+        var ready: Bool
+    }
+
+    /// The poster again with the title as it's typed, a moment after.
+    private func drawPoster() async {
+        guard let backdrop else { return }
+        if covers[.poster] != nil {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
+        let poster = await MashupCoverSet.poster(on: backdrop, title: cleanTitle, artists: artists)
+        guard !Task.isCancelled, let poster else { return }
+        covers[.poster] = poster
     }
 
     private var coverPreview: some View {
@@ -359,59 +665,11 @@ struct MashupSaveSheet: View {
     }
 
     private var coverChoices: some View {
-        let photoTile = thumbnail(.photo, title: "Photo")
-        return HStack(alignment: .top, spacing: 18) {
-            choice(.duo, title: "Duo")
-            choice(.blend, title: "Blend")
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                photoTile
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(photo == nil ? Text("Choose Photo…") : Text("Choose Another Photo…"))
-        }
-    }
-
-    private func choice(_ option: MashupCoverStyle, title: LocalizedStringKey) -> some View {
-        Button {
-            withAnimation(.smooth) { style = option }
-        } label: {
-            thumbnail(option, title: title)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
-        .accessibilityAddTraits(style == option ? .isSelected : [])
-    }
-
-    private func thumbnail(_ option: MashupCoverStyle, title: LocalizedStringKey) -> some View {
-        let isSelected = style == option
-        return VStack(spacing: 6) {
-            ZStack {
-                if let image = image(for: option) {
-                    Image(uiImage: image)
-                        .resizable()
-                } else {
-                    Color.white.opacity(0.08)
-                    if option == .photo {
-                        Image(systemName: "photo.on.rectangle")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                }
-            }
-            .frame(width: 60, height: 60)
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .padding(3)
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.white, lineWidth: 2.5)
-                    .opacity(isSelected ? 1 : 0)
-            }
-            Text(title)
-                .font(.caption)
-                .fontWeight(isSelected ? .semibold : .regular)
-                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-        }
-        .contentShape(Rectangle())
+        MashupCoverChoices(
+            covers: covers,
+            selection: Binding(get: { style }, set: { if let picked = $0 { style = picked } }),
+            photoItem: $photoItem
+        )
     }
 
     // MARK: Title
@@ -425,15 +683,18 @@ struct MashupSaveSheet: View {
                 .submitLabel(.done)
                 .focused($editingTitle)
                 .lineLimit(1)
-            if let source {
-                Text(verbatim: source.vocals.artist == source.music.artist
-                     ? source.vocals.artist
-                     : "\(source.vocals.artist) × \(source.music.artist)")
+            if source != nil {
+                Text(verbatim: artists)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
+    }
+
+    private var artists: String {
+        guard let source else { return "" }
+        return MashupCoverSet.artists(source.vocals.artist, source.music.artist)
     }
 
     private var cleanTitle: String {
@@ -501,7 +762,13 @@ struct MashupSaveSheet: View {
     // MARK: Adding
 
     private var addButton: some View {
-        Button(action: add) {
+        Button {
+            if existing != nil {
+                asksHowToAdd = true
+            } else {
+                add(replacing: nil)
+            }
+        } label: {
             ZStack {
                 if saving {
                     HStack(spacing: 10) {
@@ -524,19 +791,28 @@ struct MashupSaveSheet: View {
         .buttonStyle(.glassProminent)
         .tint(.white)
         .disabled(saving || source == nil || image(for: style) == nil)
+        .confirmationDialog("This mashup is already in your library.", isPresented: $asksHowToAdd, titleVisibility: .visible) {
+            if let existing {
+                Button("Update “\(existing.title)”") { add(replacing: existing) }
+            }
+            Button("Add as a New Mashup") { add(replacing: nil) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Updated, it keeps its place in your playlists and its plays.")
+        }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
         .animation(.smooth, value: saving)
     }
 
-    private func add() {
+    private func add(replacing old: Song?) {
         guard !saving, let image = image(for: style), let data = image.jpegData(compressionQuality: 0.9) else { return }
         editingTitle = false
         saving = true
         let title = cleanTitle
         let range = range
         Task {
-            let song = await model.addToLibrary(title: title, artwork: data, range: range)
+            let song = await model.addToLibrary(title: title, artwork: data, range: range, replacing: old)
             saving = false
             if song != nil {
                 dismiss()
@@ -553,35 +829,22 @@ struct MashupSaveSheet: View {
         wasPlaying = model.isPlaying
         self.source = source
         overview = MashupClipRange.overview(source)
-        // Reopened from the library, same songs: its own name.
-        if let editing = model.editing, editing.mashup?.vocals == model.vocals?.song.id, editing.mashup?.music == model.music?.song.id {
-            title = editing.title
-        } else {
-            title = "\(source.vocals.title) × \(source.music.title)"
-        }
+        // Already in the library (reopened from it, or made again): its name.
+        existing = model.inLibrary()
+        title = existing?.title ?? "\(source.vocals.title) × \(source.music.title)"
+
         let suggested = source.suggestedTrim()
         suggestion = suggested
         // Where it was cut last time; otherwise around the voice.
         range = model.isTrimmed ? model.trimmed : suggested
         model.play(from: range.lowerBound)
 
-        let side = Self.artworkSide
-        let vocalsArt = model.vocals?.song.artworkSource
-        let musicArt = model.music?.song.artworkSource
+        guard let vocals = model.vocals?.song, let music = model.music?.song else { return }
         Task {
-            duo = await Task.detached(priority: .userInitiated) {
-                MashupClipRenderer.duoArtwork(source, side: side)
-            }.value
-            // Bigger covers than the screen's, for a cover of its own.
-            var vocalsCover: UIImage?
-            var musicCover: UIImage?
-            if let vocalsArt { vocalsCover = await ArtworkImageCache.shared.image(for: vocalsArt, points: 300) }
-            if let musicArt { musicCover = await ArtworkImageCache.shared.image(for: musicArt, points: 300) }
-            let first = vocalsCover ?? source.vocals.cover
-            let second = musicCover ?? source.music.cover
-            blend = await Task.detached(priority: .userInitiated) {
-                MashupClipRenderer.blendArtwork(vocals: first, music: second, side: side)
-            }.value
+            let set = await MashupCoverSet.draw(vocals: vocals, music: music, duo: source)
+            covers.merge(set.covers) { _, new in new }
+            // The poster follows, with the title.
+            backdrop = set.backdrop
         }
     }
 }

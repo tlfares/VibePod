@@ -3,6 +3,7 @@ import MediaPlayer
 import AVKit
 import UIKit
 import Combine
+import TipKit
 
 /// Fullscreen Now Playing. Presented as a full-screen cover that zooms out of
 /// the mini player (and back into it on swipe down), like Apple Music.
@@ -156,6 +157,7 @@ struct PlayerView: View {
         .onChange(of: isWideLayout) { updateVideoPlace() }
         .onChange(of: isShortLandscapeLayout) { updateVideoPlace() }
         .onChange(of: playerVM.showsPanel, initial: true) { _, shows in
+            MusicVideoTip.coverIsShown = !shows
             updateVideoPlace()
             motion.isDimmed = shows
             updateStill()
@@ -3322,9 +3324,14 @@ struct FullscreenCoverPage: View {
                 .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .onTapGesture {
                     guard anchors != nil, let song, MusicVideoFeature.isAvailable else { return }
+                    MusicVideoTip().invalidate(reason: .actionPerformed)
                     MusicVideoPlayer.shared.toggle(for: song)
                 }
                 .modifier(MusicVideoMenu(song: anchors != nil ? song : nil, width: artworkSize, shownScale: shownScale))
+                // The current page's, once Now Playing is open at rest.
+                .popoverTip(anchors != nil && song != nil && MusicVideoFeature.isAvailable
+                            ? MusicVideoTip() : nil,
+                            arrowEdge: .top)
                 // Drawn from its shape, not the cover's pixels: a blurred
                 // copy of the cover redrawn every frame stalled the iPad's
                 // large screen (scrolling the lyrics, moving the cover).
@@ -4207,7 +4214,7 @@ private struct MusicVideoMenu: ViewModifier {
                         Button("Music’s Video", systemImage: "music.note") { MusicVideoPlayer.shared.showMashupClip(.music, for: song) }
                     }
                 }
-                Button("Wrong Video?", systemImage: "rectangle.stack.badge.play") {
+                Button("Wrong Video/Timing?", systemImage: "rectangle.stack.badge.play") {
                     MusicVideoPlayer.shared.picksAnotherVideo = true
                 }
                 if showsVideo {

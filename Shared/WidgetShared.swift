@@ -17,6 +17,8 @@ enum WidgetAppGroup {
 
 enum WidgetKind {
     static let nowPlaying = "NowPlayingWidget.v2"
+    static let programs = "ProgramsWidget"
+    static let quickPlay = "QuickPlayWidget"
 }
 
 enum WidgetStateKey {

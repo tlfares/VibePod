@@ -18,11 +18,15 @@ struct AssistantParse: Sendable {
     var minutes: Int?
     var autoUpdate = false
     var shuffle: Bool?
+    /// What the songs talk about ("l'espace", "the moon").
+    var subjects: [String] = []
     /// The library's artists named, for chat answers' facts.
     var artists: [String] = []
     /// What's left of a request to play that names nothing in the library
     /// ("joue moi Wejdene"), to say it wasn't found.
     var unknown: String?
+    /// The words read as nothing: neither a name nor a filler word.
+    var leftover: [String] = []
 }
 
 extension AssistantLibrary {
@@ -72,6 +76,30 @@ extension AssistantLibrary {
         parse.asksToPlay = has(["joue", "jouer", "mets", "met", "mettre", "lance", "lancer", "passe", "envoie", "ecouter", "play", "put on", "je veux", "j ai envie", "fais moi ecouter"])
         parse.autoUpdate = has(["se met a jour", "mise a jour", "se mette a jour", "auto", "automatique", "dynamique", "evolue", "se renouvelle", "update", "updates", "updating", "refresh", "autolist", "smart"])
 
+        // "Qui parlent de l'espace", "songs about the moon": what the songs
+        // talk about, looked for in their titles, lyrics and lyrics summaries.
+        _ = take(["of my library s", "from my library s", "in my library s", "dans ma bibliotheque", "de ma bibliotheque", "dans ma biblio", "de ma biblio", "in my library", "from my library", "of my library", "my library s"])
+        let subjectTrigger = #"\b(qui (parlent|parle|evoquent|evoque|traitent|traite|racontent|raconte|mentionnent|mentionne|chantent|chante)( de| d| du| des| sur)?|(sons|chansons|morceaux|titres|musiques|trucs|playlist|mix) (sur|(a propos|au sujet) (de|d|du|des))|sur le (theme|sujet) (de|d|du|des)|en rapport avec|(that|which|who) (talk|talks|sing|sings|are|is) about|(talking|singing|songs|tracks|music|something|stuff|playlist|mix) about|mentioning|that mentions?|on the (theme|subject|topic) of|themed around|dealing with)\b"#
+        // Not inside a playlist's own name ("Songs About Love").
+        if let trigger = text.range(of: subjectTrigger, options: .regularExpression),
+           !playlists.contains(where: { playlist in
+               let key = AssistantText.normalize(playlist.name)
+               return key.contains(text[trigger]) && AssistantText.containsWords(text, key)
+           }) {
+            let articles: Set<Substring> = ["l", "la", "le", "les", "the", "a", "an", "un", "une", "de", "d", "du", "des", "my", "mon", "ma", "mes", "of"]
+            let subjects = text[trigger.upperBound...]
+                .split(separator: " ")
+                .split { ["et", "and", "ou", "or"].contains($0) }
+                .map { $0.drop { articles.contains($0) }.joined(separator: " ") }
+                .filter { $0.split(separator: " ").contains { !Self.fillerWords.contains(String($0)) } }
+            if !subjects.isEmpty {
+                query.about = subjects
+                parse.subjects = subjects
+                described = true
+                text = String(text[..<trigger.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+
         // The playlist named, longest name first ("Road trip 2" before "Road trip").
         for playlist in playlists.sorted(by: { $0.name.count > $1.name.count }) {
             let key = AssistantText.normalize(playlist.name)
@@ -120,6 +148,19 @@ extension AssistantLibrary {
         let remainingWords = Set(text.split(separator: " ").map(String.init)).subtracting(Self.fillerWords)
         for word in remainingWords where word.count >= 4 && Int(word) == nil {
             let owners = candidates.filter { AssistantText.normalize($0).split(separator: " ").count > 1 && AssistantText.normalize($0).split(separator: " ").contains(Substring(word)) }
+            let displays = Set(owners.compactMap { artistNamesMatching(key: AssistantText.normalize($0)) })
+            if displays.count == 1, let display = displays.first, !artistNames.contains(display) {
+                artistNames.append(display)
+                remove(word)
+            }
+        }
+        // "TMBG" for They Might Be Giants: the initials of a long name.
+        let unreadWords = Set(text.split(separator: " ").map(String.init)).subtracting(Self.fillerWords)
+        for word in unreadWords where word.count >= 3 && word.allSatisfy(\.isLetter) {
+            let owners = candidates.filter { name in
+                let words = AssistantText.normalize(name).split(separator: " ")
+                return words.count >= 3 && String(words.compactMap(\.first)) == word
+            }
             let displays = Set(owners.compactMap { artistNamesMatching(key: AssistantText.normalize($0)) })
             if displays.count == 1, let display = displays.first, !artistNames.contains(display) {
                 artistNames.append(display)
@@ -242,7 +283,9 @@ extension AssistantLibrary {
         }
 
         // Nothing named exactly: a misheard or misspelled artist or title.
-        let leftover = text.split(separator: " ").map(String.init).filter { !Self.fillerWords.contains($0) }.joined(separator: " ")
+        let leftoverWords = text.split(separator: " ").map(String.init).filter { !Self.fillerWords.contains($0) }
+        parse.leftover = leftoverWords
+        let leftover = leftoverWords.joined(separator: " ")
         if !described, !leftover.isEmpty, parse.asksToPlay || [.playNext, .playLater, .open].contains(parse.intent) {
             let artistKeys = Array(Set(candidates.map(AssistantText.normalize)))
             if let key = AssistantText.match(leftover, in: artistKeys).first, let display = artistNamesMatching(key: key) {

@@ -97,6 +97,7 @@ struct ArtistDetailView: View {
                         SongRow(song: song, subtitle: song.album.albumDisplay, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
                             .onTapGesture { playerVM.play(song: song, from: songs) }
                             .contextMenu { SongContextMenu(song: song) }
+                            .songsDraggable([song.id])
                             .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
                             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song, context: .artist) }
                             .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
@@ -499,15 +500,18 @@ private struct ArtistPlayButtons: UIViewRepresentable {
 
 // MARK: - Carousel
 
-/// The classic row of album tiles, when Cover Flow is off.
-private struct AlbumCarousel: View {
+/// The classic row of album tiles: the artist page when Cover Flow is off,
+/// and "More by" under an album.
+struct AlbumCarousel: View {
     let albums: [Album]
+    /// Two pages showing the same album zoom from their own tile.
+    var zoomPrefix = "artist-album"
 
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(albums) { album in
-                    let zoomID = "artist-album-\(album.id.pinKey)-\(album.id.singleSongID?.uuidString ?? "")"
+                    let zoomID = "\(zoomPrefix)-\(album.id.pinKey)-\(album.id.singleSongID?.uuidString ?? "")"
                     RouteLink(.album(album.id, zoomSource: zoomID)) {
                         ArtworkTile(
                             title: album.title.titleDisplay,
@@ -542,6 +546,8 @@ struct AlbumCoverFlow: View {
     var glows = true
     /// The centered album's index, for pages that follow it.
     var onCenter: ((Int) -> Void)? = nil
+    /// Two pages showing the same album zoom from their own cover.
+    var zoomPrefix = "artist-album"
     @State private var current = 0
     @Environment(\.routeOpener) private var routeOpener
 
@@ -551,7 +557,7 @@ struct AlbumCoverFlow: View {
         let album = albums[safe: current]
         VStack(spacing: 6) {
             CoverFlowCollection(entries: albums.map { album in
-                var entry = CoverFlowEntry(album: album)
+                var entry = CoverFlowEntry(album: album, zoomPrefix: zoomPrefix)
                 if let routeOpener {
                     let route = entry.route
                     entry.open = { routeOpener(route) }
@@ -1569,6 +1575,7 @@ struct SongCollectionPage: View {
                     SongRow(song: song, subtitle: song.artist.artistDisplay, trackNumber: albumOnly ? max(song.trackNumber, 0) : nil)
                         .onTapGesture { services.playerVM.play(song: song, from: songs) }
                         .contextMenu { SongContextMenu(song: song) }
+                        .songsDraggable([song.id])
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: song) }
                             .swipeActions(edge: .trailing) { SwipeLeftButtons(song: song, context: .artist) }
                         .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
