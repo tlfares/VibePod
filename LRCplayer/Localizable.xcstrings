@@ -10,9 +10,6 @@
     "?" : {
       "shouldTranslate" : false
     },
-    "·" : {
-      "shouldTranslate" : false
-    },
     "“" : {
       "localizations" : {
         "fr" : {
@@ -274,6 +271,7 @@
       }
     },
     "%@ ×%lld" : {
+      "comment" : "A song played several times in a row, in a program's summary",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -685,6 +683,7 @@
       }
     },
     "%@ sums up each song's lyrics in one sentence, so the assistant finds a song by its subject and builds mixes around a theme. Visible and editable in the song's Info." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -1029,6 +1028,7 @@
       }
     },
     "%@, Shuffled" : {
+      "comment" : "A program that plays one source in random order: “Library, Shuffled”",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -1039,6 +1039,7 @@
       }
     },
     "%@, then %@" : {
+      "comment" : "A program's two steps: “Kid A, then Radiohead”",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -1049,6 +1050,7 @@
       }
     },
     "%@, then %lld more" : {
+      "comment" : "A program's first step and how many follow: “Kid A, then 3 more”",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -4096,6 +4098,9 @@
         }
       }
     },
+    "%llds" : {
+
+    },
     "••••••••%@" : {
       "shouldTranslate" : false
     },
@@ -4375,12 +4380,13 @@
         }
       }
     },
-    "A Smarter Assistant" : {
+    "A Smarter On-Device Assistant" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Un Assistant plus malin"
+            "value" : "Un Assistant local plus malin"
           }
         }
       }
@@ -4611,6 +4617,7 @@
 
     },
     "Add a video from Photos or Files as a song, with a cover cropped from any moment." : {
+      "comment" : "What's New: importing videos",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -5239,6 +5246,7 @@
       }
     },
     "An artist posts on a channel with another name? Add it from Wrong Video/Timing? to find their videos." : {
+      "comment" : "What's New: artist channel names",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -5368,6 +5376,7 @@
       }
     },
     "Any Decade" : {
+      "comment" : "No decade filter, as the value of the Decades row (feminine in French: « Toutes »)",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5508,6 +5517,7 @@
       }
     },
     "Arrange the music, pick a cover style, and come back to a mashup without waiting: its separated tracks are kept." : {
+      "comment" : "What's New: the reworked Mashup",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -5548,6 +5558,7 @@
       }
     },
     "Artist Channels" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -5693,16 +5704,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Demandez ce que vous voulez"
-          }
-        }
-      }
-    },
-    "Ask anything about your library, follow up, or make a playlist on a subject, even without a key." : {
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Posez n’importe quelle question sur votre bibliothèque, enchaînez, ou créez une playlist sur un thème, même sans clé."
           }
         }
       }
@@ -6089,6 +6090,7 @@
       }
     },
     "Better Programs" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -10061,6 +10063,7 @@
       }
     },
     "Games" : {
+      "comment" : "Welcome: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -10071,6 +10074,7 @@
       }
     },
     "Gathering the voice…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -10081,6 +10085,7 @@
       }
     },
     "Gathering the voice… %lld/%lld" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -10474,6 +10479,7 @@
       }
     },
     "Highlighted words are sung as is; the others are pieced together from syllables of other words." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -10756,6 +10762,7 @@
       }
     },
     "Import Your Videos" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -11270,6 +11277,7 @@
       }
     },
     "Keep a Song Out of Your Stats" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -12768,6 +12776,7 @@
       }
     },
     "Mashup, Reworked" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -12995,6 +13004,7 @@
       }
     },
     "min" : {
+      "comment" : "Minutes, under a number on the Program editor's time scale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13538,6 +13548,7 @@
       }
     },
     "Much Faster Video Loading" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13678,7 +13689,6 @@
       }
     },
     "Music Videos" : {
-      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13689,6 +13699,7 @@
       }
     },
     "Music videos start sooner, are found more often, and full screen carries on into the next song." : {
+      "comment" : "What's New: faster music videos",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13802,6 +13813,7 @@
 
     },
     "Needs a %@ key in AI Features." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -15174,6 +15186,7 @@
       }
     },
     "Off, it's the voice alone." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -17451,6 +17464,7 @@
       }
     },
     "Putting it together…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -17648,6 +17662,7 @@
       }
     },
     "Rearrange them from a program’s menu, and see when each step starts in the editor." : {
+      "comment" : "What's New: rearranging programs and the time scale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -19703,6 +19718,7 @@
       }
     },
     "Sing It" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -21007,6 +21023,7 @@
       }
     },
     "Synced Lyrics" : {
+      "comment" : "Welcome: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -21297,6 +21314,7 @@
       }
     },
     "The artist’s other albums in Cover Flow, right under an album’s songs." : {
+      "comment" : "What's New: the More by section on album pages",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -21330,6 +21348,7 @@
       }
     },
     "The best bits of %lld songs with synced lyrics." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -21842,6 +21861,7 @@
       }
     },
     "The voice alone needs the Sing Along model, in Settings." : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -22983,6 +23003,7 @@
       }
     },
     "Turn on Never Include in Stats in a song’s Info: its time still counts, nothing else does." : {
+      "comment" : "What's New: excluding a song from the stats",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -23103,6 +23124,7 @@
       }
     },
     "Undo" : {
+      "comment" : "What's New: a feature title",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -23662,6 +23684,7 @@
       }
     },
     "Voice" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -23823,6 +23846,7 @@
       }
     },
     "What should they sing?" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -24188,11 +24212,23 @@
       }
     },
     "With the Music" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avec la musique"
+          }
+        }
+      }
+    },
+    "Without a key, the Assistant runs on Apple Intelligence: ask anything about your library, follow up, or make a playlist on a subject." : {
+      "comment" : "What's New: the on-device Assistant",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sans clé, l’Assistant fonctionne avec Apple Intelligence : posez n’importe quelle question sur votre bibliothèque, enchaînez, ou créez une playlist sur un thème."
           }
         }
       }
