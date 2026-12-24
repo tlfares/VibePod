@@ -25,8 +25,8 @@ struct AutolistEditorView: View {
         let mix = libraryVM.mosaicArtwork(Playlist(name: "", songs: matchIDs))
         NavigationStack {
             Form {
-                if isNew, MashupLibrary.canMakePlaylist(in: libraryVM.libraryService) {
-                    mashupsSection
+                if isNew {
+                    ForEach(LabPlaylist.allCases.filter(libraryVM.libraryService.canMakeLabPlaylist), id: \.self) { labSection($0) }
                 }
 
                 Section {
@@ -38,13 +38,23 @@ struct AutolistEditorView: View {
                 Section {
                     Picker("Songs", selection: $rules.selection.animation(.smooth)) {
                         // The sound picks unlock once Stats has analyzed the library.
-                        ForEach(AutolistRules.Selection.allCases.filter { ($0.needsSoundAnalysis ? LibrarySoundAnalysis.isUnlocked : $0.needsWorkouts ? WorkoutListening.isEnabled : true) || $0 == rules.selection }) { selection in
+                        ForEach(AutolistRules.Selection.allCases.filter { ($0.needsSoundAnalysis ? LibrarySoundAnalysis.isUnlocked : $0.needsWorkouts ? WorkoutListening.isEnabled : $0.needsPastHistory ? AutolistRules.historyYears >= 1 : true) || $0 == rules.selection }) { selection in
                             Label(selection.title, systemImage: selection.symbol).tag(selection)
                         }
                     }
                     if rules.selection.usesPeriod {
                         Picker("Period", selection: $rules.period.animation(.smooth)) {
                             ForEach(AutolistRules.Period.allCases) { Text($0.title).tag($0) }
+                        }
+                    }
+                    if rules.selection == .throwback {
+                        Picker("Back", selection: $rules.yearsAgo.animation(.smooth)) {
+                            ForEach(1...max(1, AutolistRules.historyYears, rules.yearsAgo), id: \.self) { years in
+                                Text(years == 1 ? String(localized: "1 Year Ago") : String(localized: "\(years) Years Ago")).tag(years)
+                            }
+                        }
+                        Picker("Span", selection: $rules.pastSpan.animation(.smooth)) {
+                            ForEach(AutolistRules.PastSpan.allCases) { Text($0.title).tag($0) }
                         }
                     }
                     Picker("Maximum", selection: $rules.limit.animation(.smooth)) {
@@ -148,18 +158,18 @@ struct AutolistEditorView: View {
         }
     }
 
-    // MARK: Mashups
+    // MARK: The Lab's
 
-    /// The Mashups playlist, deleted: made again from here.
-    private var mashupsSection: some View {
-        let ids = libraryVM.songs.filter { $0.mashup != nil }.map(\.id)
+    /// The Mashups or Remixes playlist, deleted: made again from here.
+    private func labSection(_ lab: LabPlaylist) -> some View {
+        let ids = libraryVM.songs.filter(lab.keeps).map(\.id)
         return Section {
-            Button(action: makeMashupsPlaylist) {
+            Button { make(lab) } label: {
                 HStack(spacing: 14) {
-                    CoverPreview(source: libraryVM.mosaicArtwork(Playlist(name: "", songs: ids)), side: 48, cornerRadius: 8, placeholderSymbol: "waveform.and.mic")
+                    CoverPreview(source: libraryVM.mosaicArtwork(Playlist(name: "", songs: ids)), side: 48, cornerRadius: 8, placeholderSymbol: lab.symbol)
                     VStack(alignment: .leading, spacing: 2) {
                         // Not the button's tint: white, like the rows below.
-                        Text(verbatim: "Mashups")
+                        Text(verbatim: lab.name)
                             .foregroundStyle(Color.primary)
                         Text("\(ids.count) songs")
                             .font(.subheadline)
@@ -174,12 +184,15 @@ struct AutolistEditorView: View {
                 .contentShape(.rect)
             }
         } footer: {
-            Text("Makes the playlist of your mashups again. The ones you add from the Labo will go in it too.")
+            switch lab {
+            case .mashups: Text("Makes the playlist of your mashups again. The ones you add from the Lab will go in it too.")
+            case .remixes: Text("Makes the playlist of your remixes again. The ones you add from the Lab will go in it too.")
+            }
         }
     }
 
-    private func makeMashupsPlaylist() {
-        let playlist = MashupLibrary.makePlaylist(in: libraryVM.libraryService)
+    private func make(_ lab: LabPlaylist) {
+        let playlist = libraryVM.libraryService.createLabPlaylist(lab)
         dismiss()
         router.open(.playlist(playlist.id))
     }

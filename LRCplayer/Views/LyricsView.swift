@@ -17,6 +17,7 @@ struct LyricsView: View {
     @ObservedObject private var translator = LyricsTranslator.shared
     @State private var sharing: LyricsShareRequest?
     @State private var marking: LyricsMarkRequest?
+    @State private var breaking: LyricsLineBreakRequest?
 
     /// Over a full-screen video: always live, without the sing-along
     /// button.
@@ -54,6 +55,9 @@ struct LyricsView: View {
                     onShare: { line in sharing = LyricsShareRequest(line: line) },
                     onMark: { [playerVM] line in
                         marking = playerVM.rawLine(for: line).map { LyricsMarkRequest(line: $0) }
+                    },
+                    onBreak: { [playerVM] line in
+                        breaking = playerVM.rawLine(for: line).map { LyricsLineBreakRequest(line: $0) }
                     }
                 )
             } else if let lyrics = state.lyrics, lyrics.hasPlainText {
@@ -123,6 +127,9 @@ struct LyricsView: View {
         }
         .sheet(item: $marking) { request in
             LyricsMarkSheet(playerVM: playerVM, line: request.line)
+        }
+        .sheet(item: $breaking) { request in
+            LyricsLineBreakSheet(playerVM: playerVM, line: request.line)
         }
         .alert("Couldn't Generate Lyrics", isPresented: generationFailed) {
             Button("OK", role: .cancel) {}
@@ -492,6 +499,7 @@ private struct TimedLyricsUIKitView: UIViewRepresentable {
     let onReplaceAll: (LyricsReplacement) -> Void
     let onShare: (LyricsLine) -> Void
     let onMark: (LyricsLine) -> Void
+    let onBreak: (LyricsLine) -> Void
 
     func makeUIView(context: Context) -> TimedLyricsTableView {
         // Built while the phone turns, its table's default dark background
@@ -519,6 +527,7 @@ private struct TimedLyricsUIKitView: UIViewRepresentable {
         view.onReplaceAll = onReplaceAll
         view.onShare = onShare
         view.onMark = onMark
+        view.onBreak = onBreak
     }
 
 }
@@ -543,7 +552,8 @@ final class PlaybackDisplayLink {
     func start() {
         stop()
         let link = CADisplayLink(target: Target(self), selector: #selector(Target.tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = ThermalFrameRate.range
+        ThermalFrameRate.follow(link)
         link.add(to: .main, forMode: .common)
         self.link = link
         let player = MusicPlayerService.shared
@@ -603,7 +613,8 @@ private final class FrameClock {
     func start() {
         guard link == nil else { return }
         let link = CADisplayLink(target: Target(self), selector: #selector(Target.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = ThermalFrameRate.range
+        ThermalFrameRate.follow(link)
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -639,6 +650,7 @@ private final class TimedLyricsTableView: UIView, UITableViewDataSource, UITable
     var onReplaceAll: ((LyricsReplacement) -> Void)?
     var onShare: ((LyricsLine) -> Void)?
     var onMark: ((LyricsLine) -> Void)?
+    var onBreak: ((LyricsLine) -> Void)?
     private var autoScrollEnabled = true
     private var isLyricsVisible = false
     private var lastViewportHeight: CGFloat = 0
@@ -944,6 +956,8 @@ private final class TimedLyricsTableView: UIView, UITableViewDataSource, UITable
         }
 
         let currentLineChanged = self.currentLineID != currentLineID
+        // Just opened, the line sung known only now: there at once too.
+        let findsLine = self.currentLineID == nil && CACurrentMediaTime() - openedAt < 0.8
         self.currentLineID = currentLineID
         currentLineIndex = currentLineID.flatMap { id in lines.firstIndex(where: { $0.id == id }) }
         guard linesChanged || currentLineChanged else { return }
@@ -976,7 +990,7 @@ private final class TimedLyricsTableView: UIView, UITableViewDataSource, UITable
         }
 
         let now = CACurrentMediaTime()
-        if now - lastPlaybackScrollAt < 0.3 {
+        if now - lastPlaybackScrollAt < 0.3 || (findsLine && (currentLineIndex ?? 0) > 1) {
             scrollToCurrentLine(animated: false)
             return
         }
@@ -1032,6 +1046,7 @@ private final class TimedLyricsTableView: UIView, UITableViewDataSource, UITable
                 children.append(UIAction(title: String(localized: "Correct Line…"), image: UIImage(systemName: "pencil")) { _ in self?.askCorrection(for: line) })
             }
             if marks {
+                children.append(UIAction(title: String(localized: "Line Breaks…"), image: UIImage(systemName: "arrow.turn.down.left")) { _ in self?.onBreak?(line) })
                 children.append(UIAction(title: String(localized: "Song Start & Outro…"), image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { _ in self?.onMark?(line) })
             }
             return UIMenu(children: children)
@@ -1263,27 +1278,22 @@ private final class TimedLyricsTableView: UIView, UITableViewDataSource, UITable
                           ty: point.y - center.y - scale * (line.y - center.y))
     }
 
+    /// The lyrics open at the line being sung, at once: scrolled down from
+    /// the very top each time, a song well under way ran through all its lines.
     private func beginOpeningScroll() {
         pendingOpeningScroll = true
+        openedAt = CACurrentMediaTime()
+        scrollToCurrentLine(animated: false)
+        // Again once laid out: the rows' heights are only guessed before.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isLyricsVisible else { return }
-            self.tableView.layoutIfNeeded()
-            self.tableView.setContentOffset(
-                CGPoint(x: 0, y: -self.tableView.adjustedContentInset.top),
-                animated: false
-            )
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isLyricsVisible else { return }
-                self.pendingOpeningScroll = false
-                self.scrollToCurrentLine(
-                    animated: true,
-                    duration: 0.60,
-                    curve: .curveEaseOut,
-                    usesGentleDeceleration: true
-                )
-            }
+            self.pendingOpeningScroll = false
+            guard self.autoScrollEnabled else { return }
+            self.scrollToCurrentLine(animated: false)
         }
     }
+
+    private var openedAt: CFTimeInterval = 0
 
     private func updateVisibleCells(animated: Bool) {
         for indexPath in tableView.indexPathsForVisibleRows ?? [] {
@@ -2664,5 +2674,34 @@ struct LyricPreviewAnchor: UIViewRepresentable {
 
     func updateUIView(_ view: LyricPreviewAnchorView, context: Context) {
         view.text = text
+    }
+}
+
+
+/// The frame rate of what follows the music, lowered as the phone warms:
+/// smooth when it's cool, easier on it when it gets hot.
+@MainActor
+enum ThermalFrameRate {
+    static var range: CAFrameRateRange {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        case .fair: CAFrameRateRange(minimum: 60, maximum: 80, preferred: 80)
+        case .serious: CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        default: CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+        }
+    }
+
+    private static let links = NSHashTable<CADisplayLink>.weakObjects()
+    private static var observer: NSObjectProtocol?
+
+    /// Keeps the link's rate in step with the phone's temperature.
+    static func follow(_ link: CADisplayLink) {
+        links.add(link)
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for link in links.allObjects { link.preferredFrameRateRange = range }
+            }
+        }
     }
 }

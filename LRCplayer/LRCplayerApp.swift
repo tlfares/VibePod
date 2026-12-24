@@ -21,6 +21,9 @@ struct LRCplayerApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                #if DEBUG
+                .task { await AssistantBench.runIfAsked() }
+                #endif
         }
         .commands { VibePodCommands() }
     }

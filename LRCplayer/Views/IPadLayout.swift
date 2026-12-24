@@ -145,7 +145,7 @@ struct FloatingMiniPlayer: View {
                     .glassEffect(.regular.interactive(), in: Capsule())
                     .animation(.smooth(duration: 0.3), value: state.barWidth)
                     // Under the Now Playing card's own glass while it morphs.
-                    .opacity(morph.hidesFloatingGlass ? 0.02 : 1)
+                    .opacity(morph.hidesFloatingGlass ? 0 : 1)
             }
         }
             .modifier(PlayLaterDrop())

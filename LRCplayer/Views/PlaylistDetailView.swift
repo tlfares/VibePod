@@ -16,10 +16,12 @@ struct PlaylistDetailView: View {
     @State private var isRefreshing = false
     @State private var isSharing = false
     @State private var filterMode: PlaylistFilterMode
+    @State private var reasonsShown: Bool
 
     init(playlistID: UUID) {
         self.playlistID = playlistID
         _filterMode = State(initialValue: PlaylistFilterMode.mode(for: playlistID))
+        _reasonsShown = State(initialValue: PlaylistReasons.isShown(playlistID))
     }
 
     var body: some View {
@@ -111,6 +113,15 @@ struct PlaylistDetailView: View {
                             Image(systemName: "line.3.horizontal.decrease")
                         }
                         filterMenu
+                        if PlaylistReasons.has(playlist.id) {
+                            Toggle("Show Matching Lines", systemImage: "quote.opening", isOn: Binding(
+                                get: { reasonsShown },
+                                set: {
+                                    PlaylistReasons.setShown($0, for: playlist.id)
+                                    reasonsShown = $0
+                                }
+                            ))
+                        }
                         if playlist.importSource?.service == "spotify" {
                             Button("Refresh from Spotify", systemImage: "arrow.clockwise") {
                                 refresh(playlist)
@@ -367,6 +378,10 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
 
         fullScreenHeader.onPlay = play
         fullScreenHeader.onShuffle = shuffle
+        NotificationCenter.default.publisher(for: PlaylistReasons.didChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.tableView.reloadData() }
+            .store(in: &cancellables)
         playerVM.$shuffleMode.removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] mode in
@@ -507,7 +522,7 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
         }
     }
 
-    /// Manual playlists end with an "Add Songs" row; Autolists and Mashups fill themselves.
+    /// Manual playlists end with an "Add Songs" row; Autolists, Mashups and Remixes fill themselves.
     private var showsAddRow: Bool { !addRowHidden && playlist?.takesSongs == true }
     /// Hidden while reordering (not during a row's swipe).
     private var addRowHidden = false
@@ -545,6 +560,8 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
                 : String(localized: "Turn on Workouts in Exclusive Features to fill this playlist.")
         case .energetic, .calm, .upTempo:
             LibrarySoundAnalysis.isUnlocked ? String(localized: "No songs match these rules right now.") : String(localized: "Analyze your library in Stats to fill this playlist.")
+        case .throwback:
+            String(localized: "Your listening history has no plays from back then.")
         case .leastPlayed, .recentlyAdded, .neverPlayed, .random:
             String(localized: "No songs match these rules right now.")
         }
@@ -635,9 +652,16 @@ final class PlaylistDetailViewController: UITableViewController, SplitCollection
             isCurrent: isCurrent,
             isPlaying: isCurrent && playerVM.isPlaying,
             lyricsBadge: LyricsBadge.image(for: song.lyricsKind),
-            tint: .contentTint(from: accentColor)
+            tint: .contentTint(from: accentColor),
+            reason: PlaylistReasons.line(for: song.id, in: playlist?.id)
         )
         cell.backgroundColor = rowColor
+    }
+
+    override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard let song = songs[safe: indexPath.row],
+              PlaylistReasons.line(for: song.id, in: playlist?.id) != nil else { return 60 }
+        return 76
     }
 
     /// Split, the list starts on the artwork's blurred side: it lets it show

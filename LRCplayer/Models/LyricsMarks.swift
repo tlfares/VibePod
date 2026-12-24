@@ -80,6 +80,22 @@ struct LyricsMarks: Codable, Equatable, Sendable {
         if marks != before { save(marks, for: songID) }
     }
 
+    /// Lines cut or joined by hand: a mark stays on its word.
+    static func linesBroken(from old: LRCLyrics, into rows: [LyricsLineBreak.Row], new: LRCLyrics, for songID: UUID) {
+        var marks = load(for: songID)
+        guard !marks.isEmpty else { return }
+        let before = marks
+        for keyPath in [\LyricsMarks.start, \LyricsMarks.outro] {
+            guard let mark = marks[keyPath: keyPath], let line = before.lineIndex(of: mark, in: old) else { continue }
+            let count = LyricWords.ranges(in: old.lines[line].text).count
+            let word = LyricsLineBreak.Word(line: line, word: min(max(mark.word, 0), max(count - 1, 0)))
+            guard let row = rows.firstIndex(where: { $0.words.contains(word) }), new.lines.indices.contains(row),
+                  let position = rows[row].words.firstIndex(of: word) else { continue }
+            marks[keyPath: keyPath] = Mark(lineTime: new.lines[row].time, lineText: new.lines[row].text, word: position)
+        }
+        if marks != before { save(marks, for: songID) }
+    }
+
     /// The stored file as is, for iCloud Sync.
     static func rawData(for songID: UUID) -> Data? {
         try? Data(contentsOf: url(for: songID))

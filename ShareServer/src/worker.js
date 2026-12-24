@@ -8,6 +8,7 @@ const LIMITS = {
   tracks: 2000,
   payloadBytes: 1_000_000,
   coverBytes: 700_000,
+  trackCoverBytes: 200_000,
   createsPerHour: 30,
 };
 
@@ -39,6 +40,11 @@ async function route(request, env, ctx) {
 
   if (path === "/") return html(landingPage(lang(request)), 200);
 
+  // Proves to Discord that this domain is ours (a pages.dev address has no DNS of its own).
+  if (path === "/.well-known/discord") {
+    return new Response("dh=c24903a447b370e7c589bb39c5419a4dec279c74", { headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
+
   let m;
   if ((m = path.match(/^\/p\/([A-Za-z0-9-]{3,40})$/)) && (method === "GET" || method === "HEAD")) {
     return sharePage(request, env, ctx, m[1]);
@@ -46,7 +52,8 @@ async function route(request, env, ctx) {
   if ((m = path.match(/^\/c\/([A-Za-z0-9-]{3,40})(?:\.jpg)?$/)) && method === "GET") {
     return coverImage(env, m[1]);
   }
-  if ((m = path.match(/^\/go\/(spotify|apple|deezer|tidal|youtube)$/)) && method === "GET") {
+  if ((m = path.match(/^\/t\/([0-9a-f]{64})\.jpg$/)) && method === "GET") return trackCover(env, m[1]);
+  if ((m = path.match(/^\/go\/(spotify|apple|deezer|tidal|youtube|bandcamp)$/)) && method === "GET") {
     return goToPlatform(request, env, m[1], url.searchParams);
   }
   if (path === "/api/preview" && method === "GET") return preview(url.searchParams, request);
@@ -62,6 +69,9 @@ async function route(request, env, ctx) {
   }
   if ((m = path.match(/^\/api\/shares\/([A-Za-z0-9-]{3,40})\/owner$/)) && method === "GET") {
     return ownerInfo(request, env, m[1]);
+  }
+  if ((m = path.match(/^\/api\/shares\/([A-Za-z0-9-]{3,40})\/covers\/([0-9a-f]{64})$/)) && method === "PUT") {
+    return putTrackCover(request, env, m[1], m[2]);
   }
   if ((m = path.match(/^\/api\/shares\/([A-Za-z0-9-]{3,40})\/byline$/)) && method === "PUT") {
     return setByline(request, env, m[1]);
@@ -114,7 +124,8 @@ async function createShare(request, env) {
   await env.DB.prepare(
     "INSERT INTO shares (slug, owner_hash, payload, cover, cover_version, views, created_at, updated_at, ip_hash) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)"
   ).bind(slug, await sha256(token), JSON.stringify(payload), cover || null, cover ? now : 0, now, now, ipHash).run();
-  return json(shareResponse(request, slug, payload, now, cover ? now : 0), 201);
+  const missingCovers = await syncTrackCovers(env, await sha256(token), payload);
+  return json({ ...shareResponse(request, slug, payload, now, cover ? now : 0), missingCovers }, 201);
 }
 
 async function updateShare(request, env, slug) {
@@ -134,7 +145,8 @@ async function updateShare(request, env, slug) {
     await env.DB.prepare("UPDATE shares SET payload = ?, updated_at = ? WHERE slug = ?").bind(JSON.stringify(payload), now, row.slug).run();
   }
   const fresh = await env.DB.prepare("SELECT cover_version FROM shares WHERE slug = ?").bind(row.slug).first();
-  return json(shareResponse(request, row.slug, payload, now, fresh ? fresh.cover_version : 0));
+  const missingCovers = await syncTrackCovers(env, row.owner_hash, payload);
+  return json({ ...shareResponse(request, row.slug, payload, now, fresh ? fresh.cover_version : 0), missingCovers });
 }
 
 async function renameShare(request, env, slug) {
@@ -179,8 +191,54 @@ async function deleteShare(request, env, slug) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM shares WHERE slug = ?").bind(row.slug),
     env.DB.prepare("DELETE FROM aliases WHERE slug = ?").bind(row.slug),
+    env.DB.prepare("DELETE FROM track_covers WHERE owner_hash = ?").bind(row.owner_hash),
   ]);
   return json({ deleted: true });
+}
+
+// MARK: - Song covers sent by the app
+
+// A song's cover is Spotify's unless its owner picked another: the app then
+// sends the picture, named by its SHA-256 ("u:<hash>" in the payload).
+function sentCovers(payload) {
+  return new Set((payload.tracks || []).map((t) => t.c || "").filter((c) => c.startsWith("u:")).map((c) => c.slice(2)));
+}
+
+// Drops the pictures the page no longer shows; returns those still to send.
+async function syncTrackCovers(env, ownerHash, payload) {
+  const wanted = sentCovers(payload);
+  const { results } = await env.DB.prepare("SELECT hash FROM track_covers WHERE owner_hash = ?").bind(ownerHash).all();
+  const stale = results.filter((r) => !wanted.has(r.hash));
+  if (stale.length) {
+    await env.DB.batch(stale.map((r) => env.DB.prepare("DELETE FROM track_covers WHERE owner_hash = ? AND hash = ?").bind(ownerHash, r.hash)));
+  }
+  for (const r of results) wanted.delete(r.hash);
+  return [...wanted];
+}
+
+async function putTrackCover(request, env, slug, hash) {
+  const row = await ownedRow(request, env, slug);
+  if (row instanceof Response) return row;
+  if (Number(request.headers.get("content-length") || 0) > LIMITS.trackCoverBytes) return json({ error: "cover" }, 413);
+  // Only what this page shows.
+  const share = await env.DB.prepare("SELECT payload FROM shares WHERE slug = ?").bind(row.slug).first();
+  if (!share || !sentCovers(JSON.parse(share.payload)).has(hash)) return json({ error: "invalid" }, 400);
+  const data = await request.arrayBuffer();
+  const bytes = new Uint8Array(data);
+  if (bytes.length > LIMITS.trackCoverBytes) return json({ error: "cover" }, 413);
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return json({ error: "invalid" }, 400);
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (digest !== hash) return json({ error: "invalid" }, 400);
+  await env.DB.prepare("INSERT OR REPLACE INTO track_covers (owner_hash, hash, data) VALUES (?, ?, ?)").bind(row.owner_hash, hash, bytes).run();
+  return json({ saved: true });
+}
+
+async function trackCover(env, hash) {
+  const row = await env.DB.prepare("SELECT data FROM track_covers WHERE hash = ? LIMIT 1").bind(hash).first();
+  if (!row) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  return new Response(new Uint8Array(row.data), {
+    headers: { "content-type": "image/jpeg", "x-content-type-options": "nosniff", "cache-control": "public, max-age=604800", ...cors() },
+  });
 }
 
 async function ownerInfo(request, env, slug) {
@@ -260,6 +318,7 @@ function sanitizePayload(input) {
     if (out.s && spotifyArtist) out.sa = spotifyArtist;
     if (typeof track.ap === "string" && /^[0-9]{1,15}$/.test(track.ap)) out.ap = track.ap;
     if (typeof track.c === "string" && /^https:\/\/i\.scdn\.co\/image\/[A-Za-z0-9]{20,64}$/.test(track.c)) out.c = track.c;
+    else if (typeof track.c === "string" && /^u:[0-9a-f]{64}$/.test(track.c)) out.c = track.c;
     return out;
   }).filter(Boolean);
   const payload = {
@@ -348,6 +407,10 @@ async function goToPlatform(request, env, platform, params) {
       return redirect(track.apple ? `https://music.apple.com/${country(request)}/song/${track.apple}` : `https://music.apple.com/search?term=${q}`);
     case "tidal":
       return redirect(`https://tidal.com/search?q=${q}`);
+    case "bandcamp": {
+      const bandcamp = await resolveBandcamp(track);
+      return redirect(bandcamp || `https://bandcamp.com/search?q=${q}&item_type=t`);
+    }
     case "youtube": {
       const youtube = await resolveYouTube(track, env);
       return redirect(youtube ? `https://music.youtube.com/watch?v=${youtube}` : `https://music.youtube.com/search?q=${q}`);
@@ -360,13 +423,39 @@ async function goToPlatform(request, env, platform, params) {
 async function links(env, params) {
   const track = trackParams(params);
   if (!track) return json({ error: "Missing title" }, 400);
-  const [deezer, youtube] = await Promise.all([resolveDeezer(track), resolveYouTube(track, env)]);
+  const [deezer, youtube, bandcamp] = await Promise.all([resolveDeezer(track), resolveYouTube(track, env), resolveBandcamp(track)]);
   return json({
     deezer: deezer ? `https://www.deezer.com/track/${deezer.id}` : null,
     youtube: youtube ? `https://music.youtube.com/watch?v=${youtube}` : null,
+    bandcamp,
   }, 200, {
     "cache-control": "public, max-age=86400",
   });
+}
+
+// Bandcamp, rare for most songs: only the same title by the same artist
+// counts, and the page offers it only then. A week in the cache.
+async function resolveBandcamp(track) {
+  const key = `bandcamp2/${normalize(track.title)}|${normalize(track.artist)}|${normalize(track.spotifyArtist)}|${normalize(track.album)}`;
+  const found = await cachedJSON(key, 604800, async () => {
+    const response = await fetch("https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic", {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": BROWSER_AGENT },
+      body: JSON.stringify({ search_text: `${track.title} ${track.spotifyArtist || track.artist}`.trim(), search_filter: "t", full_page: false, fan_id: null }),
+    });
+    if (!response.ok) throw new Error(`bandcamp ${response.status}`);
+    const data = await response.json();
+    const title = normalize(track.title);
+    const artists = [track.artist, track.spotifyArtist].filter(Boolean).map(normalize);
+    const hits = ((data.auto && data.auto.results) || []).filter((r) =>
+      r.type === "t" && normalize(r.name || "") === title && artists.includes(normalize(r.band_name || ""))
+      && /^https:\/\/[a-z0-9-]+\.bandcamp\.com\/track\/[A-Za-z0-9-]+$/.test(r.item_url_path || ""));
+    // The same song may be on several albums: the listener's comes first.
+    const album = normalize(track.album);
+    const hit = (album && hits.find((r) => normalize(r.album_name || "") === album)) || hits[0];
+    return { url: hit ? hit.item_url_path : null };
+  });
+  return found ? found.url : null;
 }
 
 function trackParams(params) {
@@ -378,6 +467,7 @@ function trackParams(params) {
     artist: (params.get("a") || "").slice(0, 300).trim(),
     // The name the song is released under on Spotify, when it differs.
     spotifyArtist: (params.get("sa") || "").slice(0, 300).trim(),
+    album: (params.get("al") || "").slice(0, 300).trim(),
     duration: Number(params.get("d")) || 0,
     spotify: spotify && /^[A-Za-z0-9]{22}$/.test(spotify) ? spotify : null,
     apple: /^[0-9]{1,15}$/.test(params.get("ap") || "") ? params.get("ap") : null,
@@ -610,10 +700,12 @@ const STRINGS = {
     previous: "Précédent",
     sharedFrom: (link) => `Partagée depuis ${link}`,
     tryBeta: "Essayer la bêta sur TestFlight",
+    exploreFeatures: "Découvrir les fonctionnalités",
     notFoundTitle: "Lien introuvable",
     notFoundText: "Cette playlist n’existe pas ou n’est plus partagée.",
     landingTitle: "VibePod",
-    landingText: "Lecteur de musique locale ou selfhost apportant les fonctionnalités des plateformes de streaming.",
+    landingText: "Lecteur de musique locale ou selfhost, avec les fonctionnalités des plateformes de streaming.",
+    landingMeta: "iPhone, iPad et Mac · Gratuit, sans compte ni publicité",
     locale: "fr-FR",
   },
   en: {
@@ -634,10 +726,12 @@ const STRINGS = {
     previous: "Previous",
     sharedFrom: (link) => `Shared from ${link}`,
     tryBeta: "Try the beta on TestFlight",
+    exploreFeatures: "Explore the Features",
     notFoundTitle: "Link not found",
     notFoundText: "This playlist doesn’t exist or is no longer shared.",
     landingTitle: "VibePod",
-    landingText: "A local or self-hosted music player that brings the features of streaming platforms.",
+    landingText: "Player for your local or self-hosted music, with the features of streaming platforms.",
+    landingMeta: "iPhone, iPad and Mac · Free, no account, no ads",
     locale: "en-US",
   },
 };
@@ -675,7 +769,7 @@ function formatDuration(s, totalMS) {
 // the shuffle toggle on the fade; then the songs on the page color.
 function playlistPage(request, l, origin, slug, payload, updatedAt, coverVersion) {
   const s = STRINGS[l];
-  const tracks = payload.tracks || [];
+  const tracks = (payload.tracks || []).map((t) => (t.c && t.c.startsWith("u:") ? { ...t, c: `/t/${t.c.slice(2)}.jpg` } : t));
   const total = tracks.reduce((sum, t) => sum + (t.d || 0), 0);
   const coverURL = coverVersion ? `/c/${slug}.jpg?v=${coverVersion}` : (tracks.find((t) => t.c) || {}).c || "";
   const absoluteCover = coverURL.startsWith("/") ? origin + coverURL : coverURL;
@@ -789,11 +883,17 @@ function hsbToRGB(h, s, v) {
 
 function landingPage(l) {
   const s = STRINGS[l];
+  // The app icon's own Cover Flow, unfolded around it.
+  const sleeves = [-3, -2, -1, 1, 2, 3].map((n) => `<i class="sleeve c${n + 3}" style="--n:${n};--d:${Math.abs(n)};--s:${Math.sign(n)}"></i>`).join("");
   return simplePage(l, s.landingTitle, `
-    <img class="app-icon" src="/icon.png" alt="" width="112" height="112">
+    <div class="flow" aria-hidden="true">${sleeves}<img src="/icon.png" alt=""></div>
     <h1>VibePod</h1>
     <p>${esc(s.landingText)}</p>
-    <a class="glass button" href="${TESTFLIGHT}">${esc(s.tryBeta)}</a>`);
+    <div class="actions">
+      <a class="button primary" href="${TESTFLIGHT}">${esc(s.tryBeta)}</a>
+      <a class="glass button" href="https://tlfares.pages.dev/vibepod">${esc(s.exploreFeatures)}</a>
+    </div>
+    <small>${esc(s.landingMeta)}</small>`, { className: "landing", theme: "#0a0a0b", description: s.landingText });
 }
 
 function notFoundPage(l) {
@@ -805,19 +905,20 @@ function notFoundPage(l) {
     <a class="glass button" href="/">VibePod</a>`);
 }
 
-function simplePage(l, title, body) {
+function simplePage(l, title, body, { className = "", theme = "#292929", description = "" } = {}) {
   return `<!doctype html>
 <html lang="${l}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)}</title>
-<meta name="theme-color" content="#292929">
+${description ? `<meta name="description" content="${esc(description)}">` : ""}
+<meta name="theme-color" content="${theme}">
 <link rel="icon" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>${PAGE_CSS}</style>
 </head>
-<body class="simple"><main class="center">${body}</main></body>
+<body class="simple ${className}"><main class="center">${body}</main></body>
 </html>`;
 }
 
@@ -883,7 +984,7 @@ h1{margin:0;font-size:28px;line-height:34px;font-weight:700;display:-webkit-box;
 .shuffle.on:active{background:#fff}
 
 .songs{position:relative;padding-bottom:calc(112px + env(safe-area-inset-bottom))}
-.description{max-width:640px;margin:0 auto;padding:0 24px 14px;text-align:center;font-size:15px;line-height:20px;color:rgba(255,255,255,.7);white-space:pre-line;overflow-wrap:anywhere}
+.description{max-width:640px;margin:0 auto;padding:0 24px 14px;text-align:left;font-size:15px;line-height:20px;color:rgba(255,255,255,.7);white-space:pre-line;overflow-wrap:anywhere}
 .list{list-style:none;margin:0;padding:0}
 .row{position:relative;display:flex;align-items:stretch}
 .row::after{content:"";position:absolute;left:76px;right:20px;bottom:0;border-bottom:.5px solid rgba(255,255,255,.14);pointer-events:none}
@@ -965,7 +1066,36 @@ footer a{color:rgba(255,255,255,.85);font-weight:600;text-decoration:none}
 .simple h1{-webkit-line-clamp:unset}
 .simple p{max-width:420px;margin:8px 0 24px;font-size:17px;line-height:23px;color:rgba(255,255,255,.7)}
 .app-icon{margin-bottom:18px;border-radius:22.5%;box-shadow:0 12px 36px rgba(0,0,0,.35)}
-.button{display:inline-flex;align-items:center;height:48px;padding:0 24px;border-radius:24px;text-decoration:none;font-size:17px;font-weight:600}
+.button{display:inline-flex;justify-content:center;min-width:260px;margin:6px 0;align-items:center;height:48px;padding:0 24px;border-radius:24px;text-decoration:none;font-size:17px;font-weight:600}
+
+html:has(.landing){background:#0a0a0b}
+.landing{background:#0a0a0b}
+.landing .center{position:relative;isolation:isolate;overflow:hidden;min-height:100svh;padding:32px 24px calc(32px + env(safe-area-inset-bottom))}
+.landing .center::before{content:"";position:absolute;z-index:-1;left:50%;top:50%;width:min(1100px,190vw);height:760px;transform:translate(-50%,-72%);background:radial-gradient(closest-side,rgba(255,45,85,.26),rgba(255,45,85,.09) 48%,transparent);pointer-events:none}
+.flow{--w:clamp(116px,34vw,168px);position:relative;width:var(--w);height:var(--w);margin-bottom:52px;perspective:900px}
+.flow img,.sleeve{position:absolute;inset:0;width:100%;height:100%}
+.flow img{z-index:9;border-radius:22.5%;box-shadow:0 18px 50px rgba(255,45,85,.42),0 4px 16px rgba(0,0,0,.5);animation:rise .7s cubic-bezier(.2,.9,.3,1) backwards}
+.sleeve{--x:calc(var(--s)*(34% + var(--d)*34%));z-index:calc(8 - var(--d));border-radius:12px;box-shadow:0 14px 34px rgba(0,0,0,.55);filter:brightness(calc(1.05 - var(--d)*.2));transform:translateX(var(--x)) rotateY(calc(var(--s)*-52deg)) scale(calc(.94 - var(--d)*.05));animation:unfold 1s calc(.15s + var(--d)*.07s) cubic-bezier(.2,.9,.25,1) backwards}
+.sleeve::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.c0{background:radial-gradient(circle at 50% 118%,#ffd9a0 0 34%,transparent 34.5%),linear-gradient(#3b2a7a,#c4527e)}
+.c1{background:repeating-linear-gradient(135deg,#0d5c63 0 12px,#12808a 12px 24px)}
+.c2{background:radial-gradient(circle,#0b1a3a 0 9%,#ffb199 9.5% 24%,#ff5d5d 24.5% 42%,transparent 42.5%),#17346e}
+.c4{background:radial-gradient(circle at 30% 34%,#ffe9c9 0 17%,transparent 17.5%),linear-gradient(160deg,#f08a4b 0 58%,#a63a50 58.5%)}
+.c5{background:conic-gradient(from 45deg,#5a3fc0,#9d7bff,#5a3fc0,#9d7bff,#5a3fc0)}
+.c6{background:linear-gradient(90deg,#1f6f54 0 33%,#e8d9a8 33% 66%,#d2553f 66%)}
+@keyframes unfold{from{opacity:0;transform:translateX(0) rotateY(0) scale(.7)}}
+@keyframes rise{from{opacity:0;transform:scale(.8)}}
+.landing h1{margin:0;font-size:clamp(46px,13vw,68px);line-height:1.05;font-weight:700;letter-spacing:-.035em}
+.landing p{max-width:460px;margin:14px 0 30px;font-size:clamp(17px,4.6vw,20px);line-height:1.42;color:rgba(255,255,255,.72);text-wrap:balance}
+.actions{display:grid;gap:12px;width:min(100%,320px)}
+.actions .button{min-width:0;margin:0;height:52px;border-radius:26px;padding:0 20px}
+.primary{background:#e0213f;box-shadow:0 8px 28px rgba(255,45,85,.32);transition:transform .4s cubic-bezier(.3,1.7,.5,1),background-color .2s ease}
+.actions .button:active{transform:scale(.97)}
+.actions .button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+@media (hover:hover){.primary:hover{background:#ee2f4d}.actions .glass:hover{background:rgba(255,255,255,.17)}}
+.landing small{margin-top:24px;font-size:14px;line-height:19px;color:rgba(255,255,255,.58);text-wrap:balance}
+@media (min-width:700px){.actions{grid-template-columns:1fr 1fr;width:auto}.actions .button{padding:0 26px;white-space:nowrap}}
+@media (max-height:620px){.flow{--w:96px;margin-bottom:28px}.landing p{margin:10px 0 20px}.landing small{margin-top:16px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 `;
 
@@ -999,7 +1129,7 @@ function layout(){
 function edge(){root.classList.toggle('scrolled',root.classList.contains('split')?scrollY>0:scrollY>artwork.offsetHeight-116)}
 layout();addEventListener('resize',layout);addEventListener('scroll',edge,{passive:true});
 
-function q(t){var p=new URLSearchParams({t:t.t,a:t.a||''});if(t.d)p.set('d',String(Math.round(t.d/1000)));if(t.s)p.set('s',t.s);if(t.sa)p.set('sa',t.sa);if(t.ap)p.set('ap',t.ap);return p.toString()}
+function q(t){var p=new URLSearchParams({t:t.t,a:t.a||''});if(t.d)p.set('d',String(Math.round(t.d/1000)));if(t.s)p.set('s',t.s);if(t.sa)p.set('sa',t.sa);if(t.al)p.set('al',t.al);if(t.ap)p.set('ap',t.ap);return p.toString()}
 function art(t){return t.c||D.cover||'/icon.png'}
 function mix(list){for(var i=list.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),k=list[i];list[i]=list[j];list[j]=k}return list}
 function all(){return T.map(function(_,i){return i})}
@@ -1074,7 +1204,7 @@ function appleURL(t){return t.ap?'https://music.apple.com/'+D.country+'/song/'+t
 function direct(i){var t=T[i];if(!finding[i])finding[i]=Promise.all([
     fetch('/api/links?'+q(t)).then(function(r){return r.ok?r.json():{}}).catch(function(){return{}}),
     t.ap?null:itunes(i)])
-  .then(function(x){return found[i]={spotify:t.s?'https://open.spotify.com/track/'+t.s:null,apple:appleURL(t)||x[1]&&x[1].url||null,deezer:x[0].deezer||null,youtube:x[0].youtube||null}});return finding[i]}
+  .then(function(x){return found[i]={spotify:t.s?'https://open.spotify.com/track/'+t.s:null,apple:appleURL(t)||x[1]&&x[1].url||null,deezer:x[0].deezer||null,youtube:x[0].youtube||null,bandcamp:x[0].bandcamp||null}});return finding[i]}
 // A discreet check marks the services that open the song itself.
 function setLink(a,p,url){a.classList.toggle('direct',!!url);
   if(url){a.href=url;a.removeAttribute('aria-label')}else a.setAttribute('aria-label',S.searchOn.replace('{p}',p[1]))}
@@ -1090,7 +1220,11 @@ function openMenu(i,anchor){
     if(known)setLink(a,p,known[p[0]]);
     else if(p[0]==='spotify')setLink(a,p,t.s?'https://open.spotify.com/track/'+t.s:null);
     else if(p[0]==='apple'&&t.ap)setLink(a,p,appleURL(t))});
-  if(!known)direct(i).then(function(l){if(menu.dataset.i!==String(i))return;S.platforms.forEach(function(p,k){setLink(links[k],p,l[p[0]])})});
+  // Bandcamp only when the song itself is there: a search would rarely find it.
+  function addBandcamp(url){if(!url||menu.querySelector('.bandcamp'))return;var a=document.createElement('a'),ic=document.createElement('span'),ok=document.createElement('span');a.className='bandcamp direct';a.href=url;a.target='_blank';a.rel='noopener';a.setAttribute('role','menuitem');
+    ic.className='ic';ic.innerHTML=ARROW;ok.className='ok';ok.innerHTML=CHECK;a.appendChild(ic);a.appendChild(document.createTextNode('Bandcamp'));a.appendChild(ok);menu.appendChild(a)}
+  if(known)addBandcamp(known.bandcamp);
+  if(!known)direct(i).then(function(l){if(menu.dataset.i!==String(i))return;S.platforms.forEach(function(p,k){setLink(links[k],p,l[p[0]])});addBandcamp(l.bandcamp)});
   menu.classList.remove('up');menu.hidden=false;menu.style.animation='none';
   var r=anchor.getBoundingClientRect(),w=menu.offsetWidth,h=menu.offsetHeight,top=r.bottom+2,limit=player.hidden?innerHeight-12:player.getBoundingClientRect().top-8;
   if(top+h>limit){top=Math.max(12,r.top-h-2);menu.classList.add('up')}

@@ -112,6 +112,84 @@ enum SyncValue {
     }
 }
 
+/// How two versions of a playlist become one. Works on the JSON itself, so a
+/// newer version's fields come along.
+enum PlaylistMerge {
+    typealias Object = [String: Any]
+
+    static func object(_ data: Data) -> Object? {
+        (try? JSONSerialization.jsonObject(with: data)) as? Object
+    }
+
+    static func data(_ object: Object) -> Data? {
+        try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    private static func date(_ object: Object) -> Double {
+        (object["modifiedAt"] as? NSNumber)?.doubleValue ?? 0
+    }
+
+    private static func same(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (l?, r?): NSArray(object: l).isEqual(NSArray(object: r))
+        default: false
+        }
+    }
+
+    /// An Autolist named by the app, in the language of each device.
+    static func isNamedByApp(_ object: Object) -> Bool {
+        guard let rules = object["autolist"] as? Object else { return false }
+        return (rules["customName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// What this device holds against what was last agreed on (`known`).
+    /// Every edit moves `modifiedAt` forward, so a copy dated before `known`
+    /// is an old one (the app was stopped before it saved), never an edit;
+    /// and with the same date, its name wasn't changed by anyone.
+    static func settled(mine: Data, known: Data) -> Data {
+        guard var own = object(mine), let agreed = object(known) else { return mine }
+        if date(own) < date(agreed) { return known }
+        let untouched = date(own) == date(agreed)
+        if untouched || (isNamedByApp(own) && isNamedByApp(agreed)) { own["name"] = agreed["name"] }
+        if untouched {
+            own["description"] = agreed["description"]
+            own["cover"] = agreed["cover"]
+        }
+        return same(own, object(mine)) ? mine : data(own) ?? mine
+    }
+
+    /// Both sides changed since `base`: each keeps what it alone changed; for
+    /// what both did, the latest edit wins, and songs added on either stay.
+    static func merged(local: Data, remote: Data, base: Data) -> Data? {
+        guard let mine = object(local), let theirs = object(remote), let old = object(base) else { return nil }
+        let mineIsLatest = date(mine) >= date(theirs)
+        var result: Object = [:]
+        for key in Set(mine.keys).union(theirs.keys).union(old.keys) {
+            let l = mine[key], r = theirs[key], b = old[key]
+            if same(l, r) || same(r, b) {
+                result[key] = l
+            } else if same(l, b) {
+                result[key] = r
+            } else if key == "songs" || key == "manualSongOrder", let l = l as? [String], let r = r as? [String] {
+                result[key] = songs(latest: mineIsLatest ? l : r, other: mineIsLatest ? r : l, base: b as? [String] ?? [])
+            } else {
+                result[key] = mineIsLatest ? l : r
+            }
+        }
+        result["modifiedAt"] = mineIsLatest ? mine["modifiedAt"] : theirs["modifiedAt"]
+        if same(result, theirs) { return remote }
+        if same(result, mine) { return local }
+        return data(result)
+    }
+
+    private static func songs(latest: [String], other: [String], base: [String]) -> [String] {
+        let before = Set(base), kept = Set(other), shown = Set(latest)
+        let removed = before.subtracting(kept)
+        return latest.filter { !removed.contains($0) } + other.filter { !before.contains($0) && !shown.contains($0) }
+    }
+}
+
 /// One kind of synced data. Documents are named `prefix.something`.
 @MainActor
 protocol SyncDomain: AnyObject {
@@ -130,6 +208,11 @@ protocol SyncDomain: AnyObject {
     /// Both sides changed the part: their merge, or nil when the latest
     /// change wins.
     func merge(section: String, local: Data, remote: Data) -> Data?
+    /// The same, knowing what both sides started from.
+    func merge(section: String, local: Data, remote: Data, base: Data) -> Data?
+    /// Songs that had a stand-in ID here now have a real one. False when the
+    /// domain leaves it to its documents as last synced.
+    func replaceSongIDs(_ replacements: [UUID: UUID]) -> Bool
     /// False for a part this version doesn't know (a newer one wrote it):
     /// its snapshot leaves it out, which doesn't mean it was deleted.
     func knows(section: String) -> Bool
@@ -144,6 +227,8 @@ extension SyncDomain {
     var propagatesDeletion: Bool { true }
     func remove(_ name: String) {}
     func merge(section: String, local: Data, remote: Data) -> Data? { nil }
+    func merge(section: String, local: Data, remote: Data, base: Data) -> Data? { nil }
+    func replaceSongIDs(_ replacements: [UUID: UUID]) -> Bool { false }
     func knows(section: String) -> Bool { true }
     func carryingForward(section: String, snapshot: Data, known: Data) -> Data { snapshot }
     func beginApplying() {}
@@ -484,6 +569,9 @@ final class CloudSync: ObservableObject {
         var applied = false
         /// Hash of the document as iCloud has it.
         var serverHash: String?
+        /// The document as iCloud last had it, for the kinds merged field by
+        /// field: what both devices started from.
+        var server: SyncDoc?
     }
 
     private var entries: [String: Entry] = [:]
@@ -1024,7 +1112,7 @@ final class CloudSync: ObservableObject {
 
         var theirs = (first || snapshot == nil) ? base : SyncDoc()
         if let incoming { theirs = merge(theirs, incoming, domain: domain) }
-        let merged = merge(mine, theirs, domain: domain)
+        let merged = merge(mine, theirs, domain: domain, base: first || incoming == nil ? nil : entry.server)
 
         var toApply: [String: Data] = [:]
         for (section, value) in merged.sections where section != "ident" {
@@ -1050,21 +1138,29 @@ final class CloudSync: ObservableObject {
         }
     }
 
-    private func merge(_ local: SyncDoc, _ remote: SyncDoc, domain: SyncDomain?) -> SyncDoc {
+    private func merge(_ local: SyncDoc, _ remote: SyncDoc, domain: SyncDomain?, base: SyncDoc? = nil) -> SyncDoc {
         var result = local
         for (section, theirs) in remote.sections {
             guard let ours = local.sections[section] else {
                 result.sections[section] = theirs
                 continue
             }
-            result.sections[section] = resolve(section, ours, theirs, domain: domain)
+            result.sections[section] = resolve(section, ours, theirs, domain: domain, base: base?.sections[section]?.data)
         }
         return result
     }
 
-    private func resolve(_ section: String, _ ours: SyncSection, _ theirs: SyncSection, domain: SyncDomain?) -> SyncSection {
+    private func resolve(_ section: String, _ ours: SyncSection, _ theirs: SyncSection, domain: SyncDomain?, base: Data? = nil) -> SyncSection {
         if ours.data == theirs.data {
             return theirs.modified >= ours.modified ? theirs : ours
+        }
+        if let base, base != SyncValue.null, ours.data != SyncValue.null, theirs.data != SyncValue.null,
+           let merged = domain?.merge(section: section, local: ours.data, remote: theirs.data, base: base) {
+            if merged == theirs.data { return theirs }
+            // Dated after both, so every device takes it.
+            let latest = max(ours.modified, theirs.modified)
+            if merged == ours.data, ours.modified > theirs.modified { return ours }
+            return SyncSection(data: merged, modified: max(Date(), latest.addingTimeInterval(0.001)), author: deviceID)
         }
         if ours.data != SyncValue.null, theirs.data != SyncValue.null,
            let merged = domain?.merge(section: section, local: ours.data, remote: theirs.data) {
@@ -1084,9 +1180,12 @@ final class CloudSync: ObservableObject {
         ListeningStatsService.shared.replaceSongIDs(replacements)
         ImportedHistory.shared.replaceSongIDs(replacements)
         let tokens = resolved.keys.map { SyncSongKeys.tokenPrefix + $0 }
+        // In place where possible: a document as last synced would undo an
+        // edit made here since.
+        let settled = Set(domains.filter { $0.value.replaceSongIDs(replacements) }.keys)
         for (name, entry) in entries where entry.applied {
             let prefix = prefix(of: name)
-            guard prefix != "song", prefix != "history", prefix != "import", let domain = domains[prefix] else { continue }
+            guard prefix != "song", prefix != "history", prefix != "import", !settled.contains(prefix), let domain = domains[prefix] else { continue }
             let sections = entry.doc.sections.filter { section in
                 guard let text = String(data: section.value.data, encoding: .utf8) else { return false }
                 return tokens.contains { text.contains($0) }
@@ -1149,7 +1248,10 @@ final class CloudSync: ObservableObject {
         let removed = removedEntries
         dirtyEntries = []
         removedEntries = []
-        Task.detached(priority: .utility) {
+        // Always after the library itself, in order: stopped in between, the
+        // app would find an old library next to a newer mirror, and send the
+        // old one back as if it had just been edited.
+        let write: @Sendable () -> Void = {
             let encoder = JSONEncoder()
             for (name, entry) in written {
                 if let data = try? encoder.encode(entry) {
@@ -1160,13 +1262,17 @@ final class CloudSync: ObservableObject {
                 try? FileManager.default.removeItem(at: folder.appending(path: name + ".json"))
             }
         }
+        if let library { library.afterSaving(write) } else { Task.detached(priority: .utility) { write() } }
     }
 
     private func saveEngineState(_ state: CKSyncEngine.State.Serialization) {
         let url = Self.directory.appending(path: "engine.json")
-        Task.detached(priority: .utility) {
+        // Last: once it says a change was fetched, that change is on disk.
+        persistNow()
+        let write: @Sendable () -> Void = {
             if let data = try? JSONEncoder().encode(state) { try? data.write(to: url, options: .atomic) }
         }
+        if let library { library.afterSaving(write) } else { Task.detached(priority: .utility) { write() } }
     }
 
     private func hash(of doc: SyncDoc) -> String {
@@ -1230,13 +1336,18 @@ final class CloudSync: ObservableObject {
         guard let doc = Self.doc(from: record) else { return }
         var entry = entries[name] ?? Entry()
         entry.systemFields = Self.systemFields(of: record)
+        if keepsServerCopy(name), entry.server == nil, entry.serverHash == hash(of: entry.doc) { entry.server = entry.doc }
         entry.serverHash = hash(of: doc)
         entries[name] = entry
         if prefix(of: name) == "song", entries[name]?.applied != true, isActive, let renamed = adoptSong(name, doc: doc) {
             deleteEverywhere(renamed)
         }
         reconcile(name, incoming: doc)
+        // After the merge, which needs the previous one.
+        if keepsServerCopy(name) { entries[name]?.server = doc }
     }
+
+    private func keepsServerCopy(_ name: String) -> Bool { prefix(of: name) == "playlist" }
 
     /// A song another device knows under another key (renamed file, sent
     /// with Library Transfer): this device takes the other key, unless it's
@@ -1315,6 +1426,7 @@ final class CloudSync: ObservableObject {
                 guard var entry = entries[name] else { continue }
                 entry.systemFields = Self.systemFields(of: record)
                 entry.serverHash = sentDoc.map(hash(of:))
+                if keepsServerCopy(name), let sentDoc { entry.server = sentDoc }
                 entries[name] = entry
                 dirtyEntries.insert(name)
                 // Changed again while it was on its way.

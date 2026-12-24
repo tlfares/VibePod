@@ -733,7 +733,7 @@ private struct LibraryStatsSnapshot {
 
     init(songs: [Song]) {
         // Mashups are made of songs already counted.
-        let songs = songs.filter { $0.mashup == nil }
+        let songs = songs.filter { !$0.isMade }
         songCount = songs.count
         totalDuration = songs.reduce(0) { $0 + max(0, $1.duration) }
         albumCount = Set(songs.map { "\($0.albumArtist ?? $0.artist)|\($0.album)" }).count

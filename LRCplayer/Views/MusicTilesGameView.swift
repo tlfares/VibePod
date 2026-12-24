@@ -1670,6 +1670,26 @@ struct MusicTilesPickerView: View {
     var title = String(localized: "Music Tiles")
     /// A Cappella shares this picker, without the difficulty.
     var showsDifficulty = true
+    /// Songs that go well with another (Mashup: the same tempo), and its title.
+    var matches: [Song] = []
+    var matchesTitle = ""
+    /// A song's tempo, once analysed ("120 BPM").
+    private func tempo(of song: Song) -> String? {
+        guard let bpm = LibrarySoundAnalysis.storedProfiles()[song.id]?.bpm else { return nil }
+        // Analysed, but no steady beat found (acoustic, rubato, spoken).
+        guard bpm > 0 else { return String(localized: "Free Tempo") }
+        return "\(Int(bpm.rounded())) BPM"
+    }
+
+    /// The page with every match.
+    private struct MatchesPage: Hashable {}
+
+    /// Two songs that go well together (Mashup), picked at once.
+    var pairs: [(first: Song, second: Song)] = []
+    var onPair: ((Song, Song) -> Void)?
+    /// Offers to analyse the library, whose tempos the suggestions need.
+    var offersAnalysis = false
+    @ObservedObject private var analysis = LibrarySoundAnalysis.shared
     let onCancel: () -> Void
     let onStart: (Song, MusicTilesDifficulty) -> Void
 
@@ -1677,8 +1697,16 @@ struct MusicTilesPickerView: View {
     @AppStorage private var recentRaw: String
 
     init(songs: [Song], title: String = String(localized: "Music Tiles"), showsDifficulty: Bool = true, recentKey: String = MusicTilesGame.recentKey,
+         matches: [Song] = [], matchesTitle: String = "",
+         pairs: [(first: Song, second: Song)] = [], onPair: ((Song, Song) -> Void)? = nil,
+         offersAnalysis: Bool = false,
          onCancel: @escaping () -> Void, onStart: @escaping (Song, MusicTilesDifficulty) -> Void) {
         self.songs = songs
+        self.matches = matches
+        self.matchesTitle = matchesTitle
+        self.pairs = pairs
+        self.onPair = onPair
+        self.offersAnalysis = offersAnalysis
         self.title = title
         self.showsDifficulty = showsDifficulty
         self.onCancel = onCancel
@@ -1793,15 +1821,111 @@ struct MusicTilesPickerView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             if showsDifficulty { difficultyPicker }
+                            if offersAnalysis {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("Analyze your library to see songs at the same tempo and pairs that go well together.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.secondary)
+                                    if analysis.isRunning {
+                                        ProgressView(value: analysis.progress)
+                                            .tint(.white)
+                                    } else {
+                                        Button {
+                                            analysis.start(songs: songs)
+                                        } label: {
+                                            Label("Analyze Library", systemImage: "waveform.badge.magnifyingglass")
+                                                .font(.headline)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 4)
+                                        }
+                                        .buttonStyle(.glass)
+                                    }
+                                }
+                                .padding(16)
+                                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                                .padding(.top, 8)
+                            }
+                            if !matches.isEmpty {
+                                // Swiped through like the songs on Home; the
+                                // title opens them all.
+                                NavigationLink(value: MatchesPage()) {
+                                    HStack(spacing: 4) {
+                                        Text(matchesTitle)
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.right")
+                                            .font(.title3.weight(.semibold))
+                                            .foregroundStyle(Color.secondary)
+                                    }
+                                    .font(.title2.bold())
+                                    .foregroundStyle(Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 8)
+                                .padding(.bottom, 12)
+                                ScrollView(.horizontal) {
+                                    // Columns of three, the next one peeking, as on Home.
+                                    LazyHStack(alignment: .top, spacing: 8) {
+                                        ForEach(Array(stride(from: 0, to: matches.count, by: 3)), id: \.self) { start in
+                                            VStack(spacing: 8) {
+                                                ForEach(matches[start..<min(start + 3, matches.count)]) { song in
+                                                    MusicTilesRecentCard(song: song, difficulty: difficulty, detail: tempo(of: song)) { onStart(song, difficulty) }
+                                                }
+                                            }
+                                            .containerRelativeFrame(.horizontal, count: 5, span: 3, spacing: 8)
+                                        }
+                                    }
+                                    .scrollTargetLayout()
+                                }
+                                .scrollTargetBehavior(.viewAligned)
+                                .scrollIndicators(.hidden)
+                                .scrollClipDisabled()
+                            }
+                            if !pairs.isEmpty, let onPair {
+                                Text("Pairs That Fit")
+                                    .font(.title2.bold())
+                                    .padding(.top, matches.isEmpty ? 8 : 28)
+                                    .padding(.bottom, 12)
+                                VStack(spacing: 8) {
+                                    ForEach(pairs, id: \.first.id) { pair in
+                                        Button { onPair(pair.first, pair.second) } label: {
+                                            HStack(spacing: 12) {
+                                                HStack(spacing: -14) {
+                                                    ArtworkImage(source: pair.first.artworkSource, points: 44)
+                                                        .frame(width: 44, height: 44)
+                                                        .clipShape(.rect(cornerRadius: 6))
+                                                    ArtworkImage(source: pair.second.artworkSource, points: 44)
+                                                        .frame(width: 44, height: 44)
+                                                        .clipShape(.rect(cornerRadius: 6))
+                                                }
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(verbatim: "\(pair.first.title) × \(pair.second.title)")
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundStyle(Color.primary)
+                                                        .lineLimit(1)
+                                                    Text(verbatim: "\(pair.first.artist) × \(pair.second.artist)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(Color.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(10)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                                    }
+                                }
+                            }
                             let recent = cachedSuggestions
                             if !recent.isEmpty {
                                 Text("Suggestions")
                                     .font(.title2.bold())
-                                    .padding(.top, showsDifficulty ? 28 : 8)
+                                    .padding(.top, showsDifficulty || !matches.isEmpty || !pairs.isEmpty ? 28 : 8)
                                     .padding(.bottom, 12)
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                                     ForEach(recent) { song in
-                                        MusicTilesRecentCard(song: song, difficulty: difficulty) { onStart(song, difficulty) }
+                                        MusicTilesRecentCard(song: song, difficulty: difficulty, detail: onPair == nil ? nil : tempo(of: song)) { onStart(song, difficulty) }
                                     }
                                 }
                             }
@@ -1855,6 +1979,15 @@ struct MusicTilesPickerView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { onCancel() }
                 }
+            }
+            .navigationDestination(for: MatchesPage.self) { _ in
+                List(matches) { song in
+                    MusicTilesSongRow(song: song, difficulty: difficulty, isFirst: song.id == matches.first?.id) { onStart(song, difficulty) }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .navigationTitle(matchesTitle)
+                .navigationBarTitleDisplayMode(.inline)
             }
             .navigationDestination(for: Artist.self) { artist in
                 MusicTilesArtistPage(artist: artist, difficulty: difficulty, onStart: onStart)
@@ -1943,6 +2076,8 @@ private struct MusicTilesArtistPage: View {
 private struct MusicTilesRecentCard: View {
     let song: Song
     let difficulty: MusicTilesDifficulty
+    /// A small line under the title (Mashup: the tempo).
+    var detail: String? = nil
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1952,11 +2087,19 @@ private struct MusicTilesRecentCard: View {
                 ArtworkImage(source: song.artworkSource, points: 56)
                     .frame(width: 56, height: 56)
                     .clipped()
-                Text(song.title.titleDisplay)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title.titleDisplay)
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(detail == nil ? 2 : 1)
+                        .multilineTextAlignment(.leading)
+                    if let detail {
+                        Text(detail)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 let best = UserDefaults.standard.integer(forKey: "musicTilesBest.\(song.id.uuidString).\(difficulty.rawValue)")
                 if best > 0 {
                     Text(best.formatted())

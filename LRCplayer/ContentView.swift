@@ -334,7 +334,18 @@ struct ContentView: View {
             whatsNew = WhatsNew.pending(libraryIsEmpty: libraryService.songs.isEmpty)
         }
         .sheet(item: $whatsNew) { content in
-            WhatsNewView(content: content)
+            WhatsNewView(content: content) { action in
+                // Once the sheet is gone.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    switch action {
+                    case .games: router.openSettings(at: .games)
+                    case .importVideo: router.picksVideoFromPhotos = true
+                    case .assistant: router.assistant = .text
+                    case .programs: router.openPlaylists()
+                    }
+                }
+            }
         }
         .onOpenURL(perform: handleWidgetURL)
         .onReceive(SiriRouting.shared.$route.compactMap { $0 }) { route in
@@ -579,10 +590,17 @@ struct StatusToast: View {
     let showsProgress: Bool
     /// The player's: its spinner in the cover's colors, like its menus.
     var tint: Color? = nil
+    /// A button under the words ("Open in YouTube").
+    var actionTitle: String? = nil
+    var onAction: () -> Void = {}
+    /// Swiped up, it goes.
+    var onDismiss: (() -> Void)? = nil
+    @State private var drag: CGFloat = 0
 
     var body: some View {
         Group {
             if let message {
+                VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     if showsProgress {
                         ProgressView()
@@ -597,17 +615,35 @@ struct StatusToast: View {
                         .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let actionTitle {
+                    Button(actionTitle, systemImage: "play.rectangle", action: onAction)
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.glass)
+                        .tint(tint)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 // A capsule on one line, rounded corners on more.
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
+                .offset(y: min(0, drag) + max(0, drag) / 6)
+                .gesture(DragGesture(minimumDistance: 6)
+                    .onChanged { drag = $0.translation.height }
+                    .onEnded { value in
+                        if value.translation.height < -24 || value.predictedEndTranslation.height < -60 {
+                            onDismiss?()
+                        }
+                        withAnimation(.snappy) { drag = 0 }
+                    }, isEnabled: onDismiss != nil)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.35), value: message)
-        .allowsHitTesting(false)
+        .animation(.snappy(duration: 0.35), value: actionTitle)
+        .allowsHitTesting(onDismiss != nil || actionTitle != nil)
     }
 }
 

@@ -11,6 +11,7 @@ final class ShareMatchSession: ObservableObject, Identifiable {
     let playlistID: UUID
     let songs: [Song]
     @Published private(set) var isMatching = false
+    private var isRunning = false
     @Published private(set) var done = 0
     @Published private(set) var total = 0
     /// Spotify's results for the songs searched in this session.
@@ -23,14 +24,19 @@ final class ShareMatchSession: ObservableObject, Identifiable {
     }
 
     func run() async {
-        guard !isMatching else { return }
-        isMatching = true
+        guard !isRunning else { return }
+        isRunning = true
         let found = await PlaylistShareService.shared.resolveMatches(for: songs) { [weak self] done, total in
-            self?.done = done
-            self?.total = total
+            // Only when there are songs to search: matches already known
+            // show at once.
+            guard let self, total > 0 else { return }
+            self.done = done
+            self.total = total
+            if !self.isMatching { self.isMatching = true }
         }
         candidates.merge(found) { $1 }
-        isMatching = false
+        if isMatching { isMatching = false }
+        isRunning = false
         // Apple Music IDs come slower (iTunes allows few searches): they go
         // on in the background and reach live pages once found.
         PlaylistShareService.shared.resolveAppleMatches(for: songs)
@@ -100,7 +106,6 @@ struct PlaylistShareSheet: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
                 .animation(.smooth, value: created?.id)
-                .animation(.smooth, value: session.isMatching)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(uiColor: .settingsBackground).ignoresSafeArea())
@@ -194,19 +199,18 @@ struct PlaylistShareSheet: View {
                     }
                 addressIndicator
             }
-            if !address.isEmpty {
-                Text(verbatim: "\(PlaylistShareService.server.host() ?? "")/p/\(address)")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .transition(.blurReplace)
-            }
+            // Always there: the suggested address fills in without moving
+            // the sheet as it opens.
+            Text(verbatim: "\(PlaylistShareService.server.host() ?? "")/p/\(address.isEmpty ? "…" : address)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.head)
             if let hint = addressHint {
                 Text(hint)
                     .font(.footnote)
                     .foregroundStyle(addressState == .taken ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                    .transition(.blurReplace)
+                    .transition(.opacity)
             }
             Divider()
             HStack(spacing: 12) {
@@ -224,8 +228,7 @@ struct PlaylistShareSheet: View {
         }
         .padding(16)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .animation(.smooth, value: addressState)
-        .animation(.smooth, value: address.isEmpty)
+        .animation(.smooth, value: addressHint == nil)
     }
 
     @ViewBuilder
@@ -248,7 +251,7 @@ struct PlaylistShareSheet: View {
                 EmptyView()
             }
         }
-        .transition(.scale.combined(with: .opacity))
+        .frame(width: 20)
     }
 
     private var addressHint: LocalizedStringKey? {
@@ -299,7 +302,6 @@ struct PlaylistShareSheet: View {
                     .font(.title3)
                     .foregroundStyle(.tint)
                     .frame(width: 32)
-                    .symbolEffect(.variableColor.iterative, isActive: session.isMatching)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Streaming Versions")
                         .font(.headline)
@@ -317,14 +319,16 @@ struct PlaylistShareSheet: View {
                 }
                 Spacer(minLength: 0)
             }
-            if session.isMatching {
-                ProgressView(value: Double(session.done), total: Double(max(session.total, 1)))
-                    .transition(.blurReplace)
-            }
             Text("They let visitors play previews and open the songs on Spotify, Apple Music, Deezer or Tidal.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            // The progress runs along the divider: nothing moves for it.
             Divider()
+                .opacity(session.isMatching ? 0 : 1)
+                .overlay {
+                    ProgressView(value: Double(session.done), total: Double(max(session.total, 1)))
+                        .opacity(session.isMatching ? 1 : 0)
+                }
             NavigationLink {
                 ShareMatchReviewView(session: session)
             } label: {
@@ -523,6 +527,8 @@ private struct SharedLinkButtons: View {
 
 struct ShareMatchReviewView: View {
     @ObservedObject var session: ShareMatchSession
+    /// A picked cover source that doesn't have the song.
+    @State private var missingCover: SharedCoverSource?
     @ObservedObject private var service = PlaylistShareService.shared
 
     var body: some View {
@@ -559,6 +565,49 @@ struct ShareMatchReviewView: View {
         .navigationTitle("Matches")
         .navigationBarTitleDisplayMode(.inline)
         .animation(.smooth, value: service.choices)
+        .alert("Cover Not Found", isPresented: Binding(get: { missingCover != nil }, set: { if !$0 { missingCover = nil } }), presenting: missingCover) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { source in
+            switch source {
+            case .bandcamp: Text("This song wasn’t found on Bandcamp.")
+            case .appleMusic: Text("This song wasn’t found on Apple Music.")
+            case .library: Text("This song has no cover in your library.")
+            case .spotify: EmptyView()
+            }
+        }
+    }
+
+    /// Where the page's cover comes from, for this song only.
+    private func coverMenu(_ song: Song) -> some View {
+        Menu {
+            // Toggles, not a picker: a menu drops the title of a picker.
+            Section("Cover From") {
+                Toggle("Spotify (Default)", isOn: coverChoice(.spotify, for: song))
+                Toggle(isOn: coverChoice(.appleMusic, for: song)) { Text(verbatim: "Apple Music") }
+                Toggle(isOn: coverChoice(.bandcamp, for: song)) { Text(verbatim: "Bandcamp") }
+                Toggle("Your Library", isOn: coverChoice(.library, for: song))
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Cover From")
+    }
+
+    private func coverChoice(_ source: SharedCoverSource, for song: Song) -> Binding<Bool> {
+        Binding(
+            get: { service.coverSource(for: song) == source },
+            set: { _ in
+                guard service.coverSource(for: song) != source else { return }
+                Task {
+                    if await !service.chooseCover(source, for: song) { missingCover = source }
+                }
+            }
+        )
     }
 
     private func row(_ song: Song) -> some View {
@@ -578,8 +627,11 @@ struct ShareMatchReviewView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if let track = match?.track {
-                    SpotifyCover(url: track.coverURL, size: 32)
+                if service.fetchingCovers.contains(song.id) {
+                    ProgressView()
+                        .frame(width: 32, height: 32)
+                } else if match?.track != nil || service.coverSource(for: song) != .spotify {
+                    SpotifyCover(url: service.coverURL(for: song), size: 32)
                         .overlay(alignment: .bottomTrailing) {
                             if service.isManual(song) {
                                 Image(systemName: "hand.tap.fill")
@@ -594,6 +646,7 @@ struct ShareMatchReviewView: View {
                     Image(systemName: "minus.circle")
                         .foregroundStyle(.secondary)
                 }
+                coverMenu(song)
             }
         }
     }

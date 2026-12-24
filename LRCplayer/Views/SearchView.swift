@@ -1,5 +1,6 @@
 import GameController
 import SwiftUI
+import NaturalLanguage
 import CoreImage
 
 /// The Search tab: browse genres when idle, library-wide results while typing.
@@ -414,7 +415,18 @@ struct SearchView: View {
                             playerVM.play(song: match.song, from: results.lyricMatches.map(\.song))
                             remember(.song(match.song.id))
                         }
-                        .contextMenu { SongContextMenu(song: match.song, onInfo: { infoSong = match.song }) }
+                        .contextMenu {
+                            // Synced lyrics: straight to the words found.
+                            if let time = match.time {
+                                Button("Play from This Line", systemImage: "quote.bubble") {
+                                    let queue = results.lyricMatches.map(\.song)
+                                    playerVM.playerService.play(at: queue.firstIndex(of: match.song) ?? 0, from: queue, startingAt: max(0, time - 0.3))
+                                    remember(.song(match.song.id))
+                                }
+                                Divider()
+                            }
+                            SongContextMenu(song: match.song, onInfo: { infoSong = match.song })
+                        }
                         .songsDraggable([match.song.id])
                         .swipeActions(edge: .leading) { QueueSwipeButtons(song: match.song) }
                         .swipeActions(edge: .trailing) { SwipeLeftButtons(song: match.song) }
@@ -726,7 +738,7 @@ struct SearchResults: Sendable {
     var songs: [Song] = []
     var playlists: [Playlist] = []
     /// Songs found by their words, with the lines they were found in.
-    var lyricMatches: [(song: Song, quote: String)] = []
+    var lyricMatches: [(song: Song, quote: String, time: TimeInterval?)] = []
     /// The query's words, folded, to bold them in the quotes.
     var terms: [String] = []
 
@@ -793,14 +805,14 @@ struct SearchResults: Sendable {
         let found = Set(self.songs.map(\.id))
         // The words as typed, in a row, before the songs that only hold them
         // here and there.
-        var exact: [(song: Song, quote: String)] = []
-        var loose: [(song: Song, quote: String)] = []
+        var exact: [(song: Song, quote: String, time: TimeInterval?)] = []
+        var loose: [(song: Song, quote: String, time: TimeInterval?)] = []
         for song in songs where !found.contains(song.id) {
             guard let quote = LyricsTextIndex.shared.quote(for: song, terms: terms) else { continue }
             if quote.isExact {
-                exact.append((song, quote.text))
+                exact.append((song, quote.text, quote.time))
             } else {
-                loose.append((song, quote.text))
+                loose.append((song, quote.text, quote.time))
             }
         }
         lyricMatches = exact + loose
@@ -906,10 +918,15 @@ final class LyricsTextIndex: @unchecked Sendable {
         var folded: [String]
         /// Words only, one space apart: for the phrase as typed.
         var words: [String]
+        /// When each line is first sung; nil for unsynced lyrics.
+        var times: [TimeInterval?]
     }
 
     private let lock = NSLock()
     private var entries: [UUID: Entry] = [:]
+    /// Languages read so far, by lyrics file.
+    private var foreign: [String: [String]] = [:]
+    private var mainLanguages: [String: NLLanguage] = [:]
 
     func needsLoading(_ song: Song) -> Bool {
         guard let path = song.lrcFilePath, !path.isEmpty else { return false }
@@ -921,15 +938,20 @@ final class LyricsTextIndex: @unchecked Sendable {
     func load(_ files: [(Song, URL)]) {
         for (song, url) in files {
             guard let path = song.lrcFilePath, let lyrics = LRCParser.parse(url: url) else { continue }
-            var lines = lyrics.lines.map(\.text)
-            if lines.isEmpty { lines = lyrics.plainText.components(separatedBy: .newlines) }
-            lines = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            // The same chorus over and over: one copy is enough to search.
+            var timed: [(text: String, time: TimeInterval?)] = lyrics.lines.map { ($0.text, $0.time) }
+            if timed.isEmpty { timed = lyrics.plainText.components(separatedBy: .newlines).map { ($0, nil) } }
+            timed = timed.map { ($0.text.trimmingCharacters(in: .whitespaces), $0.time) }.filter { !$0.text.isEmpty }
+            // The same chorus over and over: one copy is enough to search
+            // (its first time).
             var seen = Set<String>()
-            lines = lines.filter { seen.insert($0).inserted }
+            timed = timed.filter { seen.insert($0.text).inserted }
+            let lines = timed.map(\.text)
             let folded = lines.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
             lock.lock()
-            entries[song.id] = Entry(path: path, lines: lines, folded: folded, words: folded.map(Self.words))
+            // The file may have changed under the same name.
+            mainLanguages[path] = nil
+            for key in foreign.keys where key.hasSuffix("|" + path) { foreign[key] = nil }
+            entries[song.id] = Entry(path: path, lines: lines, folded: folded, words: folded.map(Self.words), times: timed.map(\.time))
             lock.unlock()
         }
     }
@@ -937,26 +959,88 @@ final class LyricsTextIndex: @unchecked Sendable {
     /// The line holding every term, or two lines in a row that do together;
     /// `isExact` when they're there as typed, in a row, which beats a line
     /// found first.
-    func quote(for song: Song, terms: [String]) -> (text: String, isExact: Bool)? {
+    func quote(for song: Song, terms: [String]) -> (text: String, isExact: Bool, time: TimeInterval?)? {
         lock.lock()
         let entry = song.lrcFilePath == nil ? nil : entries[song.id]
         lock.unlock()
         guard let entry, entry.path == song.lrcFilePath else { return nil }
         // From a word's start; the last one may be half typed.
         let phrase = " " + Self.words(terms.joined(separator: " "))
-        var loose: String?
+        var loose: (String, TimeInterval?)?
         for index in entry.folded.indices where terms.allSatisfy(entry.folded[index].contains) {
-            if (" " + entry.words[index]).contains(phrase) { return (entry.lines[index], true) }
-            if loose == nil { loose = entry.lines[index] }
+            if (" " + entry.words[index]).contains(phrase) { return (entry.lines[index], true, entry.times[index]) }
+            if loose == nil { loose = (entry.lines[index], entry.times[index]) }
         }
         for index in entry.folded.indices.dropLast() {
             let pair = entry.folded[index] + " " + entry.folded[index + 1]
             guard terms.allSatisfy(pair.contains) else { continue }
             let text = entry.lines[index] + " / " + entry.lines[index + 1]
-            if (" " + entry.words[index] + " " + entry.words[index + 1]).contains(phrase) { return (text, true) }
-            if loose == nil { loose = text }
+            if (" " + entry.words[index] + " " + entry.words[index + 1]).contains(phrase) { return (text, true, entry.times[index]) }
+            if loose == nil { loose = (text, entry.times[index]) }
         }
-        return loose.map { ($0, false) }
+        return loose.map { ($0.0, false, $0.1) }
+    }
+
+    /// The lines sung in a language (French in an English song, or a whole
+    /// French song): the line, or three words in a row of it, read surely so.
+    func foreignLines(for song: Song, in language: NLLanguage) -> [String] {
+        lock.lock()
+        let entry = song.lrcFilePath == nil ? nil : entries[song.id]
+        lock.unlock()
+        guard let entry, entry.path == song.lrcFilePath else { return [] }
+        let key = "\(language.rawValue)|\(entry.path)"
+        lock.lock()
+        let known = foreign[key]
+        lock.unlock()
+        if let known { return known }
+        let recognizer = NLLanguageRecognizer()
+        func odds(_ text: String) -> Double {
+            recognizer.reset()
+            recognizer.processString(text)
+            return recognizer.languageHypotheses(withMaximum: 3)[language] ?? 0
+        }
+        let found = entry.lines.filter { line in
+            let words = line.split(separator: " ")
+            guard words.count >= 2 else { return false }
+            if odds(line) > 0.9 { return true }
+            guard words.count > 3 else { return false }
+            return (0...(words.count - 3)).contains { odds(words[$0..<$0 + 3].joined(separator: " ")) > 0.9 }
+        }
+        lock.lock()
+        foreign[key] = found
+        lock.unlock()
+        return found
+    }
+
+    /// The language most of a song is sung in, nil without lyrics.
+    func mainLanguage(of song: Song) -> NLLanguage? {
+        lock.lock()
+        let entry = song.lrcFilePath == nil ? nil : entries[song.id]
+        let known = entry.flatMap { mainLanguages[$0.path] }
+        lock.unlock()
+        guard let entry, entry.path == song.lrcFilePath else { return nil }
+        if let known { return known }
+        let language = NLLanguageRecognizer.dominantLanguage(for: entry.lines.joined(separator: "\n")) ?? .undetermined
+        lock.lock()
+        mainLanguages[entry.path] = language
+        lock.unlock()
+        return language
+    }
+
+    /// Reads the songs' languages ahead, off the main thread: thousands of
+    /// lines take seconds, and the app can't wait frozen for them.
+    func prepareLanguages(of songs: [Song], lines language: NLLanguage?) async {
+        let size = max(1, songs.count / 6 + 1)
+        await withTaskGroup(of: Void.self) { group in
+            for start in stride(from: 0, to: songs.count, by: size) {
+                let part = Array(songs[start..<min(start + size, songs.count)])
+                group.addTask(priority: .userInitiated) {
+                    for song in part where !Task.isCancelled {
+                        if let language { _ = self.foreignLines(for: song, in: language) } else { _ = self.mainLanguage(of: song) }
+                    }
+                }
+            }
+        }
     }
 
     /// The lines where a word or phrase stands whole, or with a plural or

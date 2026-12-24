@@ -582,6 +582,11 @@ final class LibrarySoundAnalysis: ObservableObject {
         )
     }
 
+    /// Reading blocks its thread until AVFoundation hands each buffer over:
+    /// one reader on each of Swift's few shared threads stalled the Mac at
+    /// 0 %. The blocking part runs on its own queue.
+    private nonisolated static let decodeQueue = DispatchQueue(label: "LibrarySoundAnalysis.decode", qos: .userInitiated, attributes: .concurrent)
+
     /// A minute of mono audio from the middle of the song, where it's in full
     /// swing; decoding only that keeps the whole library quick.
     private nonisolated static func decodeExcerpt(_ url: URL, duration: TimeInterval) async -> [Float]? {
@@ -602,11 +607,22 @@ final class LibrarySoundAnalysis: ObservableObject {
         ])
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
+        nonisolated(unsafe) let unsafeReader = reader
+        nonisolated(unsafe) let unsafeOutput = output
+        let cancelled = { Task.isCancelled }
+        return await withCheckedContinuation { continuation in
+            decodeQueue.async {
+                continuation.resume(returning: read(unsafeReader, unsafeOutput, capacity: Int(sampleRate * length), isCancelled: cancelled))
+            }
+        }
+    }
+
+    private nonisolated static func read(_ reader: AVAssetReader, _ output: AVAssetReaderTrackOutput, capacity: Int, isCancelled: () -> Bool) -> [Float]? {
         guard reader.startReading() else { return nil }
         var samples: [Float] = []
-        samples.reserveCapacity(Int(sampleRate * length))
+        samples.reserveCapacity(capacity)
         while let buffer = output.copyNextSampleBuffer() {
-            if Task.isCancelled { reader.cancelReading(); return nil }
+            if isCancelled() { reader.cancelReading(); return nil }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let bytes = CMBlockBufferGetDataLength(block)
             var chunk = [Float](repeating: 0, count: bytes / 4)

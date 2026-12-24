@@ -50,7 +50,9 @@ final class LibraryService: ObservableObject {
             ListenBrainzService.startIfEnabled()
         }
 
+        // Quitting on the Mac doesn't go through the background.
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification))
             .sink { [weak self] _ in self?.flushPendingSave() }
             .store(in: &cancellables)
         // Files copied in with Finder / the Files app show up on return.
@@ -170,6 +172,15 @@ final class LibraryService: ObservableObject {
         }
     }
 
+    /// Runs `work` once the library, as it is now, is on disk.
+    func afterSaving(_ work: @escaping @Sendable () -> Void) {
+        if let pendingSave, !pendingSave.isCancelled {
+            pendingSave.cancel()
+            writeLibraryNow()
+        }
+        saveQueue.async(execute: work)
+    }
+
     /// The library database lives in Application Support: Documents is shown
     /// in the Files app (file sharing is on, for importing music).
     nonisolated static let dataDirectory: URL = {
@@ -241,9 +252,9 @@ final class LibraryService: ObservableObject {
         removeSong(song)
         ArtworkStore.remove(for: song.id)
         if !song.isMediaLibraryItem {
-            try? fileManager.removeItem(at: song.mashup != nil ? song.playableFileURL : song.fileURL)
+            try? fileManager.removeItem(at: song.isMade ? song.playableFileURL : song.fileURL)
         }
-        if song.mashup != nil {
+        if song.isMade {
             // Its lyrics were written for it alone.
             if let lyrics = resolvedLyricsURL(for: song) { try? fileManager.removeItem(at: lyrics) }
             WordSyncStore.delete(for: song.id)
@@ -376,10 +387,11 @@ final class LibraryService: ObservableObject {
     }
 
     func deletePlaylist(_ playlist: Playlist) {
-        if playlist.isMashups {
-            // New mashups no longer make it again: the Autolist editor does.
-            UserDefaults.standard.set(true, forKey: "mashupsPlaylistDeleted")
-            Playlist.localMashupsID = nil
+        if let lab = playlist.lab {
+            // New mashups or remixes no longer make it again: the Autolist
+            // editor does.
+            lab.isDeleted = true
+            lab.localID = nil
         }
         playlists.removeAll { $0.id == playlist.id }
         saveLibrary()
@@ -417,12 +429,14 @@ final class LibraryService: ObservableObject {
     }
 
     /// The playlist editor's Done: name and cover.
-    func updatePlaylist(id: UUID, name: String, cover: PlaylistCover?) {
+    func updatePlaylist(id: UUID, name: String, cover: PlaylistCover?, description: String? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let index = playlists.firstIndex(where: { $0.id == id }), !trimmed.isEmpty else { return }
-        guard playlists[index].name != trimmed || playlists[index].cover != cover else { return }
+        let summary = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? playlists[index].description
+        guard playlists[index].name != trimmed || playlists[index].cover != cover || playlists[index].description != summary else { return }
         playlists[index].name = trimmed
         playlists[index].cover = cover
+        playlists[index].description = summary
         playlists[index].modifiedAt = Date()
         saveLibrary()
     }
@@ -439,8 +453,8 @@ final class LibraryService: ObservableObject {
     func addSongToPlaylist(songId: UUID, playlistId: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }),
               !playlists[index].songs.contains(songId) else { return }
-        // The Mashups playlist takes mashups only.
-        if playlists[index].isMashups, song(withID: songId)?.mashup == nil { return }
+        // The Lab's playlists take what they're for only.
+        if let lab = playlists[index].lab, song(withID: songId).map(lab.keeps) != true { return }
         playlists[index].songs.append(songId)
         if playlists[index].manualSongOrder != nil {
             playlists[index].manualSongOrder?.append(songId)
@@ -454,7 +468,11 @@ final class LibraryService: ObservableObject {
     func addSongsToPlaylist(songIds: [UUID], playlistId: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
         var present = Set(playlists[index].songs)
-        let added = songIds.filter { present.insert($0).inserted }
+        let lab = playlists[index].lab
+        let added = songIds.filter { id in
+            if let lab, song(withID: id).map(lab.keeps) != true { return false }
+            return present.insert(id).inserted
+        }
         guard !added.isEmpty else { return }
         playlists[index].songs.append(contentsOf: added)
         if playlists[index].manualSongOrder != nil {
@@ -682,38 +700,49 @@ final class LibraryService: ObservableObject {
         saveLibrary()
     }
 
-    /// The Mashups playlist the first version made, known by its ID on this
-    /// device only: marked, once, as the one that keeps the mashups.
-    /// Finds this device's Mashups playlist and keeps it to mashups. It is
-    /// known by its flag, by the id kept on this device (an older VibePod
-    /// elsewhere drops the flag when it syncs the playlist back), or, made by
-    /// an earlier build, by the description it was given.
-    func reconcileMashupsPlaylist() {
-        let defaults = UserDefaults.standard
+    /// Finds this device's Mashups and Remixes playlists and keeps each to its
+    /// kind. One is known by its flag, by the id kept on this device (an older
+    /// VibePod elsewhere drops the flag when it syncs the playlist back), or,
+    /// made by an earlier build, by what that build left.
+    func reconcileLabPlaylists() {
+        for lab in LabPlaylist.allCases { reconcile(lab) }
+    }
+
+    private func reconcile(_ lab: LabPlaylist) {
         var adopted = false
-        var index = Playlist.localMashupsID.flatMap { id in playlists.firstIndex { $0.id == id } }
+        var index = lab.localID.flatMap { id in playlists.firstIndex { $0.id == id } }
         if index == nil {
-            index = playlists.firstIndex { $0.mashupsOnly == true }
-            if index == nil, !defaults.bool(forKey: "mashupsPlaylistDeleted") {
-                let legacy = defaults.string(forKey: "mashupsPlaylistID")
-                let made: Set<String> = ["Made in the Labo.", "Créés dans le Labo.", String(localized: "Made in the Labo.")]
-                index = playlists.firstIndex { $0.id.uuidString == legacy }
-                    ?? playlists.firstIndex { $0.autolist == nil && made.contains($0.description) }
+            index = playlists.firstIndex { $0[keyPath: lab.flag] == true }
+            if index == nil, !lab.isDeleted {
+                index = earlierPlaylist(lab)
                 adopted = index != nil
             }
             if let index {
-                Playlist.localMashupsID = playlists[index].id
-                defaults.removeObject(forKey: "mashupsPlaylistID")
+                lab.localID = playlists[index].id
+                UserDefaults.standard.removeObject(forKey: lab == .mashups ? "mashupsPlaylistID" : "remixesPlaylist")
             }
         }
         guard let index else { return }
         var playlist = playlists[index]
-        // Songs of this library that aren't mashups leave it; the ones it
+        // Songs of this library that aren't its kind leave it; the ones it
         // doesn't have (another device's) stay.
-        let isStray: (UUID) -> Bool = { [self] id in song(withID: id).map { $0.mashup == nil } ?? false }
+        // One synced from another device can come without the details of how
+        // it's made: its album still tells it apart.
+        let isStray: (UUID) -> Bool = { [self] id in song(withID: id).map { !lab.keeps($0) && $0.album != lab.name } ?? false }
         let hasStrays = playlist.songs.contains(where: isStray)
-        guard adopted || hasStrays else { return }
-        if adopted { playlist.mashupsOnly = true }
+        // Those of this library it lost (an older build took them for strays) come back.
+        let present = Set(playlist.songs)
+        let missing = songs.filter { lab.keeps($0) && !present.contains($0.id) }.sorted { $0.addedAt < $1.addedAt }.map(\.id)
+        guard adopted || hasStrays || !missing.isEmpty else { return }
+        if adopted {
+            playlist[keyPath: lab.flag] = true
+            playlist.modifiedAt = Date()
+        }
+        if !missing.isEmpty {
+            playlist.songs.append(contentsOf: missing)
+            if playlist.manualSongOrder != nil { playlist.manualSongOrder?.append(contentsOf: missing) }
+            playlist.modifiedAt = Date()
+        }
         if hasStrays {
             playlist.songs.removeAll(where: isStray)
             playlist.manualSongOrder?.removeAll(where: isStray)
@@ -723,14 +752,50 @@ final class LibraryService: ObservableObject {
         saveLibrary()
     }
 
-    /// The Mashups playlist, made with every mashup in the library, oldest first.
+    /// The one an earlier build made, before it was marked as the Lab's.
+    private func earlierPlaylist(_ lab: LabPlaylist) -> Int? {
+        let defaults = UserDefaults.standard
+        switch lab {
+        case .mashups:
+            let known = defaults.string(forKey: "mashupsPlaylistID")
+            let made: Set<String> = ["Made in the Lab.", "Créés dans le Labo.", String(localized: "Made in the Lab.")]
+            return playlists.firstIndex { $0.id.uuidString == known }
+                ?? playlists.firstIndex { $0.autolist == nil && $0.remixesOnly != true && made.contains($0.description) }
+        case .remixes:
+            guard let known = defaults.string(forKey: "remixesPlaylist") else { return nil }
+            if let index = playlists.firstIndex(where: { $0.id.uuidString == known }) { return index }
+            // It was deleted since: it stays so.
+            if !songs.isEmpty {
+                lab.isDeleted = true
+                defaults.removeObject(forKey: "remixesPlaylist")
+            }
+            return nil
+        }
+    }
+
+    /// The Lab's playlist of a kind, made with the first of it. Once deleted
+    /// it stays so: the Autolist editor makes it again.
+    func labPlaylist(_ lab: LabPlaylist) -> Playlist? {
+        reconcile(lab)
+        if let playlist = playlists.first(where: { $0.lab == lab }) { return playlist }
+        return lab.isDeleted ? nil : createLabPlaylist(lab)
+    }
+
+    /// Offered in the Autolist editor: some of its kind in the library, and
+    /// no playlist for them.
+    func canMakeLabPlaylist(_ lab: LabPlaylist) -> Bool {
+        !playlists.contains { $0.lab == lab } && songs.contains(where: lab.keeps)
+    }
+
+    /// Made with every one of its kind in the library, oldest first.
     @discardableResult
-    func createMashupsPlaylist() -> Playlist {
-        if let existing = playlists.first(where: \.isMashups) { return existing }
-        var playlist = Playlist(name: "Mashups", description: String(localized: "Made in the Labo."))
-        playlist.mashupsOnly = true
-        playlist.songs = songs.filter { $0.mashup != nil }.sorted { $0.addedAt < $1.addedAt }.map(\.id)
-        Playlist.localMashupsID = playlist.id
+    func createLabPlaylist(_ lab: LabPlaylist) -> Playlist {
+        lab.isDeleted = false
+        if let existing = playlists.first(where: { $0.lab == lab }) { return existing }
+        var playlist = Playlist(name: lab.name, description: String(localized: "Made in the Lab."))
+        playlist[keyPath: lab.flag] = true
+        playlist.songs = songs.filter(lab.keeps).sorted { $0.addedAt < $1.addedAt }.map(\.id)
+        lab.localID = playlist.id
         playlists.append(playlist)
         saveLibrary()
         return playlist
@@ -801,7 +866,7 @@ final class LibraryService: ObservableObject {
         pendingAutolistRefresh?.cancel()
         pendingAutolistRefresh = nil
         seedDefaultAutolistsIfNeeded()
-        reconcileMashupsPlaylist()
+        reconcileLabPlaylists()
         guard playlists.contains(where: \.isAutolist) else { return }
         let now = Date()
         var history: AutolistEngine.HistoryCounts?

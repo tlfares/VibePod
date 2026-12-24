@@ -194,10 +194,12 @@ struct AssistantView: View {
     }
 
     private func show(_ route: LibraryRoute) {
+        // The tab has no sheet to close first.
+        if isTab { return router.openFromAssistant(route) }
         router.assistant = nil
         Task {
             try? await Task.sleep(for: .milliseconds(350))
-            router.open(route)
+            router.openFromAssistant(route)
         }
     }
 
@@ -232,6 +234,24 @@ struct AssistantView: View {
                                 .padding(.top, 12)
                                 .transition(.opacity)
                         }
+                    }
+                    if !assistant.isWorking, let last = assistant.messages.last, last.role == .assistant,
+                       let suggestions = last.suggestions, !suggestions.isEmpty {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(suggestions, id: \.self) { suggestion in
+                                    Button(suggestion.title) { pick(suggestion) }
+                                        .font(.subheadline)
+                                        .buttonStyle(.glass)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                        }
+                        .scrollIndicators(.hidden)
+                        .padding(.horizontal, -20)
+                        .padding(.top, 14)
+                        .id("suggestions-\(last.id)")
+                        .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     if assistant.isWorking, assistant.live == nil {
                         ShimmerText(text: assistant.activity ?? "…")
@@ -356,6 +376,17 @@ struct AssistantView: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
+    }
+
+    /// A suggestion under the last answer: asked at once, or left in the
+    /// field to finish.
+    private func pick(_ suggestion: AssistantSuggestion) {
+        if suggestion.sends {
+            send(suggestion.text)
+        } else {
+            draft = suggestion.text
+            isInputFocused = true
+        }
     }
 
     private func send(_ text: String) {
@@ -792,6 +823,19 @@ private struct ReceiptCard: View {
     let receipt: AssistantReceipt
     @ObservedObject var assistant: AssistantService
     let onOpen: (LibraryRoute) -> Void
+    @Environment(\.appServices) private var appServices
+
+    /// The playlist it's about, while it exists.
+    private var playlist: Playlist? {
+        guard case let .playlist(id)? = receipt.destination else { return nil }
+        return appServices.libraryVM.playlists.first { $0.id == id }
+    }
+
+    /// Where a tap goes: nowhere once the playlist is deleted.
+    private var destination: AssistantReceipt.Destination? {
+        if case .playlist? = receipt.destination, playlist == nil { return nil }
+        return receipt.destination
+    }
 
     var body: some View {
         if receipt.songIDs.isEmpty, receipt.destination == nil, !assistant.isAwaiting(receipt) {
@@ -827,7 +871,7 @@ private struct ReceiptCard: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if receipt.destination != nil, !receipt.awaitsConfirmation {
+                if destination != nil, !receipt.awaitsConfirmation {
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -857,18 +901,22 @@ private struct ReceiptCard: View {
         }
         .padding(10)
         .padding(.trailing, 6)
-        .glassEffect(.regular.interactive(receipt.destination != nil), in: .rect(cornerRadius: 22))
+        .glassEffect(.regular.interactive(destination != nil), in: .rect(cornerRadius: 22))
         .contentShape(.rect(cornerRadius: 22))
         .onTapGesture {
-            if let destination = receipt.destination, !receipt.awaitsConfirmation { onOpen(destination.route) }
+            if let destination = destination, !receipt.awaitsConfirmation { onOpen(destination.route) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(receipt.destination != nil ? .isButton : [])
+        .accessibilityAddTraits(destination != nil ? .isButton : [])
     }
 
     @ViewBuilder
     private var artwork: some View {
-        if !receipt.songIDs.isEmpty {
+        if let playlist, let cover = appServices.libraryVM.playlistArtwork(playlist) {
+            // The playlist's own cover, as everywhere else.
+            ArtworkImage(source: cover, cornerRadius: 12, points: 56, placeholderSymbol: "music.note.list")
+                .frame(width: 56, height: 56)
+        } else if !receipt.songIDs.isEmpty {
             CoverMosaic(ids: receipt.songIDs, cornerRadius: 12, points: 56)
                 .frame(width: 56, height: 56)
         } else {
@@ -1874,6 +1922,350 @@ private struct LyricsSummaryEditor: View {
             guard !deleted else { return }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed != original { LyricsSummaries.shared.setSummary(trimmed, for: song.id) }
+        }
+    }
+}
+
+// MARK: - About the song playing, over the player
+
+/// "Ask About This Song": the player blurs behind, a glass bar takes the
+/// question over the keyboard, and the answers write themselves in above
+/// it. The song and its lyrics go along without being shown.
+struct SongChatOverlay: View {
+    let song: Song
+    let currentTime: () -> TimeInterval
+    let close: () -> Void
+
+    @ObservedObject private var chat = SongChat.shared
+    @State private var draft = ""
+    @State private var shown = false
+    @State private var line: String?
+    /// The player ignores the safe area: the status bar's height, read from the window.
+    @State private var topInset: CGFloat = 54
+    @State private var bottomInset: CGFloat = 34
+    /// The keyboard's height over the screen: the player doesn't move for it, the bar does.
+    @State private var keyboard: CGFloat = 0
+    @FocusState private var focused: Bool
+
+    private var french: Bool { AssistantService.prefersFrench }
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var showsSend: Bool { chat.isWorking || !trimmed.isEmpty }
+
+    /// Close to the keyboard's curve.
+    private static let keyboardMotion = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
+
+    var body: some View {
+        ZStack {
+            backdrop
+            VStack(spacing: 0) {
+                header
+                conversation
+                inputBar
+            }
+            .padding(.top, topInset)
+            .padding(.bottom, max(keyboard, bottomInset))
+            .opacity(shown ? 1 : 0)
+            .scaleEffect(shown ? 1 : 0.97)
+        }
+        .environment(\.colorScheme, .dark)
+        .background {
+            WindowReader { window in
+                if let top = window?.safeAreaInsets.top, top > 0 { topInset = top }
+                if let bottom = window?.safeAreaInsets.bottom { bottomInset = max(bottom, 12) }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                  let screen = (note.object as? UIScreen) ?? UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first
+            else { return }
+            let height = max(0, screen.bounds.height - frame.minY)
+            guard abs(height - keyboard) > 0.5 else { return }
+            // The keyboard's own motion, so the bar rides on it.
+            withAnimation(Self.keyboardMotion) { keyboard = height }
+        }
+        .onAppear {
+            chat.follow(song)
+            line = SongChat.currentLine(of: song, at: currentTime())
+            withAnimation(.easeOut(duration: 0.28)) { shown = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                focused = true
+            }
+        }
+        .onChange(of: song.id) {
+            withAnimation(.smooth(duration: 0.35)) {
+                chat.follow(song)
+                line = SongChat.currentLine(of: song, at: currentTime())
+            }
+        }
+    }
+
+    // MARK: Parts
+
+    /// The player, blurred and dimmed: still there, out of the way.
+    private var backdrop: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .overlay(Color.black.opacity(0.4))
+            .compositingGroup()
+            .ignoresSafeArea()
+        .opacity(shown ? 1 : 0)
+        .contentShape(.rect)
+        .onTapGesture {
+            if focused { focused = false } else { dismiss() }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            CoverMosaic(ids: [song.id], cornerRadius: 8, points: 44)
+                .frame(width: 44, height: 44)
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(song.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(song.artist)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .contentTransition(.opacity)
+            Spacer(minLength: 8)
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if !chat.turns.isEmpty {
+                        headerButton("trash", label: french ? "Effacer la conversation" : "Clear Conversation") {
+                            withAnimation(.smooth(duration: 0.35)) { chat.clear() }
+                        }
+                        .transition(.scale(scale: 0.7).combined(with: .opacity))
+                    }
+                    headerButton("xmark", label: french ? "Fermer" : "Close", action: dismiss)
+                }
+            }
+            .animation(.smooth(duration: 0.3), value: chat.turns.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        // Swiped down: gone, like the player.
+        .gesture(DragGesture(minimumDistance: 20).onEnded { value in
+            if value.translation.height > 60 { dismiss() }
+        })
+    }
+
+    @ViewBuilder
+    private var conversation: some View {
+        if chat.turns.isEmpty {
+            emptyState
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(.rect)
+                .onTapGesture { focused = false }
+                .transition(.opacity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        ForEach(chat.turns) { turn in
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text(turn.question)
+                                    .font(.body.weight(.medium))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .padding(.leading, 48)
+                                SongChatReply(reply: turn.reply, isFailure: turn.failed) {
+                                    proxy.scrollTo("end", anchor: .bottom)
+                                }
+                            }
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity))
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectStyle(.soft, for: .vertical)
+                .onChange(of: chat.turns.count) {
+                    withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            Image(systemName: "sparkles")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(.secondary)
+                .symbolEffect(.breathe, options: .repeat(.continuous))
+            Text(french ? "Une question sur ce morceau ?" : "Anything about this song?")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text(chat.canAnswer
+                 ? (french ? "Son sens, un passage, son histoire… L’Assistant connaît ses paroles." : "Its meaning, a line, its story… The Assistant knows its lyrics.")
+                 : (french ? "Activez Apple Intelligence ou ajoutez une clé dans Réglages, Fonctions IA." : "Turn on Apple Intelligence, or add a key in Settings, AI Features."))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            if chat.canAnswer {
+                VStack(spacing: 10) {
+                    suggestion(french ? "De quoi parle ce morceau ?" : "What is this song about?")
+                    if let line {
+                        suggestion(french ? "Que veut dire « \(Self.short(line)) » ?" : "What does “\(Self.short(line))” mean?")
+                    }
+                }
+                .padding(.top, 10)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func suggestion(_ text: String) -> some View {
+        Button {
+            send(text)
+        } label: {
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField(french ? "Demande à propos de ce morceau" : "Ask about this song", text: $draft, axis: .vertical)
+                .lineLimit(1...5)
+                .focused($focused)
+                .submitLabel(.send)
+                .onSubmit { send(draft) }
+                .disabled(!chat.canAnswer)
+                .padding(.leading, 18)
+                .padding(.vertical, 13)
+
+            Button {
+                if chat.isWorking { chat.cancel() } else { send(draft) }
+            } label: {
+                Image(systemName: chat.isWorking ? "stop.fill" : "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 34, height: 34)
+                    .background(.white, in: .circle)
+                    .contentTransition(.symbolEffect(.replace))
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .opacity(showsSend ? 1 : 0)
+            .scaleEffect(showsSend ? 1 : 0.5)
+            .allowsHitTesting(showsSend)
+            .animation(.spring(duration: 0.28, bounce: 0.25), value: showsSend)
+            .padding(.trailing, 7)
+            .padding(.bottom, 7)
+            .accessibilityHidden(!showsSend)
+            .accessibilityLabel(chat.isWorking ? "Stop" : (french ? "Envoyer" : "Send"))
+        }
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 40, height: 40)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: Actions
+
+    private func send(_ text: String) {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !chat.isWorking, chat.canAnswer else { return }
+        draft = ""
+        // The keyboard goes: the answer gets the room.
+        focused = false
+        chat.ask(question, about: song, at: currentTime())
+    }
+
+    private func dismiss() {
+        focused = false
+        withAnimation(.smooth(duration: 0.3)) { shown = false }
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            close()
+        }
+    }
+
+    /// A line short enough for a button.
+    private static func short(_ line: String) -> String {
+        guard line.count > 42 else { return line }
+        let cut = line.prefix(40)
+        return (cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)) + "…"
+    }
+}
+
+/// An answer about the song: a breathing sparkle while it's thought out,
+/// then its words fading in as they come.
+private struct SongChatReply: View {
+    @ObservedObject var reply: AssistantLiveReply
+    var isFailure: Bool
+    var onGrow: () -> Void
+
+    var body: some View {
+        Group {
+            if reply.text.isEmpty {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .symbolEffect(.breathe, options: .repeat(.continuous))
+                    .frame(height: 24)
+                    .transition(.opacity)
+            } else {
+                LiveReplyRow(reply: reply, onGrow: onGrow)
+                    .font(.body)
+                    .foregroundStyle(isFailure ? .secondary : .primary)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: reply.text.isEmpty)
+    }
+}
+/// Hands over the window a view is in, once it's in one.
+private struct WindowReader: UIViewRepresentable {
+    let onWindow: (UIWindow?) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        var onWindow: ((UIWindow?) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let window = window
+            DispatchQueue.main.async { [weak self] in self?.onWindow?(window) }
         }
     }
 }

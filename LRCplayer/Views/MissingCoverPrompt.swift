@@ -61,7 +61,7 @@ final class MissingCoverPrompt: ObservableObject {
     private func consider(_ song: Song?) {
         guard let song, let libraryVM, offer == nil || offer?.phase == .offer else { return }
         // A server's covers come later; a mashup's is made with it.
-        guard song.sourceKind != .subsonic, song.mashup == nil,
+        guard song.sourceKind != .subsonic, !song.isMade,
               ArtworkStore.data(for: song.id) == nil,
               let album = libraryVM.album(containing: song),
               !album.artist.isEmpty, album.artist != "Unknown Artist" else { return }

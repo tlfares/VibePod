@@ -1,6 +1,7 @@
 import Combine
 import SwiftUI
 import MediaAccessibility
+import PhotosUI
 import UIKit
 import WidgetKit
 
@@ -127,7 +128,7 @@ final class SettingsPanelController: UINavigationController {
         case .games:
             let router = services.router
             // Mashups are made of songs already there.
-            controller = LibraryGamesViewController(songs: songs.filter { $0.mashup == nil }) { game in
+            controller = LibraryGamesViewController(songs: songs.filter { !$0.isMade }) { game in
                 router.launchGame?(game)
             }
         case .exclusive:
@@ -306,6 +307,8 @@ struct SettingsView: View {
     @State private var hiddenOpen = false
     @State private var hiddenUnlocked = HiddenSettings.isUnlocked
     @State private var showsWhatsNew = false
+    @State private var aboutOpen = false
+    @State private var feedbackOpen = false
     @State private var hideArtwork = HiddenSettings.hideNowPlayingArtwork
     @State private var alphaFeatures = UserDefaults.standard.bool(forKey: HiddenSettings.alphaFeaturesKey)
     @AppStorage(YearInMusic.earlyKey) private var yearInMusicEarly = false
@@ -604,6 +607,23 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.red)
+                        }
+                    }
+                }
+
+                // About: the developer's other apps, a tip, and a word to him.
+                CollapsibleGlassCard(title: "About", systemImage: "info.circle.fill", expanded: $aboutOpen) {
+                    VStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            FeatureTile(title: "My Other Apps", systemImage: "square.grid.2x2.fill", color: .blue, trailingSymbol: "arrow.up.right") {
+                                UIApplication.shared.open(AboutLinks.otherApps)
+                            }
+                            FeatureTile(title: "Support Me", systemImage: "cup.and.heat.waves.fill", color: .orange, trailingSymbol: "arrow.up.right") {
+                                UIApplication.shared.open(AboutLinks.support)
+                            }
+                        }
+                        CollapsibleGlassCard(title: "Feedback", systemImage: "bubble.left.and.text.bubble.right.fill", expanded: $feedbackOpen) {
+                            FeedbackForm()
                         }
                     }
                 }
@@ -1452,6 +1472,8 @@ private struct FeatureTile: View {
     let systemImage: String
     let color: Color
     var isBeta = false
+    /// An outside link: ↗ instead of ›.
+    var trailingSymbol = "chevron.forward"
     let action: () -> Void
 
     var body: some View {
@@ -1479,7 +1501,7 @@ private struct FeatureTile: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.forward")
+                    Image(systemName: trailingSymbol)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 }
@@ -2543,6 +2565,251 @@ struct StreamingNote: View {
             Label(text, systemImage: "arrow.down.circle")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+
+// MARK: - About
+
+enum AboutLinks {
+    static let otherApps = URL(string: "https://tlfares.pages.dev")!
+    static let support = URL(string: "https://buymeacoffee.com/tlfares")!
+}
+
+/// The form of the developer's site, native: sent to him with what helps
+/// (version, device, iOS…), like RemoteGlass's.
+private struct FeedbackForm: View {
+    enum Kind: String, CaseIterable, Identifiable {
+        case feedback = "Feedback", bug = "Bug", idea = "Idea"
+        var id: String { rawValue }
+        var label: LocalizedStringResource {
+            switch self {
+            case .feedback: "Comment"
+            case .bug: "Bug"
+            case .idea: "Idea"
+            }
+        }
+        var placeholder: LocalizedStringResource {
+            switch self {
+            case .feedback: "What do you think of VibePod?"
+            case .bug: "What isn’t working? On which device?"
+            case .idea: "What are you missing?"
+            }
+        }
+    }
+
+    enum SendState: Equatable {
+        case idle, sending, sent, failed(String)
+    }
+
+    @State private var kind: Kind = .feedback
+    @State private var message = ""
+    @State private var contact = ""
+    @State private var photoItem: PhotosPickerItem?
+    @State private var attachment: Data?
+    @State private var state: SendState = .idle
+    @FocusState private var focused: Bool
+
+    private var context: String { FeedbackSender.context }
+    private var maxMessage: Int { max(200, FeedbackSender.maxMessage - context.count - 2) }
+    private var trimmed: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Type", selection: $kind) {
+                ForEach(Kind.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            TextField(String(localized: kind.placeholder), text: $message, axis: .vertical)
+                .lineLimit(5...10)
+                .focused($focused)
+                .padding(12)
+                .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 16))
+                .onChange(of: message) { _, value in
+                    if value.count > maxMessage { message = String(value.prefix(maxMessage)) }
+                    if case .sent = state { state = .idle }
+                }
+
+            TextField("Contact (optional): Telegram, X or email", text: $contact, axis: .vertical)
+                .lineLimit(1...3)
+                .textContentType(.emailAddress)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .padding(12)
+                .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 16))
+
+            HStack(spacing: 10) {
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label(attachment == nil ? "Screenshot" : "Screenshot Attached", systemImage: attachment == nil ? "paperclip" : "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                if attachment != nil {
+                    Button("Remove Screenshot", systemImage: "xmark") {
+                        photoItem = nil
+                        attachment = nil
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .onChange(of: photoItem) { _, item in
+                Task { attachment = await FeedbackSender.jpegData(from: item) }
+            }
+
+            Button(action: send) {
+                HStack(spacing: 8) {
+                    if state == .sending { ProgressView() }
+                    Text(state == .sending ? "Sending…" : "Send")
+                }
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .disabled(trimmed.count < 3 || state == .sending)
+
+            switch state {
+            case .sent:
+                Label("Sent, thank you!", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .frame(maxWidth: .infinity)
+            case .failed(let reason):
+                Label(reason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity)
+            default:
+                EmptyView()
+            }
+
+            Text("Sent straight to the developer, with: \(context)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 4)
+        .animation(.smooth(duration: 0.3), value: state)
+        .animation(.smooth(duration: 0.3), value: attachment != nil)
+    }
+
+    private func send() {
+        focused = false
+        state = .sending
+        let report = FeedbackSender.Report(kind: kind.rawValue, message: trimmed, context: context, contact: contact, attachment: attachment)
+        Task {
+            do {
+                try await FeedbackSender.send(report)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                message = ""
+                contact = ""
+                photoItem = nil
+                attachment = nil
+                state = .sent
+            } catch let error as FeedbackSender.Failure {
+                state = .failed(error.message)
+            } catch {
+                state = .failed(FeedbackSender.Failure.network.message)
+            }
+        }
+    }
+}
+
+private enum FeedbackSender {
+    /// The Worker behind the site's form, which passes it on to the developer.
+    static let endpoint = URL(string: "https://feedback.tlfares.workers.dev")!
+    /// It only takes what comes from the site.
+    static let origin = "https://tlfares.pages.dev"
+    static let maxMessage = 2000
+    static let maxFile = 10 * 1024 * 1024
+
+    struct Report: Sendable {
+        var kind: String
+        var message: String
+        var context: String
+        var contact: String
+        var attachment: Data?
+    }
+
+    enum Failure: Error {
+        case tooMany, tooLarge, network
+        var message: String {
+            switch self {
+            case .tooMany: String(localized: "Too many messages. Try again in a moment.")
+            case .tooLarge: String(localized: "The screenshot is over 10 MB.")
+            case .network: String(localized: "Couldn’t send it. Try again later.")
+            }
+        }
+    }
+
+    /// "VibePod 1.2 (14) · iPhone16,1 · iOS 26.1 · fr-FR".
+    @MainActor
+    static var context: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let system = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
+        let language = Locale.preferredLanguages.first ?? Locale.current.identifier
+        return "VibePod \(version) (\(build)) · \(modelIdentifier) · \(system) · \(language)"
+    }
+
+    /// "iPhone16,1", more precise than "iPhone".
+    @MainActor
+    static var modelIdentifier: String {
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return simulated + " (Simulator)" }
+        var system = utsname()
+        uname(&system)
+        let identifier = withUnsafeBytes(of: &system.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return identifier.isEmpty ? UIDevice.current.model : identifier
+    }
+
+    /// The screenshot as JPEG, which Telegram shows as is.
+    static func jpegData(from item: PhotosPickerItem?) async -> Data? {
+        guard let item, let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+        guard let image = UIImage(data: data) else { return data }
+        return image.jpegData(compressionQuality: 0.85) ?? data
+    }
+
+    static func send(_ report: Report) async throws {
+        if let attachment = report.attachment, attachment.count > maxFile { throw Failure.tooLarge }
+        let boundary = "VibePod-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("kind", report.kind)
+        field("app", "VibePod")
+        // The Worker reads its own fields only: the device's details go in the message.
+        field("message", String("\(report.message)\n\n\(report.context)".prefix(maxMessage)))
+        field("contact", report.contact.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let attachment = report.attachment {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"screenshot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+            body.append(attachment)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: endpoint, timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        let (_, response) = try await URLSession.shared.upload(for: request, from: body)
+        switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200..<300: return
+        case 429: throw Failure.tooMany
+        case 413: throw Failure.tooLarge
+        default: throw Failure.network
         }
     }
 }

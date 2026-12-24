@@ -253,6 +253,25 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    /// Opens a page from the assistant: over the tab its sheet covers, or, as
+    /// the Assistant tab has no pages of its own, in the tab the page belongs to.
+    func openFromAssistant(_ route: LibraryRoute) {
+        guard selectedTab == .assistant || selectedTab == .settings else { return open(route) }
+        let home: AppTab = switch route {
+        case .playlist: .playlists
+        case .album: .albums
+        default: .library
+        }
+        guard home != .library, visibleTabs.contains(home) else { return openInLibrary(route) }
+        showSettings = false
+        selectedTab = home
+        if let navigator = navigators[home]?.controller {
+            navigator.setRoutes([route], animated: false)
+        } else {
+            paths[home] = [route]
+        }
+    }
+
     /// Like `open`, but jumps to the Library tab first (widget deep links).
     func openInLibrary(_ route: LibraryRoute) {
         selectedTab = .library

@@ -116,8 +116,13 @@ struct PlayerPanelContent: View {
     /// Sideways the lyrics reach past their column, to the slider's ends.
     var lyricsSpread: CGFloat = 0
 
+    /// Up Next is built ahead, once the page has settled, and kept: built at
+    /// the tap, it took the slide's first frames.
+    @State private var queueReady = false
+
     var body: some View {
         let showsQueue = playerVM.panel == .queue
+        let switches = playerVM.panelCrossFades
         ZStack {
             Group {
                 if lyricsReady || playerVM.showLyrics {
@@ -127,16 +132,42 @@ struct PlayerPanelContent: View {
                 }
             }
             .padding(.horizontal, -lyricsSpread)
-            .opacity(showsQueue ? 0 : 1)
-            .allowsHitTesting(!showsQueue)
-            .accessibilityHidden(showsQueue)
+            .modifier(PanelPage(isShown: !showsQueue, side: -1, animates: switches))
 
-            if showsQueue {
+            if queueReady || showsQueue {
                 PlayerQueuePanel(playerVM: playerVM, inset: queueInset, top: queueTop)
-                    .transition(.opacity)
+                    .modifier(PanelPage(isShown: showsQueue, side: 1, animates: switches))
+                    .transition(.identity)
             }
         }
-        .animation(playerVM.panelCrossFades ? .easeInOut(duration: 0.25) : nil, value: showsQueue)
+        .task(id: lyricsReady) {
+            guard lyricsReady, !queueReady else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            queueReady = true
+        }
+    }
+}
+
+/// One of the player's two pages. From one to the other they slide a little
+/// sideways, the way their buttons sit: lyrics on the left, Up Next on the
+/// right.
+private struct PanelPage: ViewModifier {
+    let isShown: Bool
+    /// The side it leaves by: -1 left, 1 right.
+    let side: CGFloat
+    let animates: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: isShown ? 0 : side * 56)
+            .animation(animates ? .spring(duration: 0.5, bounce: 0) : nil, value: isShown)
+            // The page leaving is mostly gone before the other shows: two
+            // texts fading through each other were a blur of both.
+            .opacity(isShown ? 1 : 0)
+            .animation(animates ? (isShown ? .easeInOut(duration: 0.3).delay(0.06) : .easeOut(duration: 0.18)) : nil, value: isShown)
+            .allowsHitTesting(isShown)
+            .accessibilityHidden(!isShown)
     }
 }
 
@@ -146,6 +177,10 @@ struct PlayerQueuePanel: View {
     @ObservedObject var playerVM: PlayerViewModel
     let inset: CGFloat
     var top: CGFloat = 6
+    /// Set where it's shown by something else than the player's page.
+    var isShown: Bool?
+    /// Off where a side swipe already means something else.
+    var swipesToDelete = true
 
     var body: some View {
         PlayerQueueList(
@@ -153,9 +188,10 @@ struct PlayerQueuePanel: View {
             queue: playerVM.queue,
             currentIndex: playerVM.currentIndex,
             repeats: playerVM.repeatMode == .all,
-            shown: playerVM.showsQueue,
+            shown: isShown ?? playerVM.showsQueue,
             inset: inset,
-            top: top
+            top: top,
+            swipesToDelete: swipesToDelete
         )
     }
 }
@@ -168,6 +204,7 @@ private struct PlayerQueueList: UIViewRepresentable {
     let shown: Bool
     let inset: CGFloat
     let top: CGFloat
+    let swipesToDelete: Bool
 
     func makeUIView(context: Context) -> PlayerQueueListView {
         // Built while the phone turns (each layout has its own list), its
@@ -178,6 +215,7 @@ private struct PlayerQueueList: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlayerQueueListView, context: Context) {
+        view.swipesToDelete = swipesToDelete
         view.setMargins(inset: inset, top: top)
         view.update(queue: queue, currentIndex: currentIndex, repeats: repeats)
         view.setShown(shown)
@@ -232,6 +270,10 @@ final class PlayerQueueListView: UIView, UITableViewDataSource, UITableViewDeleg
     private enum Section: Int, CaseIterable {
         case history, controls, header, upcoming, empty
     }
+
+    var swipesToDelete = true
+    /// A song was just picked here: the list follows it, up to what's next.
+    private var pickedAt = Date.distantPast
 
     private let playerVM: PlayerViewModel
     private let table = QueueTableView(frame: .zero, style: .plain)
@@ -382,6 +424,12 @@ final class PlayerQueueListView: UIView, UITableViewDataSource, UITableViewDeleg
             return
         }
 
+        if window != nil, Date().timeIntervalSince(pickedAt) < 1.5 {
+            pickedAt = .distantPast
+            followPick(history: newHistory, upcoming: newUpcoming)
+            return
+        }
+
         let historyChanges = newHistory.difference(from: history)
         let upcomingChanges = newUpcoming.difference(from: upcoming)
         // A new queue or a reshuffle: start over without a cascade of rows.
@@ -416,6 +464,77 @@ final class PlayerQueueListView: UIView, UITableViewDataSource, UITableViewDeleg
         reconfigure(.header)
         if repeatsChanged { reconfigure(.empty) }
         refreshClaim()
+    }
+
+    /// A song picked in the list: back to the resting place, the song after
+    /// it gliding from where it was up to the first place, with those below.
+    /// Left where it was, the list ended up far down among later songs.
+    private func followPick(history newHistory: [Song], upcoming newUpcoming: [Song]) {
+        // Where the next song stands now (just below the one picked).
+        let skipped = newHistory.count - history.count
+        let nextPath = IndexPath(row: skipped, section: Section.upcoming.rawValue)
+        let nextWasListed = skipped > 0 && upcoming.indices.contains(skipped)
+        let before = nextWasListed ? table.rectForRow(at: nextPath).minY - table.contentOffset.y : nil
+        // What's above it leaves as it was, fading.
+        var leaving: UIView?
+        if let before {
+            let above = CGRect(x: 0, y: 0, width: table.bounds.width, height: min(max(before, 0), table.bounds.height))
+            if above.height > 1 {
+                leaving = resizableSnapshotView(from: above, afterScreenUpdates: false, withCapInsets: .zero)
+                leaving?.frame = above
+            }
+        } else {
+            leaving = snapshotView(afterScreenUpdates: false)
+        }
+
+        UIView.performWithoutAnimation {
+            table.setContentOffset(table.contentOffset, animated: false)
+            history = newHistory
+            upcoming = newUpcoming
+            table.reloadData()
+            returnToRest()
+            table.layoutIfNeeded()
+            refreshClaim()
+        }
+
+        let songs = table.visibleCells.filter { table.indexPath(for: $0)?.section == Section.upcoming.rawValue }
+        let others = table.visibleCells.filter { !songs.contains($0) }
+        let after = table.rectForRow(at: IndexPath(row: 0, section: upcoming.isEmpty ? Section.empty.rawValue : Section.upcoming.rawValue)).minY - table.contentOffset.y
+        let way = (before ?? after) - after
+        // The capsules and title were already there: they stay put, the
+        // songs above the next one leaving under them.
+        let titleWasShown = before.map { abs($0 - after - CGFloat(skipped) * songHeight) < 1 } ?? false
+        let window = UIView(frame: CGRect(x: 0, y: titleWasShown ? after : 0, width: bounds.width, height: bounds.height))
+        window.clipsToBounds = true
+        window.isUserInteractionEnabled = false
+        if let leaving {
+            leaving.frame.origin.y -= window.frame.minY
+            window.addSubview(leaving)
+            addSubview(window)
+        }
+        UIView.performWithoutAnimation {
+            songs.forEach {
+                $0.transform = CGAffineTransform(translationX: 0, y: way)
+                if before == nil { $0.alpha = 0 }
+            }
+            if !titleWasShown { others.forEach { $0.alpha = 0 } }
+        }
+        UIView.animate(springDuration: 0.55, bounce: 0, options: [.allowUserInteraction]) {
+            songs.forEach {
+                $0.transform = .identity
+                $0.alpha = 1
+            }
+            // Together, so they never cross.
+            leaving?.transform = CGAffineTransform(translationX: 0, y: -way)
+        }
+        UIView.animate(withDuration: 0.3, delay: 0.16, options: [.curveEaseOut, .allowUserInteraction]) {
+            others.forEach { $0.alpha = 1 }
+        }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
+            leaving?.alpha = 0
+        } completion: { _ in
+            window.removeFromSuperview()
+        }
     }
 
     /// Over hidden songs played, a pull down is the list's, not the player's.
@@ -660,8 +779,10 @@ final class PlayerQueueListView: UIView, UITableViewDataSource, UITableViewDeleg
                 ? UIHostingConfiguration { QueueSectionTitle(title: "History", summary: nil, inset: inset, top: top) }.margins(.all, 0)
                 : nil
         case .controls:
+            // The full screen video's column.
+            let isNarrow = !swipesToDelete
             cell.contentConfiguration = UIHostingConfiguration {
-                QueueModeButtons(playerVM: playerVM)
+                QueueModeButtons(playerVM: playerVM, isNarrow: isNarrow)
                     .padding(.horizontal, inset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
@@ -707,10 +828,12 @@ final class PlayerQueueListView: UIView, UITableViewDataSource, UITableViewDeleg
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard let index = queueIndex(at: indexPath) else { return }
+        pickedAt = Date()
         playerVM.playQueueItem(at: index)
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard swipesToDelete else { return UISwipeActionsConfiguration(actions: []) }
         guard indexPath.section == Section.upcoming.rawValue, let song = song(at: indexPath) else { return nil }
         let delete = UIContextualAction(style: .destructive, title: String(localized: "Delete")) { [weak self] _, _, done in
             guard let self, let row = self.upcoming.firstIndex(where: { $0.id == song.id }) else { return done(false) }
@@ -921,34 +1044,35 @@ private struct QueueEmptyNote: View {
 /// Shuffle, repeat and AutoMix, as capsules lit in the cover's color.
 private struct QueueModeButtons: View {
     @ObservedObject var playerVM: PlayerViewModel
+    var isNarrow = false
     @AppStorage(MusicPlayerService.autoMixKey) private var autoMix = false
     @AppTintSelection private var appTint
 
     var body: some View {
         let tint = playerVM.currentSong?.coverTint ?? appTint.color
-        HStack(spacing: 12) {
+        HStack(spacing: isNarrow ? 8 : 12) {
             Button {
                 playerVM.toggleShuffle()
             } label: {
-                QueueToggleLabel(title: "Shuffle", systemImage: "shuffle")
+                QueueToggleLabel(title: "Shuffle", systemImage: "shuffle", isNarrow: isNarrow)
             }
             .buttonStyle(QueueToggleStyle(isOn: playerVM.shuffleMode == .on, tint: tint))
 
             Button {
                 playerVM.toggleRepeat()
             } label: {
-                QueueToggleLabel(title: repeatTitle, systemImage: playerVM.repeatMode == .one ? "repeat.1" : "repeat")
+                QueueToggleLabel(title: repeatTitle, systemImage: playerVM.repeatMode == .one ? "repeat.1" : "repeat", isNarrow: isNarrow)
             }
             .buttonStyle(QueueToggleStyle(isOn: playerVM.repeatMode != .off, tint: tint))
 
             Button {
                 autoMix.toggle()
             } label: {
-                QueueToggleLabel(title: "AutoMix", systemImage: "circlebadge.2.fill")
+                QueueToggleLabel(title: "AutoMix", systemImage: "circlebadge.2.fill", isNarrow: isNarrow)
             }
             .buttonStyle(QueueToggleStyle(isOn: autoMix, tint: tint))
         }
-        .font(.subheadline.weight(.semibold))
+        .font((isNarrow ? Font.footnote : .subheadline).weight(.semibold))
         .lineLimit(1)
         .minimumScaleFactor(0.75)
     }
@@ -966,14 +1090,15 @@ private struct QueueModeButtons: View {
 private struct QueueToggleLabel: View {
     let title: LocalizedStringKey
     let systemImage: String
+    var isNarrow = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isNarrow ? 4 : 6) {
             Image(systemName: systemImage)
                 .contentTransition(.symbolEffect(.replace))
             Text(title)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, isNarrow ? 6 : 10)
         .frame(maxWidth: .infinity)
     }
 }

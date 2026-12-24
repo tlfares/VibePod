@@ -126,7 +126,7 @@ struct LibraryIndex {
 
     init(songs: [Song]) {
         // Mashups have their playlist; they're no artist's or album's.
-        let songs = songs.filter { $0.mashup == nil }
+        let songs = songs.filter { !$0.isMade }
         var singles: [Album] = []
         var byName: [String: [Song]] = [:]
         for song in songs {

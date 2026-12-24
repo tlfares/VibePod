@@ -25,7 +25,7 @@ struct GamesTabView: View {
 
     var body: some View {
         // Mashups are made of songs already there.
-        GamesMenu(songs: libraryVM.songs.filter { $0.mashup == nil }) { router.launchGame?($0) }
+        GamesMenu(songs: libraryVM.songs.filter { !$0.isMade }) { router.launchGame?($0) }
             // Counted again when the library changes.
             .id(libraryVM.songs.count)
             .ignoresSafeArea()
@@ -252,6 +252,9 @@ final class LibraryGamesViewController: UIViewController {
         case .echoes:
             guard let lyrical = counts.lyrical else { return }
             songs = lyrical
+        case .remix:
+            guard let playable = counts.decodable else { return }
+            songs = playable
         case .mashup:
             guard let playable = counts.decodable, playable.count >= 2 else { return }
             songs = playable
@@ -261,7 +264,7 @@ final class LibraryGamesViewController: UIViewController {
         }).tint(AppTint.gamesColor)
             .environment(\.appServicesStorage, AppServices(libraryVM: AppModel.shared.libraryVM, playerVM: AppModel.shared.playerVM, router: AppRouter(), importService: AppModel.shared.importService))
             .environmentObject(AppModel.shared.libraryVM))
-        if mode == .mashup {
+        if mode == .mashup || mode == .remix {
             // A stage of its own, like the player.
             host.modalPresentationStyle = .fullScreen
             host.overrideUserInterfaceStyle = .dark
@@ -323,7 +326,7 @@ private struct GamesBoard: View {
             .padding(.vertical, 12)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Playground")
+                Text("Lab")
                     .font(.title2.bold())
                 Text("Silly things to do with your songs.")
                     .font(.subheadline)
@@ -343,7 +346,7 @@ private struct GamesBoard: View {
             .padding(.bottom, streamedOnly > 0 ? 8 : 24)
 
             if streamedOnly > 0 {
-                Text("Music Tiles and the Playground read the whole song: download your server songs to play them there.")
+                Text("Music Tiles and the Lab read the whole song: download your server songs to play them there.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -376,7 +379,7 @@ private struct GamesBoard: View {
 
     /// Needs the separation model, not downloaded yet.
     private func needsModel(_ mode: PlaygroundMode) -> Bool {
-        (mode == .aCappella || mode == .mashup) && !model.isInstalled
+        mode != .echoes && !model.isInstalled
     }
 
     /// The orange line under a card that needs the model.
@@ -408,7 +411,7 @@ private struct GamesBoard: View {
 
     private func playgroundDetail(_ mode: PlaygroundMode) -> String? {
         switch mode {
-        case .aCappella:
+        case .aCappella, .remix:
             return SingAlongModel.isSupported || model.isInstalled ? nil : HiddenSettings.needsModelNote
         case .echoes:
             return counts.lyrical.map { $0.count < 2 ? String(localized: "Needs the lyrics of two songs") : nil } ?? nil
@@ -422,7 +425,7 @@ private struct GamesBoard: View {
         if mode == .echoes { return (counts.lyrical?.count ?? 0) >= 2 }
         guard counts.decodable?.isEmpty == false else { return false }
         switch mode {
-        case .aCappella: return model.isInstalled || SingAlongModel.isSupported
+        case .aCappella, .remix: return model.isInstalled || SingAlongModel.isSupported
         case .echoes: return false
         case .mashup: return (model.isInstalled || SingAlongModel.isSupported) && (counts.decodable?.count ?? 0) >= 2
         }
@@ -901,7 +904,7 @@ struct GamePauseButton: View {
 // MARK: - Playground
 
 enum PlaygroundMode: CaseIterable, Identifiable {
-    case aCappella, mashup, echoes
+    case aCappella, remix, mashup, echoes
 
     var id: Self { self }
 
@@ -910,6 +913,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: String(localized: "A Cappella")
         case .echoes: String(localized: "Echoes")
         case .mashup: String(localized: "Mashup")
+        case .remix: String(localized: "Remix")
         }
     }
 
@@ -918,6 +922,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: String(localized: "Just the vocals, no music.")
         case .echoes: String(localized: "The lines your songs have in common.")
         case .mashup: String(localized: "The vocals of one song over the music of another.")
+        case .remix: String(localized: "Any song remade as house, phonk or lo-fi.")
         }
     }
 
@@ -926,6 +931,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: "music.mic"
         case .echoes: EchoesView.symbol
         case .mashup: "waveform.and.mic"
+        case .remix: "slider.vertical.3"
         }
     }
 
@@ -934,6 +940,7 @@ enum PlaygroundMode: CaseIterable, Identifiable {
         case .aCappella: AppTint.red.color
         case .echoes: AppTint.green.color
         case .mashup: AppTint.purple.color
+        case .remix: AppTint.blue.color
         }
     }
 }
@@ -961,6 +968,8 @@ struct PlaygroundView: View {
             }
         case .mashup:
             MashupView(songs: songs, onClose: onClose)
+        case .remix:
+            RemixView(songs: songs, onClose: onClose)
         case .echoes:
             NavigationStack {
                 EchoesView(songs: songs)

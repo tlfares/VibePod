@@ -322,9 +322,42 @@ enum MashupCoverArt {
         }
     }
 
+    // MARK: A remix's
+
+    /// The cover as it is.
+    static func plain(_ cover: CGImage?, side: Int) -> CGImage? {
+        guard let cover else { return nil }
+        return draw(side: side) { context, s in fill(CGRect(x: 0, y: 0, width: s, height: s), with: cover, in: context) }
+    }
+
+    /// The cover cut in strips, some of them slipped sideways.
+    static func slices(_ cover: CGImage?, seed: Int, side: Int) -> CGImage? {
+        guard let cover else { return nil }
+        return draw(side: side) { context, s in
+            var random = RemixRandom(seed + 7)
+            var y: CGFloat = 0
+            var previous: CGFloat = 0
+            while y < s {
+                let height = min(s - y, s * CGFloat(0.045 + 0.10 * random.unit()))
+                var shift = CGFloat(random.unit() * 2 - 1) * s * 0.17
+                // Never two strips that look like one.
+                if abs(shift - previous) < s * 0.05 { shift = previous > 0 ? previous - s * 0.12 : previous + s * 0.12 }
+                previous = shift
+                context.saveGState()
+                context.clip(to: CGRect(x: 0, y: y, width: s, height: height))
+                // What leaves on one side comes back on the other.
+                for turn in [-1, 0, 1] as [CGFloat] {
+                    fill(CGRect(x: shift + turn * s, y: 0, width: s, height: s), with: cover, in: context)
+                }
+                context.restoreGState()
+                y += height
+            }
+        }
+    }
+
     // MARK: Text
 
-    private enum Weight {
+    enum Weight {
         case semibold, bold
     }
 
@@ -336,7 +369,7 @@ enum MashupCoverArt {
         #endif
     }
 
-    private static func text(_ string: String, size: CGFloat, weight: Weight, alpha: CGFloat = 1, kern: CGFloat = 0,
+    static func text(_ string: String, size: CGFloat, weight: Weight, alpha: CGFloat = 1, color: CGColor? = nil, kern: CGFloat = 0,
                              lineHeight: CGFloat = 1, truncates: Bool = false) -> NSAttributedString {
         var settings: [CTParagraphStyleSetting] = []
         var multiple = lineHeight
@@ -346,7 +379,7 @@ enum MashupCoverArt {
         let paragraph = CTParagraphStyleCreate(settings, settings.count)
         return NSAttributedString(string: string, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font(size: size, weight: weight),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: alpha),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color ?? CGColor(gray: 1, alpha: alpha),
             NSAttributedString.Key(kCTKernAttributeName as String): kern,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph
         ])
@@ -365,7 +398,7 @@ enum MashupCoverArt {
     }
 
     /// `rect` from the top left, like the rest.
-    private static func drawText(_ text: NSAttributedString, in rect: CGRect, context: CGContext) {
+    static func drawText(_ text: NSAttributedString, in rect: CGRect, context: CGContext) {
         let setter = CTFramesetterCreateWithAttributedString(text)
         context.saveGState()
         context.translateBy(x: rect.minX, y: rect.maxY)
@@ -379,7 +412,7 @@ enum MashupCoverArt {
     // MARK: Drawing
 
     /// A square bitmap, counted from the top left.
-    private static func draw(side: Int, _ body: (CGContext, CGFloat) -> Void) -> CGImage? {
+    static func draw(side: Int, _ body: (CGContext, CGFloat) -> Void) -> CGImage? {
         guard side > 0, let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                                 bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
@@ -394,7 +427,7 @@ enum MashupCoverArt {
     }
 
     /// A cover filling `rect` (cropped to it), or a dark square.
-    private static func fill(_ rect: CGRect, with image: CGImage?, in context: CGContext) {
+    static func fill(_ rect: CGRect, with image: CGImage?, in context: CGContext) {
         guard let image, image.width > 0, image.height > 0 else {
             context.setFillColor(gray: 0.16, alpha: 1)
             context.fill(rect)
@@ -436,7 +469,7 @@ extension MashupCoverArt {
 }
 #endif
 
-private extension CGContext {
+extension CGContext {
     /// An image the right way up in a context counted from the top left.
     func draw(flipped image: CGImage, in rect: CGRect) {
         saveGState()

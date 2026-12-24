@@ -260,7 +260,7 @@ struct MacPlayerBar: View {
             }
         }
         // Under the Now Playing card's own glass while it morphs.
-        .opacity(!isReplica && morph.hidesFloatingGlass ? 0.02 : 1)
+        .opacity(!isReplica && morph.hidesFloatingGlass ? 0 : 1)
         // A click anywhere the buttons leave free opens Now Playing.
         .contentShape(Capsule())
         .onTapGesture { if !isReplica { openPlayer() } }

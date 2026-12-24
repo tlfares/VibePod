@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Names as people say them: no case, accents or punctuation, "&" as "and".
 enum AssistantText {
@@ -233,8 +234,9 @@ final class AssistantLibrary {
 
     func resolve(_ query: SongQuery) -> Resolution {
         var result = Resolution()
+        let french = AssistantService.prefersFrench
         if query.nowPlaying == true {
-            if let nowPlaying { result.songs = [nowPlaying] } else { result.missing.append("the current song (nothing is playing)") }
+            if let nowPlaying { result.songs = [nowPlaying] } else { result.missing.append(french ? "le son en cours (rien ne joue)" : "the current song (nothing is playing)") }
             return result
         }
 
@@ -259,7 +261,7 @@ final class AssistantLibrary {
             var keys = Set<String>()
             for artist in artists {
                 let found = artistKeySet(for: artist)
-                if found.isEmpty { result.missing.append("artist “\(artist)”") }
+                if found.isEmpty { result.missing.append((french ? "l’artiste " : "artist ") + "“\(artist)”") }
                 keys.formUnion(found)
             }
             pool = pool.filter { song in
@@ -282,7 +284,7 @@ final class AssistantLibrary {
             var keys = Set<String>()
             for album in albums {
                 let found = AssistantText.match(album, in: candidates)
-                if found.isEmpty { result.missing.append("album “\(album)”") }
+                if found.isEmpty { result.missing.append((french ? "l’album " : "album ") + "“\(album)”") }
                 keys.formUnion(found)
             }
             pool = pool.filter { keys.contains(AssistantText.normalize($0.album)) }
@@ -292,7 +294,7 @@ final class AssistantLibrary {
             var keys = Set<String>()
             for genre in genres {
                 let found = genreKeySet(for: genre)
-                if found.isEmpty { result.missing.append("genre “\(genre)”") }
+                if found.isEmpty { result.missing.append((french ? "le genre " : "genre ") + "“\(genre)”") }
                 keys.formUnion(found)
             }
             pool = pool.filter { keys.contains(genreKeys[$0.id] ?? "") }
@@ -301,12 +303,29 @@ final class AssistantLibrary {
         // Songs about a subject, the closest first: those whose title or
         // lyrics summary says it, then those that use the most of its words.
         var relevance: [UUID: Int]?
-        if let subjects = query.about?.nonEmpty {
+        // "Songs with French in them": lines sung in that language, not
+        // songs that talk about France.
+        if let subjects = query.about?.nonEmpty, let language = Self.language(in: subjects) {
+            var counts: [UUID: Int] = [:]
+            let isWhole = Self.asksWholeSongs(subjects)
+            for song in pool {
+                // "Mes sons en français": sung in it, not a line or two.
+                if isWhole {
+                    if LyricsTextIndex.shared.mainLanguage(of: song) == language { counts[song.id] = 1 }
+                    continue
+                }
+                let lines = LyricsTextIndex.shared.foreignLines(for: song, in: language)
+                if !lines.isEmpty { counts[song.id] = lines.count }
+            }
+            pool = pool.filter { counts[$0.id] != nil }
+            relevance = counts
+            if pool.isEmpty { result.missing.append(french ? "des paroles dans cette langue" : "lyrics in that language") }
+        } else if let subjects = query.about?.nonEmpty {
             let scores = subjectScores(of: pool, subjects)
             let read = Self.readSubjects[Self.subjectKey(subjects)]
             pool = pool.filter { scores[$0.id] != nil && read?.contains($0.id) != false }
             relevance = scores
-            if pool.isEmpty { result.missing.append("songs about “\(subjects.joined(separator: "”, “"))”") }
+            if pool.isEmpty { result.missing.append((french ? "des sons sur " : "songs about ") + "“\(subjects.joined(separator: "”, “"))”") }
         }
 
         if query.yearFrom != nil || query.yearTo != nil {
@@ -314,12 +333,32 @@ final class AssistantLibrary {
             pool = pool.filter { $0.year > 0 && $0.year >= min(from, to) && $0.year <= max(from, to) }
         }
 
+        if let interval = query.playedInterval {
+            let plays = history.plays(in: interval)
+            pool = pool.filter { (plays[$0.id] ?? 0) > 0 }
+            if pool.isEmpty {
+                result.missing.append((french ? "des écoutes du " : "plays from ") + query.playedText(french: french))
+            }
+        }
+
+        if query.withLyrics == false { pool = pool.filter { $0.lrcFilePath == nil } }
         if query.withLyrics == true {
             pool = pool.filter { $0.lrcFilePath != nil }
         }
 
+        if let from = query.songMinutesFrom { pool = pool.filter { $0.duration >= Double(from * 60) } }
+        if let to = query.songMinutesTo { pool = pool.filter { $0.duration > 0 && $0.duration <= Double(to * 60) } }
+
+        if let words = query.titleWords?.nonEmpty {
+            pool = pool.filter { song in
+                let title = AssistantText.normalize(song.title)
+                return words.contains { AssistantText.containsWords(title, AssistantText.normalize($0)) }
+            }
+            if pool.isEmpty { result.missing.append("“\(words.joined(separator: "”, “"))”") }
+        }
+
         if let mood = query.mood {
-            if sound.isEmpty { result.missing.append("song moods (the library hasn't been analyzed in Stats)") }
+            if sound.isEmpty { result.missing.append(french ? "l’ambiance des sons (la bibliothèque n’est pas analysée, dans Stats)" : "song moods (the library hasn't been analyzed in Stats)") }
             // A leaning, not a wall: an artist with no calm song still gives
             // their calmest third for a sleep mix.
             let measured = pool.filter { sound[$0.id] != nil }
@@ -340,7 +379,7 @@ final class AssistantLibrary {
             }
             // The most fitting first, cut to the mix's length: a calm mix
             // is the calmest songs (shuffled after), not any calm one.
-            let wanted = query.limit ?? 40
+            let wanted = query.limit ?? max(40, (query.minutes ?? 0) / 2)
             if pool.count > wanted, query.sort == nil || query.sort == .random {
                 let energy = { (song: Song) in self.sound[song.id]?.energy ?? 0.5 }
                 switch mood {
@@ -352,7 +391,7 @@ final class AssistantLibrary {
             pool += unmeasured.prefix(max(0, wanted - pool.count))
         }
         if query.bpmFrom != nil || query.bpmTo != nil {
-            if sound.isEmpty { result.missing.append("tempos (the library hasn't been analyzed in Stats)") }
+            if sound.isEmpty { result.missing.append(french ? "le tempo des sons (la bibliothèque n’est pas analysée, dans Stats)" : "tempos (the library hasn't been analyzed in Stats)") }
             let from = Double(query.bpmFrom ?? 0), to = Double(query.bpmTo ?? 999)
             let inRange = pool.filter { song in
                 guard let bpm = sound[song.id]?.bpm, bpm > 0 else { return false }
@@ -378,7 +417,7 @@ final class AssistantLibrary {
                 for title in titles {
                     let keys = Set(AssistantText.match(AssistantText.baseTitle(title), in: candidates))
                     let found = pool.filter { keys.contains(AssistantText.baseTitle($0.title)) }
-                    if found.isEmpty { result.missing.append("song “\(title)”") }
+                    if found.isEmpty { result.missing.append((french ? "le son " : "song ") + "“\(title)”") }
                     for song in found where !picked.contains(song) { picked.append(song) }
                 }
                 pool = picked
@@ -391,7 +430,7 @@ final class AssistantLibrary {
                 let candidates = Array(Set(pool.map { AssistantText.normalize($0.title) }))
                 let keys = Set(AssistantText.match(title, in: candidates))
                 let found = pool.filter { keys.contains(AssistantText.normalize($0.title)) }
-                if found.isEmpty { result.missing.append("song “\(title)”") }
+                if found.isEmpty { result.missing.append((french ? "le son " : "song ") + "“\(title)”") }
                 // One version of each song, the most played.
                 var seen = Set<String>()
                 for song in found.sorted(by: { $0.playCount > $1.playCount }) {
@@ -404,6 +443,8 @@ final class AssistantLibrary {
 
         var sort = query.sort ?? (query.versions == true ? .title : nil)
         var limit = query.limit
+        // A length cuts the mix by itself.
+        if limit == nil, query.minutes != nil { limit = 500 }
         if query.likeNowPlaying == true {
             if let seed = nowPlaying {
                 let genre = genreKeys[seed.id] ?? ""
@@ -418,7 +459,7 @@ final class AssistantLibrary {
                 sort = sort ?? .random
                 limit = limit ?? 30
             } else {
-                result.missing.append("the current song (nothing is playing)")
+                result.missing.append(french ? "le son en cours (rien ne joue)" : "the current song (nothing is playing)")
             }
         }
 
@@ -428,9 +469,13 @@ final class AssistantLibrary {
             || query.titles != nil || query.yearFrom != nil || query.yearTo != nil || query.versions == true
         if limit == nil, isRanking { limit = 25 }
         if limit == nil, sort == .random, !hasFilters { limit = 50 }
-        if limit == nil, relevance != nil, sort == nil || sort == .random { limit = 40 }
+        if limit == nil, relevance != nil, sort == nil || sort == .random, !Self.asksWholeSongs(query.about ?? []) { limit = 40 }
 
         result.songs = sorted(pool, by: sort, period: query.period, playlistOrder: playlistOrder)
+        if sort == .mostPlayed, let interval = query.playedInterval {
+            let plays = history.plays(in: interval)
+            result.songs = pool.sorted { (plays[$0.id] ?? 0, $0.playCount) > (plays[$1.id] ?? 0, $1.playCount) }
+        }
         // Several artists asked together: a mix, not one after the other.
         if (query.artists?.count ?? 0) > 1, sort == .random || sort == nil, playlistOrder == nil {
             result.songs = interleaved(Dictionary(grouping: result.songs) { artistKeys[$0.id]?.albumArtist ?? "" }.values.map { Array($0) })
@@ -450,6 +495,14 @@ final class AssistantLibrary {
                 .map(\.element)
         }
         if let limit, limit > 0 { result.songs = Array(result.songs.prefix(limit)) }
+        if query.shuffled == true { result.songs.shuffle() }
+        if let minutes = query.minutes, minutes > 0 {
+            var left = TimeInterval(minutes * 60)
+            result.songs = Array(result.songs.prefix { song in
+                defer { left -= song.duration }
+                return left > song.duration / 2
+            })
+        }
         return result
     }
 
@@ -522,6 +575,8 @@ final class AssistantLibrary {
             return songs.shuffled()
         case .mostEnergetic:
             return songs.filter { sound[$0.id] != nil }.sorted { sound[$0.id]!.energy > sound[$1.id]!.energy }
+        case .longest: return songs.sorted { $0.duration > $1.duration }
+        case .shortest: return songs.filter { $0.duration > 0 }.sorted { $0.duration < $1.duration }
         case .calmest:
             return songs.filter { sound[$0.id] != nil }.sorted { sound[$0.id]!.energy < sound[$1.id]!.energy }
         case .newest:
@@ -559,7 +614,10 @@ final class AssistantLibrary {
     /// The Autolist rules doing the same as `query`, when there are some.
     func autolistRules(for query: SongQuery, name: String?) -> AutolistRules? {
         guard query.titles == nil, query.versions != true, query.albums == nil, query.playlists == nil, query.excludeArtists == nil,
-              query.likeNowPlaying != true, query.nowPlaying != true else { return nil }
+              query.likeNowPlaying != true, query.nowPlaying != true,
+              query.about == nil, query.playedInterval == nil, query.minutes == nil, query.titleWords == nil, query.shuffled != true, query.songMinutesFrom == nil, query.songMinutesTo == nil else { return nil }
+        // An Autolist is a mood or a ranking, not both.
+        if query.mood != nil, let sort = query.sort, sort != .random { return nil }
         var rules = AutolistRules()
         // Each new one takes the style after the last one's, for variety.
         let styles = CoverStyle.allCases
@@ -808,12 +866,15 @@ final class AssistantLibrary {
 
         // Plays of the period asked, from the listening history. Release
         // years and decades aren't about when they were played.
-        let range = question.lookFor == .years || question.lookFor == .decades ? nil : period?.historyRange
+        let dates = filter.playedInterval
+        let range = dates != nil || question.lookFor == .years || question.lookFor == .decades ? nil : period?.historyRange
         var periodPlays: [UUID: Int] = [:]
-        if let range {
+        if let dates {
+            periodPlays = history.plays(in: dates)
+        } else if let range {
             for entry in ListeningStatsService.shared.entries(in: range) { periodPlays[entry.songID, default: 0] += 1 }
         }
-        func plays(_ song: Song) -> Int { range == nil ? song.playCount : periodPlays[song.id] ?? 0 }
+        func plays(_ song: Song) -> Int { range == nil && dates == nil ? song.playCount : periodPlays[song.id] ?? 0 }
         func plays(_ songs: [Song]) -> Int { songs.reduce(0) { $0 + plays($1) } }
         func duration(_ songs: [Song]) -> TimeInterval { songs.reduce(0) { $0 + $1.duration } }
 
@@ -848,6 +909,7 @@ final class AssistantLibrary {
         default: break
         }
         if neverPlayed { scope.append(french ? "jamais écoutés" : "never played") }
+        if dates != nil { scope.append((french ? "écoutés du " : "played from ") + filter.playedText(french: french)) }
         var name = scope.isEmpty
             ? (french ? "Toute sa bibliothèque" : "Their whole library")
             : (french ? "Ses sons " : "Their songs ") + scope.joined(separator: ", ")
@@ -869,7 +931,7 @@ final class AssistantLibrary {
         }
         guard !pool.isEmpty else {
             facts.append(name + colon + (french ? " aucun son." : " no songs."))
-            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "")
+            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "", intro: yours + colon + (french ? " aucun son." : " no songs."))
         }
         var total = name + colon + " " + songsText(pool.count) + (french ? " de " : " by ") + artistsText(Set(pool.map(LibraryIndex.artistName(for:))).count)
             + (french ? " sur " : " on ") + albumsText(Set(pool.map { "\($0.album)|\(LibraryIndex.artistName(for: $0))" }).count) + ", "
@@ -897,9 +959,20 @@ final class AssistantLibrary {
         case .firstAdded: french ? "les premiers ajoutés d'abord" : "first added first"
         }
         var lines: [String] = []
+        // What "play it", "make it a playlist" would then mean.
+        var shownSongs = libraryFilter.songs
+        shownSongs.limit = limit
+        shownSongs.sort = switch order {
+        case .leastPlayed: .leastPlayed
+        case .newestRelease: .newest
+        case .oldestRelease: .oldest
+        case .lastAdded: .recentlyAdded
+        default: .mostPlayed
+        }
         switch lookFor {
         case .count, .nothing:
-            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "")
+            shownSongs.limit = nil
+            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "", intro: "**\(yours)**" + total.dropFirst(name.count) + ".", songs: libraryFilter.namesNothing ? nil : shownSongs)
         case .songs:
             if order == .mostSongs || order == .mostAlbums { order = .mostPlayed }
             if order == .fewestSongs { order = .leastPlayed }
@@ -912,6 +985,7 @@ final class AssistantLibrary {
             default: { Double(plays($0)) }
             }
             let highestFirst = [.mostPlayed, .longest, .newestRelease, .lastAdded].contains(order)
+            defer { if let only = Array(songs.dropFirst(skip).prefix(limit)).first, limit == 1 { shownSongs = SongQuery(titles: [only.title], artists: [LibraryIndex.artistName(for: only)]) } }
             songs.sort { value($0) != value($1) ? (highestFirst ? value($0) > value($1) : value($0) < value($1)) : $0.title < $1.title }
             lines = songs.dropFirst(skip).prefix(limit).map { song in
                 var details = [playsText(plays(song))]
@@ -949,6 +1023,11 @@ final class AssistantLibrary {
             var groups: [(key: String, songs: [Song])] = Dictionary(grouping: pool.compactMap { song in key(song).map { ($0, song) } }, by: \.0)
                 .map { ($0.key, $0.value.map(\.1)) }
             groups.sort { value($0.songs) != value($1.songs) ? (highestFirst ? value($0.songs) > value($1.songs) : value($0.songs) < value($1.songs)) : $0.key < $1.key }
+            shownSongs.limit = nil
+            if let top = groups.dropFirst(skip).first {
+                if lookFor == .artists { shownSongs.artists = groups.dropFirst(skip).prefix(limit).map(\.key) }
+                if lookFor == .albums { shownSongs.albums = [top.songs[0].album]; shownSongs.sort = nil }
+            }
             let kind = switch lookFor {
             case .albums: french ? "albums" : "albums"
             case .artists: french ? "artistes" : "artists"
@@ -983,8 +1062,9 @@ final class AssistantLibrary {
         let numbered = lines.enumerated().map { "\($0.offset + skip + 1). \($0.element)" }.joined(separator: "\n")
         if skip > 0 {
             facts.append((french ? "Suite du classement, \(orderName), places \(skip + 1) à \(skip + lines.count)" : "Rest of the ranking, \(orderName), places \(skip + 1) to \(skip + lines.count)") + colon + "\n" + numbered)
+            if lines.count == 1 { return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "", shown: 1, intro: "\(skip + 1). " + lines[0], songs: shownSongs) }
             let intro = french ? "Voici la suite, places \(skip + 1) à \(skip + lines.count)\u{00A0}:" : "Here's the rest, places \(skip + 1) to \(skip + lines.count):"
-            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: numbered, shown: lines.count, intro: intro)
+            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: numbered, shown: lines.count, intro: intro, songs: shownSongs)
         }
         let by: String? = switch lookFor {
         case .albums: french ? "par album" : "by album"
@@ -997,10 +1077,105 @@ final class AssistantLibrary {
         let headline = ([yours] + [by].compactMap { $0 } + [orderName]).joined(separator: ", ") + colon
         if lines.count == 1 {
             facts.append((french ? "Réponse (\(orderName))" : "Answer (\(orderName))") + colon + " " + lines[0])
-            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "", shown: 1)
+            return LibraryAnswer(facts: facts.joined(separator: "\n"), list: "", shown: 1, intro: lines[0] + ".", songs: shownSongs)
         }
         facts.append((french ? "Classement, \(orderName)" : "Ranking, \(orderName)") + colon + "\n" + numbered)
-        return LibraryAnswer(facts: facts.joined(separator: "\n"), list: numbered, shown: lines.count, headline: headline)
+        return LibraryAnswer(facts: facts.joined(separator: "\n"), list: numbered, shown: lines.count, intro: headline, headline: headline, songs: shownSongs)
+    }
+
+    // MARK: Listening dates
+
+    /// What was played between two dates, counted and worded by the app: the
+    /// small model tells these wrong.
+    func listened(_ dates: ListeningDates, filter: SongQuery, french: Bool) -> (text: String, songs: SongQuery, hours: Double) {
+        var query = SongQuery(sort: .mostPlayed)
+        query.artists = filter.artists
+        query.genres = filter.genres
+        query.playedFrom = SongQuery.day(dates.from)
+        query.playedTo = SongQuery.day(dates.to)
+        query.limit = 25
+        let locale = Locale(identifier: french ? "fr_FR" : "en_US")
+        let colon = french ? "\u{00A0}:" : ":"
+        let all = ListeningStatsService.shared.allEntries()
+        var entries = query.playedInterval.map { interval in all.filter { interval.contains($0.timestamp) } } ?? []
+        if filter.artists != nil || filter.genres != nil {
+            let kept = Set(resolve(SongQuery(artists: filter.artists, genres: filter.genres)).songs.map(\.id))
+            entries = entries.filter { kept.contains($0.songID) }
+        }
+        let title = dates.title.prefix(1).uppercased() + dates.title.dropFirst()
+        guard !entries.isEmpty else {
+            var text = french ? "**\(title)**\(colon) aucune écoute enregistrée." : "**\(title)**\(colon) no plays on record."
+            if let first = all.map(\.timestamp).min(), let end = query.playedInterval?.end, end < first {
+                let since = first.formatted(.dateTime.day().month(.wide).year().locale(locale))
+                text += french ? " Ton historique commence le \(since)." : " Your history starts on \(since)."
+            }
+            return (text, query, 0)
+        }
+        let seconds = entries.reduce(0) { $0 + $1.durationPlayed }
+        let minutes = Int(seconds / 60)
+        let length = minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(String(format: "%02d", minutes % 60))"
+        func plays(_ count: Int) -> String { french ? "\(count) écoute\(count > 1 ? "s" : "")" : "\(count) play\(count == 1 ? "" : "s")" }
+        var text = "**\(title)**\(colon) **\(plays(entries.count))**, **\(length)**" + (french ? " de musique." : " of music.")
+        let artists = Dictionary(grouping: entries, by: \.artist).sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }
+        if artists.count > 1, let top = artists.first {
+            text += french ? " Surtout **\(top.key)** (\(plays(top.value.count)))." : " Mostly **\(top.key)** (\(plays(top.value.count)))."
+        }
+        let songs = Dictionary(grouping: entries, by: \.songID).values.sorted { ($0.count, $1[0].title) > ($1.count, $0[0].title) }
+        text += "\n\n" + songs.prefix(8).enumerated().map { "\($0.offset + 1). **\($0.element[0].title)**, \($0.element[0].artist)\(colon) \(plays($0.element.count))" }.joined(separator: "\n")
+        if songs.count > 8 { text += french ? "\n\nEt \(songs.count - 8) autre\(songs.count == 9 ? "" : "s") son\(songs.count == 9 ? "" : "s")." : "\n\nAnd \(songs.count - 8) other song\(songs.count == 9 ? "" : "s")." }
+        return (text, query, seconds / 3600)
+    }
+
+    /// Songs described with nothing to do with them: how many, and the first.
+    func shown(_ queries: [SongQuery], title: String?, french: Bool) -> String {
+        let resolution = resolve(queries)
+        guard !resolution.songs.isEmpty else {
+            return french ? "Rien trouvé dans ta bibliothèque." : "Nothing found in your library."
+        }
+        let sort = queries.first?.sort
+        var pool = resolution.songs.count
+        // The cut of a ranking isn't how many there are.
+        if queries.count == 1, var query = queries.first, query.limit == nil, query.minutes == nil, query.about == nil {
+            query.limit = 5000
+            pool = resolve(query).songs.count
+        }
+        let plays = queries.first?.playedInterval.map { history.plays(in: $0) }
+        let counts = sort == .mostPlayed || sort == .leastPlayed
+        let lines = resolution.songs.prefix(10).enumerated().map { index, song in
+            let count = plays?[song.id] ?? song.playCount
+            return "\(index + 1). **\(song.title)**, \(LibraryIndex.artistName(for: song))" + (counts ? (french ? "\u{00A0}: \(count) écoute\(count > 1 ? "s" : "")" : ": \(count) play\(count == 1 ? "" : "s")") : "")
+        }
+        let name = AssistantFollowUp.autoName(queries, title: title).map { " · \($0)" } ?? ""
+        var text = "**\(pool) \(french ? "son" : "song")\(pool > 1 ? "s" : "")**\(name)\n\n" + lines.joined(separator: "\n")
+        if pool > lines.count { text += french ? "\n\nEt \(pool - lines.count) autre\(pool - lines.count == 1 ? "" : "s")." : "\n\nAnd \(pool - lines.count) more." }
+        return text
+    }
+
+    /// The one song a message names, wherever its title is ("quand est-ce que
+    /// j'ai écouté Papaoutai").
+    func songNamed(in message: String) -> SongQuery? {
+        let text = AssistantText.normalize(message)
+        let found = songs.filter { song in
+            let title = AssistantText.baseTitle(song.title)
+            return title.count >= 5 && AssistantText.containsWords(text, title)
+        }
+        guard let longest = found.map({ AssistantText.baseTitle($0.title).count }).max(),
+              let song = found.filter({ AssistantText.baseTitle($0.title).count == longest }).max(by: { $0.playCount < $1.playCount }) else { return nil }
+        // A common word is no title unless it's most of the message.
+        guard longest * (longest >= 8 ? 8 : 5) >= text.count else { return nil }
+        return SongQuery(titles: [song.title], artists: [LibraryIndex.artistName(for: song)])
+    }
+
+    /// Artists side by side, by plays.
+    func compared(_ artists: [String], french: Bool) -> String {
+        let ranked = artists.map { artist in
+            let songs = resolve(SongQuery(artists: [artist])).songs
+            return (artist, songs.count, songs.reduce(0) { $0 + $1.playCount })
+        }.sorted { $0.2 > $1.2 }
+        let lines = ranked.map { french ? "- **\($0.0)**\u{00A0}: \($0.2) écoutes, \($0.1) son\($0.1 > 1 ? "s" : "")" : "- **\($0.0)**: \($0.2) plays, \($0.1) song\($0.1 == 1 ? "" : "s")" }
+        let winner = ranked[0].2 == ranked[1].2 ? (french ? "Égalité parfaite sur tes écoutes\u{00A0}!" : "A perfect tie by your plays!")
+            : french ? "Pour tes oreilles, c’est **\(ranked[0].0)**, sans débat\u{00A0}:" : "By your own ears, it’s **\(ranked[0].0)**, no contest:"
+        return winner + "\n\n" + lines.joined(separator: "\n")
     }
 
     // MARK: Lookups
@@ -1069,6 +1244,12 @@ final class AssistantLibrary {
     /// read.
     func subjectEvidence(for query: SongQuery) -> [(song: Song, text: String)] {
         let words = query.about ?? []
+        if let language = Self.language(in: words) {
+            guard !Self.asksWholeSongs(words) else { return [] }
+            return resolve(query).songs.map { song in
+                (song, LyricsTextIndex.shared.foreignLines(for: song, in: language).prefix(2).joined(separator: " / "))
+            }
+        }
         return resolve(query).songs.map { song in
             var lines: [String] = []
             for word in words where lines.count < 2 {
@@ -1081,6 +1262,30 @@ final class AssistantLibrary {
 
     /// Lines where the word stands whole: "war" isn't in "toward", "boom"
     /// isn't in "boomer".
+    /// The language a subject names ("French expressions", "en espagnol").
+    nonisolated static func language(in subjects: [String]) -> NLLanguage? {
+        let names: [(NLLanguage, [String])] = [
+            (.french, ["french", "francais", "francaise", "francaises"]),
+            (.spanish, ["spanish", "espagnol", "espagnole"]),
+            (.german, ["german", "allemand", "allemande"]),
+            (.italian, ["italian", "italien", "italienne"]),
+            (.japanese, ["japanese", "japonais", "japonaise"]),
+            (.portuguese, ["portuguese", "portugais"]),
+            (.english, ["english", "anglais", "anglaise"]),
+        ]
+        let words = Set(subjects.prefix(2).flatMap { AssistantText.normalize($0).split(separator: " ").map(String.init) })
+        guard words.contains(where: { ["expression", "expressions", "word", "words", "mot", "mots", "line", "lines", "phrase", "phrases", "language", "langue", "lyrics", "paroles", "sung", "chante", "en", "in", "song", "songs", "music", "tracks"].contains($0) }) || words.count == 1 else { return nil }
+        return names.first { !words.isDisjoint(with: $0.1) }?.0
+    }
+
+    /// "En français", "French songs": the whole song is in that language,
+    /// where "French words" are a few lines of it.
+    nonisolated static func asksWholeSongs(_ subjects: [String]) -> Bool {
+        guard language(in: subjects) != nil else { return false }
+        let words = Set(subjects.prefix(2).flatMap { AssistantText.normalize($0).split(separator: " ").map(String.init) })
+        return words.isDisjoint(with: ["expression", "expressions", "word", "words", "mot", "mots", "line", "lines", "ligne", "lignes", "phrase", "phrases", "passage", "passages", "bout", "bouts", "bit", "bits", "part", "parts"])
+    }
+
     private func lyricsLines(of song: Song, saying word: String) -> [String] {
         LyricsTextIndex.shared.wholeWordLines(for: song, word: AssistantText.normalize(word))
     }
@@ -1299,31 +1504,84 @@ extension StatsPeriod {
 }
 
 extension SongQuery {
+    private static let dayFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        return format
+    }()
+
+    static func day(_ date: Date) -> String { dayFormat.string(from: date) }
+
+    /// The dates the songs were played in, both days included.
+    var playedInterval: DateInterval? {
+        let from = playedFrom.flatMap(Self.dayFormat.date), to = playedTo.flatMap(Self.dayFormat.date)
+        guard from != nil || to != nil else { return nil }
+        let end = to.flatMap { Calendar.current.date(byAdding: .day, value: 1, to: $0) } ?? .distantFuture
+        let start = from ?? .distantPast
+        return start < end ? DateInterval(start: start, end: end) : nil
+    }
+
+    var playedText: String { playedText(french: false) }
+
+    func playedText(french: Bool) -> String {
+        let style = Date.FormatStyle(locale: Locale(identifier: french ? "fr_FR" : "en_US")).day().month(.abbreviated).year()
+        let from = playedFrom.flatMap(Self.dayFormat.date)?.formatted(style), to = playedTo.flatMap(Self.dayFormat.date)?.formatted(style)
+        return [from, to].compactMap(\.self).joined(separator: french ? " au " : " to ")
+    }
+
     /// A short line for receipts: "Daft Punk, Justice · 2000–2009".
     var summary: String {
+        let french = AssistantService.prefersFrench
         var parts: [String] = []
-        if nowPlaying == true { parts.append("Current song") }
-        if likeNowPlaying == true { parts.append("Like the current song") }
+        if nowPlaying == true { parts.append(french ? "Son en cours" : "Current song") }
+        if likeNowPlaying == true { parts.append(french ? "Dans le style du son en cours" : "Like the current song") }
         for list in [titles, artists, albums, genres, playlists] {
             if let list = list?.nonEmpty { parts.append(list.prefix(3).joined(separator: ", ") + (list.count > 3 ? "…" : "")) }
+        }
+        if let about, AssistantLibrary.asksWholeSongs(about), let language = AssistantLibrary.language(in: about) {
+            let name = Locale(identifier: french ? "fr" : "en").localizedString(forLanguageCode: language.rawValue) ?? language.rawValue
+            parts.append(french ? "En \(name)" : "In \(name)")
+        } else if let about = about?.first { parts.append(about.prefix(1).uppercased() + about.dropFirst()) }
+        if let words = titleWords?.nonEmpty { parts.append("“" + words.joined(separator: ", ") + "”") }
+        if let songMinutesFrom { parts.append("> \(songMinutesFrom) min") }
+        if let songMinutesTo { parts.append("< \(songMinutesTo) min") }
+        if let excluded = excludeArtists?.nonEmpty { parts.append((french ? "sans " : "without ") + excluded.joined(separator: ", ")) }
+        switch mood {
+        case .calm: parts.append(french ? "Calme" : "Calm")
+        case .energetic: parts.append(french ? "Énergique" : "Energetic")
+        default: break
         }
         switch (yearFrom, yearTo) {
         case let (from?, to?) where from == to: parts.append(String(from))
         case let (from?, to?): parts.append("\(from)–\(to)")
-        case let (from?, nil): parts.append("since \(from)")
-        case let (nil, to?): parts.append("until \(to)")
+        case let (from?, nil): parts.append((french ? "depuis " : "since ") + String(from))
+        case let (nil, to?): parts.append((french ? "jusqu’en " : "until ") + String(to))
         default: break
         }
+        if playedInterval != nil { parts.append(playedText(french: french)) }
         switch sort {
-        case .mostPlayed: parts.append("Most played" + (period.flatMap { $0 == .allTime ? nil : " · \($0.rawValue)" } ?? ""))
-        case .leastPlayed: parts.append("Least played")
-        case .recentlyPlayed: parts.append("Recently played")
-        case .recentlyAdded: parts.append("Recently added")
-        case .neverPlayed: parts.append("Never played")
-        case .forgotten: parts.append("Forgotten favorites")
-        case .random: parts.append("Random")
+        case .mostPlayed: 
+            let span: String? = switch period {
+            case .week: french ? "7 jours" : "7 days"
+            case .month: french ? "30 jours" : "30 days"
+            case .year: french ? "12 mois" : "12 months"
+            default: nil
+            }
+            parts.append((french ? "Les plus écoutés" : "Most played") + (span.map { " · \($0)" } ?? ""))
+        case .leastPlayed: parts.append(french ? "Les moins écoutés" : "Least played")
+        case .recentlyPlayed: parts.append(french ? "Écoutés récemment" : "Recently played")
+        case .recentlyAdded: parts.append(french ? "Derniers ajouts" : "Recently added")
+        case .neverPlayed: parts.append(french ? "Jamais écoutés" : "Never played")
+        case .forgotten: parts.append(french ? "Favoris oubliés" : "Forgotten favorites")
+        case .newest: parts.append(french ? "Les plus récents" : "Newest")
+        case .oldest: parts.append(french ? "Les plus anciens" : "Oldest")
+        case .longest: parts.append(french ? "Les plus longs" : "Longest")
+        case .shortest: parts.append(french ? "Les plus courts" : "Shortest")
+        case .random: parts.append(french ? "Au hasard" : "Random")
         default: break
         }
+        if let minutes { parts.append(minutes % 60 == 0 ? "\(minutes / 60) h" : minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60)") }
         return parts.joined(separator: " · ")
     }
 }
@@ -1350,7 +1608,12 @@ struct LibraryFilter: Sendable {
         songs.genres = described?.genres
         songs.yearFrom = described?.yearFrom
         songs.yearTo = described?.yearTo
+        songs.playedFrom = described?.playedFrom
+        songs.playedTo = described?.playedTo
         songs.nowPlaying = described?.nowPlaying
+        songs.titleWords = described?.titleWords
+        songs.songMinutesFrom = described?.songMinutesFrom
+        songs.songMinutesTo = described?.songMinutesTo
         if let playlist = parse.playlist { songs.playlists = [playlist] }
         neverPlayed = described?.sort == .neverPlayed
     }
@@ -1358,7 +1621,7 @@ struct LibraryFilter: Sendable {
     /// Whether the question names no songs of its own.
     var namesNothing: Bool {
         [songs.titles, songs.artists, songs.excludeArtists, songs.albums, songs.genres, songs.playlists].allSatisfy { $0?.isEmpty ?? true }
-            && songs.yearFrom == nil && songs.yearTo == nil && songs.nowPlaying != true && !neverPlayed
+            && songs.yearFrom == nil && songs.yearTo == nil && songs.playedInterval == nil && songs.nowPlaying != true && !neverPlayed
     }
 
     /// This filter with what a follow-up names in place of the same thing:
@@ -1384,6 +1647,10 @@ struct LibraryFilter: Sendable {
             merged.songs.yearFrom = named.yearFrom
             merged.songs.yearTo = named.yearTo
         }
+        if named.playedInterval != nil {
+            merged.songs.playedFrom = named.playedFrom
+            merged.songs.playedTo = named.playedTo
+        }
         if named.playlists?.isEmpty == false { merged.songs.playlists = named.playlists }
         if other.neverPlayed { merged.neverPlayed = true }
         return merged
@@ -1397,6 +1664,8 @@ struct LibraryAsk: Sendable {
     var filter: LibraryFilter
     var period: StatsPeriod?
     var question: LibraryQuestion
+    /// The songs the answer was about.
+    var songs: SongQuery?
     /// Places skipped, then shown: "and the rest?" goes on from there.
     var skip = 0
     var shown = 0

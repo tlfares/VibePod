@@ -25,3 +25,12 @@ CREATE TABLE IF NOT EXISTS lookups (
   value TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+-- Song covers the owner picked instead of Spotify's, sent by the app.
+CREATE TABLE IF NOT EXISTS track_covers (
+  owner_hash TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (owner_hash, hash)
+);
+CREATE INDEX IF NOT EXISTS track_covers_hash ON track_covers (hash);

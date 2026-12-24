@@ -40,12 +40,12 @@ final class NowPlayingMorph: ObservableObject {
         // material visibly changed when the card handed over.
         // It only comes back with `showAccessory()`, in the same frame the
         // card goes away: any overlap of the two blinked.
-        // Not quite 0: a glass at 0 stops rendering and, shown again, spent a
-        // frame barely frosted, and UIKit lets touches through anything at
-        // 1% or less (a tap meant to grab the card back hit the page below).
-        // At 2%, under the card, it can't be seen.
+        // Exactly 0: UIKit draws this glass in a group shared with the tab
+        // bar, at full strength for any opacity above 0 and whatever the
+        // mask, a second capsule standing still behind the bouncing card.
+        // At 0 it takes no touches: the card's `grabBackView` does.
         if covers {
-            MiniPlayerGeometry.shared.accessoryContainer?.alpha = 0.02
+            MiniPlayerGeometry.shared.accessoryContainer?.alpha = 0
             if !hidesFloatingGlass { hidesFloatingGlass = true }
         }
         guard coversMiniPlayer != covers else { return }
@@ -274,7 +274,9 @@ private final class NowPlayingWindow: UIWindow, FixedAppearanceWindow {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let card, card.acceptsTouches else { return nil }
+        guard let card else { return nil }
+        if let grab = card.grabBackTarget(at: point) { return grab }
+        guard card.acceptsTouches else { return nil }
         let view = super.hitTest(point, with: event)
         return view === rootViewController?.view ? nil : view
     }
@@ -316,6 +318,14 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
     /// The mini player's title and buttons, hanging from the card's top edge
     /// between the glass and the colors.
     private let miniHosting = UIHostingController(rootView: AnyView(EmptyView()))
+    /// The same title and buttons over the colors: Music's are there from
+    /// the very first frame of a closing, long before the colors go.
+    private let miniOverlay = UIHostingController(rootView: AnyView(EmptyView()))
+    /// The app behind the card, a little darker the larger the card is.
+    private let dimView = UIView()
+    private static let dimming: CGFloat = 0.22
+    /// Carries the flying cover along with the card's top edge as it closes.
+    private let heroRig = UIView()
     private var miniHostingInline: Bool?
     private var miniHostingScheme: ColorScheme?
     /// Carries the flying cover's shadow (the image view itself clips). Above
@@ -387,6 +397,21 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         }
     }
 
+    /// Where the card lands, tapped while it's still closing: opens it again
+    /// (the real mini player is away until the hand-over).
+    private lazy var grabBackView: UIControl = {
+        let control = UIControl()
+        control.addAction(UIAction { _ in _ = NowPlayingMorph.shared.reopen?() }, for: .touchDown)
+        view.insertSubview(control, at: 0)
+        return control
+    }()
+
+    fileprivate func grabBackTarget(at point: CGPoint) -> UIView? {
+        guard phase == .collapsing, miniFrame.contains(point) else { return nil }
+        grabBackView.frame = miniFrame
+        return grabBackView
+    }
+
     /// Touches outside the card always reach the app; the card itself takes
     /// them unless it's closing.
     fileprivate var acceptsTouches: Bool {
@@ -442,9 +467,10 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             removeHandOverStill()
             prepareForExpand(in: overlay.bounds)
             overlay.isHidden = false
-            // One frame later, so the card's first frame (the mini player)
-            // is on screen before it starts growing.
-            DispatchQueue.main.async {
+            // Two frames later, so the card's first look (the mini player)
+            // is drawn before it takes the real one's place and grows.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60.0) {
+                guard self.phase == .expanding else { return }
                 self.expand()
                 self.announceMoving()
                 self.makeKeyOnceMoving(overlay)
@@ -483,6 +509,17 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         super.viewDidLoad()
         view.backgroundColor = .clear
 
+        dimView.backgroundColor = .black
+        dimView.isUserInteractionEnabled = false
+        dimView.alpha = 0
+        dimView.frame = view.bounds
+        dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(dimView)
+
+        // Both hang from their top edge: it moves on its own spring, the
+        // height follows on another.
+        cardView.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
+        glassView.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
         cardView.clipsToBounds = true
         cardView.layer.cornerCurve = .continuous
         glassView.cornerConfiguration = .capsule(maximumRadius: 55)
@@ -494,6 +531,9 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         miniHosting.view.backgroundColor = .clear
         miniHosting.view.isUserInteractionEnabled = false
         miniHosting.sizingOptions = []
+        // Its content would drop below the notch as soon as the card heads
+        // for the top of the screen.
+        miniHosting.safeAreaRegions = []
         miniHosting.view.alpha = 0
         // Placed by hand (`layoutCardSize`): resized along with the glass
         // too, it was laid out twice for every change of the card's size.
@@ -526,6 +566,16 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         cardView.addSubview(hosting.view)
         hosting.didMove(toParent: self)
 
+        addChild(miniOverlay)
+        miniOverlay.view.backgroundColor = .clear
+        miniOverlay.view.isUserInteractionEnabled = false
+        miniOverlay.sizingOptions = []
+        miniOverlay.safeAreaRegions = []
+        miniOverlay.view.alpha = 0
+        miniOverlay.view.autoresizingMask = []
+        cardView.addSubview(miniOverlay.view)
+        miniOverlay.didMove(toParent: self)
+
         heroView.contentMode = .scaleAspectFill
         heroView.clipsToBounds = true
         heroView.layer.cornerCurve = .continuous
@@ -533,7 +583,10 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         heroContainer.addSubview(heroView)
         heroContainer.layer.shadowColor = UIColor.black.cgColor
         heroContainer.isHidden = true
-        view.addSubview(heroContainer)
+        heroRig.isUserInteractionEnabled = false
+        heroRig.frame = view.bounds
+        heroRig.addSubview(heroContainer)
+        view.addSubview(heroRig)
 
         pan.delegate = self
         view.addGestureRecognizer(pan)
@@ -544,10 +597,72 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard phase == .shown else { return }
+        // Turning, the new page is brought in by the turn itself: put at
+        // rest here first, it showed at once over the old one.
+        guard phase == .shown, !isTurning else { return }
         restFullScreen()
         // Keep the resting cover position fresh (lyrics mode, pause shrink…).
         rememberRestingTarget()
+    }
+
+    private var isTurning = false
+
+    /// The page as it's seen, without its shadows, which are the only black
+    /// drawn by itself (the cover is cut out): the old cover's stayed behind
+    /// as a dark frame while the cover flew off. Each pixel is only as solid
+    /// as it is bright.
+    private func pageStill(clearingShadowAround cover: CGRect?) -> UIImage? {
+        let bounds = hosting.view.bounds
+        let scale = traitCollection.displayScale
+        let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
+        guard width > 0, height > 0, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        UIGraphicsPushContext(context)
+        hosting.view.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        UIGraphicsPopContext()
+        if let cover, let data = context.data {
+            // Only as far as the shadow reaches, and not the cover itself.
+            let reach = cover.insetBy(dx: -64, dy: -64).offsetBy(dx: 0, dy: 18).union(cover).intersection(bounds)
+            let hole = cover.insetBy(dx: 16, dy: 16)
+            let pixel = { (value: CGFloat, limit: Int) in min(limit, max(0, Int(value * scale))) }
+            let left = pixel(reach.minX, width), right = pixel(reach.maxX, width)
+            let holeLeft = max(left, pixel(hole.minX, width)), holeRight = min(right, pixel(hole.maxX, width))
+            let holeRows = pixel(hole.minY, height)..<max(pixel(hole.minY, height), pixel(hole.maxY, height))
+            let row = context.bytesPerRow / 4
+            let pixels = data.bindMemory(to: UInt32.self, capacity: row * height)
+            func clear(_ from: Int, _ to: Int) {
+                var index = from
+                while index < to {
+                    let color = pixels[index]
+                    let light = max(color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF)
+                    pixels[index] = (color & 0x00FF_FFFF) | (light << 24)
+                    index += 1
+                }
+            }
+            for y in pixel(reach.minY, height)..<max(pixel(reach.minY, height), pixel(reach.maxY, height)) {
+                if holeRows.contains(y), holeLeft < holeRight {
+                    clear(y * row + left, y * row + holeLeft)
+                    clear(y * row + holeRight, y * row + right)
+                } else {
+                    clear(y * row + left, y * row + right)
+                }
+            }
+        }
+        return context.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
+    }
+
+    /// Fades over part of the turn, starting with it.
+    private static func turnFade(_ values: [Float], at times: [NSNumber], duration: TimeInterval) -> CAAnimation {
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = values
+        fade.keyTimes = times
+        fade.duration = duration
+        return fade
     }
 
     /// Turning the phone: the cover flies to its new place while the old
@@ -562,11 +677,9 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // The old layout, drawn once from what is on screen (cheap: no
         // extra render pass), stays centered while the screen turns, then
         // fades. A plain image: nothing in it can move or spill out.
+        isTurning = true
         let bounds = hosting.view.bounds
-        let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-            hosting.view.drawHierarchy(in: bounds, afterScreenUpdates: false)
-        }
-        let still = UIImageView(image: image)
+        let still = UIImageView()
         still.frame = hosting.view.frame
         still.clipsToBounds = true
         still.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
@@ -575,17 +688,19 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // way up: it flies too. An iPad's canvas moves its own.
         let origin = showsLyrics && traitCollection.userInterfaceIdiom != .phone ? nil : measureCoverTarget()
         let flies = origin.map {
-            prepareHero(at: hosting.view.convert($0.frame, to: view), cornerRadius: $0.cornerRadius, shadow: $0.shadow, fades: $0.fades, placeholder: true)
+            prepareHero(at: hosting.view.convert($0.frame, to: view), cornerRadius: $0.cornerRadius, shadow: $0.shadow, fades: $0.fades)
         } == true
         // No cover pages at all while the screen turns: the flying cover
         // stands in for the current one, and the neighbours stay out.
         // Without a flight the real cover stays.
         FullscreenCoverPager.Controller.hidesPages = flies
+        still.image = pageStill(clearingShadowAround: flies ? origin?.frame : nil)
         if flies, let origin {
             // The image's own cover is cut out: only the flying one moves.
             let hole = CAShapeLayer()
             let path = UIBezierPath(rect: bounds)
-            path.append(UIBezierPath(roundedRect: origin.frame, cornerRadius: origin.cornerRadius))
+            // A hair wider: its soft edge stayed as a thin outline.
+            path.append(UIBezierPath(roundedRect: origin.frame.insetBy(dx: -1, dy: -1), cornerRadius: origin.cornerRadius + 1))
             hole.path = path.cgPath
             hole.fillRule = .evenOdd
             still.layer.mask = hole
@@ -599,6 +714,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // A flying video stays itself all the way.
         if flies, videoUpright, !toUpright, heroVideo == nil { heroContainer.alpha = 0 }
 
+        let duration = max(0.2, coordinator.transitionDuration)
         coordinator.animate(alongsideTransition: { _ in
             // Sideways, the cover's side follows the phone's top: swapped
             // now, it is measured where it lands.
@@ -613,7 +729,15 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             } else {
                 self.hosting.view.layoutIfNeeded()
             }
-            still.alpha = 0
+            // One page goes, then the other comes: both seen at once, their
+            // titles and buttons crossed each other.
+            UIView.performWithoutAnimation {
+                still.alpha = 0
+                self.hosting.view.alpha = 1
+            }
+            self.hosting.view.layer.removeAnimation(forKey: "opacity")
+            still.layer.add(Self.turnFade([1, 0, 0], at: [0, 0.45, 1], duration: duration), forKey: "turn")
+            self.hosting.view.layer.add(Self.turnFade([0, 0, 1], at: [0, 0.35, 1], duration: duration), forKey: "turn")
             guard flies else { return }
             if videoUpright, self.heroVideo == nil { self.heroContainer.alpha = toUpright ? 0 : 1 }
             if let target = self.measureCoverTarget() ?? self.restingTargets[self.restingKey] {
@@ -625,6 +749,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
                 self.heroContainer.frame = self.hosting.view.convert(target.frame, to: self.view)
                 self.heroView.layer.cornerRadius = target.cornerRadius
                 self.setHeroFade(size: target.frame.size, fades: target.fades)
+                self.turnHeroShadow(to: target, duration: duration)
                 // The video turns with this very animation (chasing the
                 // flying cover, it lagged a frame behind).
                 // Like the flying cover: from where it's seen, no shift.
@@ -633,6 +758,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
                 }
             }
         }, completion: { _ in
+            self.isTurning = false
             MusicVideoPlayer.shared.endTurnAlong()
             still.removeFromSuperview()
             guard flies else {
@@ -735,7 +861,11 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // again, mid-animation, as each opening and each closing began.
         let mini = miniFrame
         let miniWidth = min(mini.width, size.width)
-        miniHosting.view.frame = CGRect(x: (size.width - miniWidth) / 2, y: 0, width: miniWidth, height: mini.height)
+        // A phone's hangs from the card's left edge, like Music's; an iPad's
+        // card is much wider than its mini player.
+        let miniX = traitCollection.userInterfaceIdiom == .phone ? 0 : (size.width - miniWidth) / 2
+        miniHosting.view.frame = CGRect(x: miniX, y: 0, width: miniWidth, height: mini.height)
+        miniOverlay.view.frame = miniHosting.view.frame
         let contentFrame = CGRect(origin: contentOrigin(in: CGRect(origin: .zero, size: size)), size: screenBounds.size)
         // Turned against the screen's own turn, so its colors stay put
         // while the phone rotates.
@@ -751,9 +881,9 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
 
     /// Position: the part that dips when the mini player lands, like Music's.
     private func layoutCardPosition(_ frame: CGRect) {
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-        cardView.center = center
-        glassView.center = center
+        let top = CGPoint(x: frame.midX, y: frame.minY)
+        cardView.center = top
+        glassView.center = top
     }
 
     private func restFullScreen() {
@@ -765,17 +895,28 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         hosting.view.alpha = 1
         glassView.isHidden = true
         miniHosting.view.alpha = 0
+        miniOverlay.view.alpha = 0
+        dimView.alpha = phase == .shown ? Self.dimming : 0
+    }
+
+    /// The flying cover back in the screen's own space, where it's seen.
+    private func resetHeroRig() {
+        let frame = heroRig.convert(heroContainer.frame, to: view)
+        heroRig.frame = view.bounds
+        heroContainer.frame = frame
     }
 
     /// Shows the morph's glass and mini player content, matching the real
     /// mini player's current placement. `glassAlpha` 0: ready, unseen.
-    private func prepareMiniLayer(alpha: CGFloat, glassAlpha: CGFloat = 1) {
+    private func prepareMiniLayer(alpha: CGFloat, glassAlpha: CGFloat = 1, opening: Bool = false) {
         let inline = MiniPlayerGeometry.shared.isInline
         let scheme = MiniPlayerGeometry.shared.colorScheme
         if miniHostingInline != inline || miniHostingScheme != scheme, let miniProvider {
             miniHostingInline = inline
             miniHostingScheme = scheme
             miniHosting.rootView = AnyView(miniProvider(inline).environment(\.colorScheme, scheme))
+            // Over the colors, which are the player's: always dark.
+            miniOverlay.rootView = AnyView(miniProvider(inline).environment(\.colorScheme, .dark))
         }
         // The glass too, not just its content: the overlay window is always
         // dark, and a light glass read frostier than the real one in dark
@@ -783,12 +924,15 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // on hand-over.
         glassView.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         miniHosting.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        if glassView.effect == nil { glassView.effect = UIGlassEffect() }
+        // Plain regular glass, untinted: exactly the real mini player's, so
+        // the material doesn't change when one takes over from the other.
+        if glassView.effect == nil { glassView.effect = UIGlassEffect(style: .regular) }
         glassView.layer.removeAnimation(forKey: "hold")
         glassView.alpha = glassAlpha
         glassView.isHidden = false
         miniHosting.view.alpha = alpha
         miniHosting.view.layoutIfNeeded()
+        miniOverlay.view.layoutIfNeeded()
     }
 
     private static func motionHidesLargeCover(_ target: CoverTarget) -> Bool {
@@ -819,16 +963,17 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             : CoverTarget(frame: frame, cornerRadius: 12, shadow: .large)
     }
 
-    private func prepareHero(at frame: CGRect, cornerRadius: CGFloat, shadow: HeroShadow, fades: Bool = false, placeholder: Bool = false) -> Bool {
+    private func prepareHero(at frame: CGRect, cornerRadius: CGFloat, shadow: HeroShadow, fades: Bool = false) -> Bool {
         let source = artworkProvider?()
         let carriesVideo = MusicVideoPlayer.shared.isShown(for: source)
-        // Turning, a song without artwork flies its placeholder: without a
-        // flight, the turn let the pager's neighbours slide past.
+        // A song without artwork flies its placeholder: without a flight,
+        // the turn let the pager's neighbours slide past, and the cover
+        // blinked out of the closing card and into the mini player.
         guard let source,
               let image = (carriesVideo ? MusicVideoPlayer.coverImage(for: source, points: 340) : nil)
                 ?? ArtworkImageCache.shared.cachedImage(for: source, points: 340)
                 ?? ArtworkImageCache.shared.imageSync(for: source, points: 340)
-                ?? (placeholder ? Self.placeholderCover : nil) else {
+                ?? Self.placeholderCover as UIImage? else {
             heroContainer.isHidden = true
             return false
         }
@@ -847,7 +992,12 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         heroView.isHidden = heroVideo != nil
         setHeroFade(size: frame.size, fades: fades)
         setHeroShadow(shadow)
+        // Its shape from here: taken once the flight had begun, it was the
+        // landing size's, a box of shadow beside the growing cover.
+        heroContainer.layer.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: max(cornerRadius, 0.5)).cgPath
         heroContainer.isHidden = false
+        // The place's own shadow too: it showed beside the flying cover.
+        PathShadow.ShadowView.setAlpha(0, in: hosting.view)
         PlayerModeTransitionAnchors.nowPlaying.setArtworkViewsHidden(true)
         return true
     }
@@ -886,9 +1036,11 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // The real covers back first: the video, handed back to one of
         // them, finds it shown and lies over it at once (else the cover
         // shows a frame or two).
+        PathShadow.ShadowView.setAlpha(1, in: hosting.view)
         PlayerModeTransitionAnchors.nowPlaying.setArtworkViewsHidden(false)
         heroVideo?.removeFromSuperview()
         heroVideo = nil
+        resetHeroRig()
         heroView.isHidden = false
         heroContainer.isHidden = true
         heroContainer.layer.removeAllAnimations()
@@ -964,6 +1116,25 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         layer.add(spring, forKey: "shadowPath")
     }
 
+    /// Turning, the shadow keeps the cover's shape all along: with the
+    /// turn's own timing, taken from the cover's size. It kept the old
+    /// size, a box beside or under the cover.
+    private func turnHeroShadow(to target: CoverTarget, duration: TimeInterval) {
+        let layer = heroContainer.layer
+        let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: target.frame.size), cornerRadius: max(target.cornerRadius, 0.5)).cgPath
+        let resize = ["bounds.size", "bounds"].lazy.compactMap { layer.animation(forKey: $0) as? CABasicAnimation }.first
+        let turn = (resize?.copy() as? CABasicAnimation) ?? CABasicAnimation()
+        turn.delegate = nil
+        turn.keyPath = "shadowPath"
+        turn.isAdditive = false
+        turn.fromValue = layer.shadowPath
+        turn.toValue = path
+        if resize == nil { turn.duration = duration }
+        layer.shadowPath = path
+        layer.add(turn, forKey: "shadowPath")
+        animateHeroShadow(to: target.shadow, duration: duration, timing: CAMediaTimingFunction(name: .easeInEaseOut))
+    }
+
     private static func basic(_ keyPath: String, from: Any, to: Any) -> CABasicAnimation {
         let animation = CABasicAnimation(keyPath: keyPath)
         animation.fromValue = from
@@ -987,7 +1158,27 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         animator.startAnimation(afterDelay: delay)
     }
 
+    /// The title over the colors: there at once, gone once the glass's own
+    /// copy shows through. One animation: two fades in a row on the same
+    /// view, the second one cancelled the first.
+    private func flashMiniOverlay(for time: TimeInterval) {
+        let layer = miniOverlay.view.layer
+        let total = time + 0.1
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [layer.presentation()?.opacity ?? 0, 1, 1, 0]
+        fade.keyTimes = [0, NSNumber(value: 0.03 / total), NSNumber(value: time / total), 1]
+        fade.duration = total
+        miniOverlay.view.alpha = 0
+        layer.add(fade, forKey: "miniOverlay")
+    }
+
     private func stopAnimations() {
+        let overlay = miniOverlay.view.layer
+        if overlay.animation(forKey: "miniOverlay") != nil {
+            let seen = overlay.presentation()?.opacity ?? 0
+            overlay.removeAnimation(forKey: "miniOverlay")
+            miniOverlay.view.alpha = CGFloat(seen)
+        }
         for animator in animators where animator.state == .active {
             animator.stopAnimation(true)
         }
@@ -1024,8 +1215,9 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         cardView.layer.cornerRadius = start.height / 2
         // The first frame is a copy of the mini player (glass + content):
         // nothing changes on screen until it starts to grow.
-        prepareMiniLayer(alpha: 1)
-        NowPlayingMorph.shared.setCovers(true, animated: false)
+        // It's drawn once unseen, over the real one: a glass's content shows
+        // up a frame after the glass (an empty capsule blinked).
+        prepareMiniLayer(alpha: 1, glassAlpha: 0.02, opening: true)
     }
 
     /// `fromCurrentState`: grabbed back while closing — it grows again from
@@ -1034,15 +1226,18 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         if fromCurrentState {
             stopAnimations()
             phase = .expanding
-            glassView.effect = UIGlassEffect()
+            if glassView.effect == nil { glassView.effect = UIGlassEffect(style: .regular) }
             glassView.layer.removeAnimation(forKey: "hold")
             // Already in the corner radius the springs stopped at.
             cardView.layer.removeAnimation(forKey: "cornerCatchUp")
             glassView.alpha = 1
             heroContainer.alpha = 1
-            NowPlayingMorph.shared.setCovers(true, animated: false)
+            resetHeroRig()
+            removeHandOverStill()
         }
         guard phase == .expanding else { return }
+        glassView.alpha = 1
+        NowPlayingMorph.shared.setCovers(true, animated: false)
         view.layoutIfNeeded()
         hosting.view.layoutIfNeeded()
 
@@ -1060,7 +1255,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             hasHero = prepareHero(at: miniArtworkFrame, cornerRadius: geometry.artworkCornerRadius, shadow: .mini)
         }
 
-        let duration: TimeInterval = 0.38
+        let duration: TimeInterval = 0.335
         let full = screenBounds
         let size = spring(duration: duration, bounce: 0)
         size.addAnimations {
@@ -1083,30 +1278,44 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         run(position)
         // The mini player's glass grows, its title and buttons give way to the
         // artwork colors, then the controls come in.
-        run(UIViewPropertyAnimator(duration: 0.1, curve: .easeOut) { self.miniHosting.view.alpha = 0 })
-        run(UIViewPropertyAnimator(duration: 0.14, curve: .easeOut) { self.backgroundView.alpha = 1 }, after: 0.02)
-        run(UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { self.hosting.view.alpha = 1 }, after: 0.04)
+        if !fromCurrentState, MiniPlayerGeometry.shared.colorScheme == .dark {
+            // Over the glass rather than in it, as it closes: always crisp.
+            miniOverlay.view.alpha = 1
+            miniHosting.view.alpha = 0
+        }
+        let titleHold: TimeInterval = fromCurrentState ? 0 : 0.08
+        run(UIViewPropertyAnimator(duration: 0.08, curve: .linear) {
+            self.miniHosting.view.alpha = 0
+            self.miniOverlay.view.alpha = 0
+        }, after: titleHold)
+        run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { self.backgroundView.alpha = 1 }, after: 0.05)
+        run(UIViewPropertyAnimator(duration: 0.13, curve: .easeOut) { self.hosting.view.alpha = 1 }, after: 0.08)
+        run(UIViewPropertyAnimator(duration: duration * 0.8, curve: .easeOut) { self.dimView.alpha = Self.dimming })
         if hasHero, let target {
             animateHeroShadow(to: target.shadow, duration: duration * 0.7, timing: CAMediaTimingFunction(name: .easeOut))
             animateHeroShadowPath(to: target.frame.size, cornerRadius: target.cornerRadius, duration: duration)
+            // Back under the cover as it lands, not all at once after.
+            // A video's place casts two, the flying one still one of them.
+            let alpha: CGFloat = heroVideo != nil ? 0.5 : 1
+            run(UIViewPropertyAnimator(duration: 0.16, curve: .easeOut) { PathShadow.ShadowView.setAlpha(alpha, in: self.hosting.view) }, after: duration * 0.75)
             // The motion artwork takes the large cover's place: the flying
             // one melts into it instead of landing.
             if Self.motionHidesLargeCover(target) {
                 run(UIViewPropertyAnimator(duration: 0.14, curve: .easeOut) { self.heroContainer.alpha = 0 })
             }
         }
-        after(duration * 1.25, in: .expanding) {
+        after(duration * 1.4, in: .expanding) {
             self.stopAnimations()
             self.phase = .shown
             self.finishHero()
             self.restFullScreen()
             self.rememberRestingTarget()
         }
-        // Once the colors cover it (0.16 s), the glass under the card stops
+        // Once the colors cover it (0.25 s), the glass under the card stops
         // rendering: a full-screen Liquid Glass drawn for nothing the rest of
         // the way.
         let token = phaseToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, self.phaseToken == token, self.phase == .expanding else { return }
             self.glassView.isHidden = true
         }
@@ -1137,6 +1346,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // Freezes everything (mid-opening, mid-drag) where it is on screen.
         stopAnimations()
         if !heroInFlight { finishHero() }
+        resetHeroRig()
         phase = .collapsing
         // The app takes touches again right away (the card lets them
         // through); it becomes key once the flight is committed. Its state
@@ -1157,7 +1367,8 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             cardView.layer.cornerRadius = displayCornerRadius
         }
 
-        prepareMiniLayer(alpha: miniHosting.view.alpha)
+        // The glass is the mini player already, under the colors.
+        prepareMiniLayer(alpha: 1)
         layoutCard(current)
         NowPlayingMorph.shared.setCovers(true, animated: false)
 
@@ -1179,39 +1390,49 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         }
         let heroEnd = miniArtworkFrame
 
-        let duration: TimeInterval = 0.4
-        // The finger's speed carries into the spring (relative to the distance left).
-        // Relative to the top edge's travel (what the finger drags): the
-        // card's center can already sit below the mini player's while the
-        // card is still tall, which made the old center-based figure huge.
+        // Music's own springs, measured frame by frame on a screen recording:
+        // the card's top edge drops with the finger's speed, goes ~8 pt past
+        // the mini player's place and comes back; the height and the cover
+        // shrink on a second one, without bounce, hanging from that edge.
+        let duration: TimeInterval = 0.35
+        // Relative to the top edge's travel (what the finger drags).
         let travel = max(end.minY - current.minY, 40)
-        let size = spring(duration: duration * 0.9, bounce: 0)
+        // The height's bounceless spring drawn as a curve that ends exactly:
+        // UIKit cut the spring's tail short, and the bottom rim jumped up the
+        // last point. Fitted to the spring where the bottom edge is on screen:
+        // any faster there, it ate the dip.
+        let size = UIViewPropertyAnimator(
+            duration: 0.58,
+            timingParameters: UICubicTimingParameters(controlPoint1: CGPoint(x: 0.329, y: 0.962), controlPoint2: CGPoint(x: 0.222, y: 1))
+        )
         size.addAnimations {
             self.layoutCardSize(end.size)
             self.cardView.layer.cornerRadius = end.height / 2
-            if hasHero {
+        }
+        let cover = spring(duration: duration, bounce: 0)
+        if hasHero {
+            cover.addAnimations {
                 self.heroContainer.bounds.size = heroEnd.size
+                // Where it goes from the card's edge, which carries it.
+                self.heroContainer.center = CGPoint(x: heroEnd.midX, y: heroEnd.midY - (end.minY - current.minY))
                 self.heroView.layer.cornerRadius = geometry.artworkCornerRadius
                 self.setHeroFade(size: heroEnd.size, fades: false)
             }
         }
-        // Only the position bounces: the mini player dips a few points below
-        // its place and comes back up, without changing size.
-        // Measured on Music (60 fps): the mini player dips ~6 pt below its
-        // place ~0.29 s in, then settles back by ~0.4 s.
-        // A flick's speed is capped: the full speed of a fast throw made the card
-        // slam into the mini player.
-        let cappedVelocity = min(max(velocity, 0), 1400)
-        let position = spring(duration: 0.36, bounce: 0.17, velocity: min(cappedVelocity / travel, 4))
+        // A fast throw's speed is capped: it made the card slam into the
+        // mini player.
+        let cappedVelocity = min(max(velocity, 0), 3000)
+        let position = spring(duration: 0.32, bounce: 0.19, velocity: min(cappedVelocity / travel, 6))
         position.addAnimations {
             self.layoutCardPosition(end)
-            if hasHero {
-                self.heroContainer.center = CGPoint(x: heroEnd.midX, y: heroEnd.midY)
-            }
+            self.heroRig.center.y += end.minY - current.minY
         }
         // Square again: the mask goes, its offscreen pass left a dark rim
         // around the cover in the mini player.
-        if hasHero { size.addCompletion { _ in self.heroView.mask = nil } }
+        if hasHero {
+            cover.addCompletion { _ in self.heroView.mask = nil }
+            run(cover)
+        }
         run(size)
         run(position)
         // Added over the size's own animation (after it, so that it isn't
@@ -1225,34 +1446,22 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             catchUp.timingFunction = CAMediaTimingFunction(name: .easeOut)
             cardView.layer.add(catchUp, forKey: "cornerCatchUp")
         }
-        run(UIViewPropertyAnimator(duration: 0.12, curve: .easeIn) { self.hosting.view.alpha = 0 })
-        // Halfway down, like Music's, the colors give way to the glass and
-        // the mini player's title and buttons appear at the card's top: the
-        // card *is* the mini player from then on.
-        if MotionArtworkState.shared.hidesCover {
-            // Over a motion artwork the big video shrinking into the capsule
-            // read as a squashed picture: it gives way to the glass at once,
-            // and the card is the mini player for most of the way down.
-            run(UIViewPropertyAnimator(duration: duration * 0.4, curve: .easeOut) { self.backgroundView.alpha = 0 })
-            run(UIViewPropertyAnimator(duration: duration * 0.35, curve: .easeInOut) { self.miniHosting.view.alpha = 1 }, after: duration * 0.15)
-        } else {
-            // The glass only starts rendering a few frames before the colors
-            // fade off it: until then it's a large Liquid Glass under an
-            // opaque card. (Its first frame, barely frosted, stays hidden.)
-            // Closed mid-opening, the colors may not cover it yet.
-            if backgroundView.alpha > 0.99 {
-                let hold = CABasicAnimation(keyPath: "opacity")
-                hold.fromValue = 0
-                hold.toValue = 0
-                hold.duration = duration * 0.22
-                glassView.layer.add(hold, forKey: "hold")
-            }
-            run(UIViewPropertyAnimator(duration: duration * 0.3, curve: .easeInOut) { self.backgroundView.alpha = 0 }, after: duration * 0.3)
-            run(UIViewPropertyAnimator(duration: duration * 0.3, curve: .easeInOut) { self.miniHosting.view.alpha = 1 }, after: duration * 0.36)
-        }
+        // The mini player's title and buttons are there at once, over the
+        // colors; the player's own controls slide out below, fading.
+        // Over the lyrics, the player's title is at the top: it goes sooner,
+        // or it reads twice.
+        run(UIViewPropertyAnimator(duration: showsLyrics ? 0.1 : 0.2, curve: showsLyrics ? .easeOut : .easeIn) { self.hosting.view.alpha = 0 })
+        run(UIViewPropertyAnimator(duration: 0.22, curve: .easeOut) { self.dimView.alpha = 0 })
+        // The colors melt into the glass on the way down. Over a motion
+        // artwork they go sooner: the big video shrinking into the capsule
+        // read as a squashed picture.
+        let melt: TimeInterval = MotionArtworkState.shared.hidesCover ? 0.16 : 0.24
+        run(UIViewPropertyAnimator(duration: melt, curve: .easeInOut) { self.backgroundView.alpha = 0 }, after: melt * 0.15)
+        // The glass's own copy (vibrant, like the real one) takes over.
+        flashMiniOverlay(for: melt * 0.85)
         if hasHero {
             animateHeroShadow(to: .mini, duration: duration * 0.6, timing: CAMediaTimingFunction(name: .easeInEaseOut))
-            animateHeroShadowPath(to: heroEnd.size, cornerRadius: geometry.artworkCornerRadius, duration: duration * 0.9)
+            animateHeroShadowPath(to: heroEnd.size, cornerRadius: geometry.artworkCornerRadius, duration: duration)
         }
         // Closed from SwiftUI (an update in progress), nothing is committed
         // early.
@@ -1265,71 +1474,123 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
         // text's vibrancy, so the artist name changed shade), and a still of
         // the card fades off the real one to blend the two glasses: the tab
         // bar draws its glass a little sharper than a standalone one.
-        after(duration * 1.15, in: .collapsing) {
-            // The real content comes back while its container is still
-            // hidden, so it has rendered by the time the container shows.
+        // Not before the height is final and the dip is within a fraction of
+        // a pixel: the rims would jump.
+        after(0.58, in: .collapsing) {
+            // The real content comes back while its container is still all
+            // but clear, so it has rendered by the time the container shows.
             // The app learns the player closed now too: it rebuilds the mini
             // player's content, which showed an empty glass for a frame when
             // that happened at the swap.
             NowPlayingMorph.shared.setCovers(false, animated: false)
             self.onClosing?()
-            self.after(3.0 / 60.0, in: .collapsing) {
-                // A still of the card alone takes its place in the app's
-                // window as the card goes: shown again, the real mini
-                // player's glass is there at once but its content only a
-                // frame later (an empty capsule), and its first frame drew a
-                // dark halo around the cover. The still covers both.
-                self.addHandOverStill()
-                self.finishCollapse()
+            // A still of the card goes over everything first: whatever the
+            // two glasses need to draw themselves happens under it.
+            self.addHandOverStill()
+            self.after(2.0 / 60.0, in: .collapsing) {
+                // Under the still: its glass has these frames to frost.
+                NowPlayingMorph.shared.showAccessory()
+                // On screen before the swap, not with it.
+                self.bridgeVideo()
+                self.after(2.0 / 60.0, in: .collapsing) { self.finishCollapse() }
             }
         }
     }
 
     private var handOverStill: UIView?
+    /// Above the card's window, for the still alone.
+    private var stillWindow: UIWindow?
 
-    /// A still of the card where the mini player is, laid over the real one
-    /// in the app's window (under the card until it goes).
+    /// A still of the card where the mini player is, over both windows.
     private func addHandOverStill() {
         removeHandOverStill()
-        guard let appWindow, let screen = view.window?.screen else { return }
+        guard let overlayWindow, let scene = overlayWindow.windowScene else { return }
+        let screen = scene.screen
+        let window = stillWindow ?? UIWindow(windowScene: scene)
+        window.isUserInteractionEnabled = false
+        window.backgroundColor = .clear
+        window.windowLevel = overlayWindow.windowLevel + 1
+        window.frame = overlayWindow.frame
+        stillWindow = window
         let still = screen.snapshotView(afterScreenUpdates: false)
+        // A little larger than the mini player: the dip's last fraction of a
+        // point is still under way, and cut to the final frame the still lost
+        // the glass's bottom rim, which blinked.
         let frame = glassView.frame
-        let holder = UIView(frame: appWindow.convert(frame, from: view))
+        let margin: CGFloat = 2
+        let seen = frame.insetBy(dx: -margin, dy: -margin)
+        let holder = UIView(frame: view.convert(seen, to: nil))
         holder.isUserInteractionEnabled = false
         holder.clipsToBounds = true
         holder.layer.cornerCurve = .continuous
-        holder.layer.cornerRadius = frame.height / 2
+        holder.layer.cornerRadius = seen.height / 2
         still.frame = CGRect(origin: CGPoint(x: -holder.frame.minX, y: -holder.frame.minY), size: screen.bounds.size)
         holder.addSubview(still)
         // The flying cover isn't in the screen's still: a copy of it stays
         // on, or the card showed without its cover for a frame.
-        if !heroContainer.isHidden, let image = heroView.image {
+        // (Not a see-through one, the placeholder: twice, it brightened.)
+        let opaque: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
+        if !heroContainer.isHidden, heroVideo != nil {
+            // The music video plays on: a hole in the still where it lands.
+            let hole = heroRig.convert(heroContainer.frame, to: view).offsetBy(dx: margin - frame.minX, dy: margin - frame.minY)
+            let path = UIBezierPath(rect: holder.bounds)
+            path.append(UIBezierPath(roundedRect: hole, cornerRadius: heroView.layer.cornerRadius))
+            let mask = CAShapeLayer()
+            mask.path = path.cgPath
+            mask.fillRule = .evenOdd
+            holder.layer.mask = mask
+        } else if !heroContainer.isHidden, let image = heroView.image, let alpha = image.cgImage?.alphaInfo, opaque.contains(alpha) {
             let cover = UIImageView(image: image)
             cover.contentMode = .scaleAspectFill
             cover.clipsToBounds = true
             cover.layer.cornerCurve = .continuous
             cover.layer.cornerRadius = heroView.layer.cornerRadius
-            cover.frame = holder.convert(heroContainer.frame, from: view)
+            cover.frame = heroRig.convert(heroContainer.frame, to: view).offsetBy(dx: margin - frame.minX, dy: margin - frame.minY)
             holder.addSubview(cover)
         }
-        appWindow.addSubview(holder)
+        window.addSubview(holder)
+        window.isHidden = false
         handOverStill = holder
     }
 
     /// The still fades off the real mini player.
     private func fadeHandOverStill() {
         guard let holder = handOverStill else { return }
-        // A beat late: the real one's first frames stay covered.
-        UIView.animate(withDuration: 0.3, delay: 2.0 / 60.0, options: [.curveEaseInOut, .allowUserInteraction]) {
+        // A beat late: the real one's first frames stay covered. Quick:
+        // over the live glass, a still that stays on reads as more opaque.
+        UIView.animate(withDuration: 0.22, delay: 3.0 / 60.0, options: [.curveEaseInOut, .allowUserInteraction]) {
             holder.alpha = 0
         } completion: { _ in
-            holder.removeFromSuperview()
+            if self.handOverStill === holder { self.removeHandOverStill() }
         }
     }
 
     private func removeHandOverStill() {
         handOverStill?.removeFromSuperview()
         handOverStill = nil
+        // Let go: hidden, it stayed upright as the phone turned, and its
+        // insets were taken for the screen's.
+        stillWindow?.isHidden = true
+        stillWindow = nil
+    }
+
+    /// The music video changes window as the card goes: now and then the
+    /// two windows' updates missed each other by a frame, an empty place.
+    /// What's on screen right then covers it for a few frames.
+    private func bridgeVideo() {
+        guard heroVideo != nil, !heroContainer.isHidden, let window = stillWindow, !window.isHidden,
+              let scene = window.windowScene else { return }
+        let place = heroRig.convert(heroContainer.frame, to: nil)
+        let holder = UIView(frame: place)
+        holder.clipsToBounds = true
+        holder.isUserInteractionEnabled = false
+        holder.layer.cornerCurve = .continuous
+        holder.layer.cornerRadius = heroView.layer.cornerRadius
+        let still = scene.screen.snapshotView(afterScreenUpdates: false)
+        still.frame = CGRect(origin: CGPoint(x: -place.minX, y: -place.minY), size: scene.screen.bounds.size)
+        holder.addSubview(still)
+        window.addSubview(holder)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0 / 60) { holder.removeFromSuperview() }
     }
 
     private func finishCollapse() {
@@ -1366,6 +1627,8 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
                 hosting.view.alpha = 1
                 backgroundView.alpha = 1
                 miniHosting.view.alpha = 0
+                miniOverlay.view.alpha = 0
+                dimView.alpha = Self.dimming
                 glassView.isHidden = true
             } else {
                 stopAnimations()
@@ -1375,7 +1638,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             // The glass the card turns into once let go, ready under it but
             // unseen: shown only as the finger lifted, it held the closing's
             // first frame (its layout, its traits).
-            if glassView.isHidden { prepareMiniLayer(alpha: miniHosting.view.alpha, glassAlpha: 0) }
+            if glassView.isHidden { prepareMiniLayer(alpha: miniHosting.view.alpha, glassAlpha: 0.02) }
             // The card owns the drag from now on: a slow drag is rarely
             // straight, and the cover pager or the lyrics would otherwise
             // start sliding along with it.
@@ -1390,6 +1653,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
             dragOffset = offset >= 0 ? offset : -pow(-offset, 0.7)
             cardView.transform = CGAffineTransform(translationX: 0, y: dragOffset)
             cardView.layer.cornerRadius = displayCornerRadius * min(max(dragOffset / 80, 0), 1)
+            dimView.alpha = Self.dimming * (1 - min(max(dragOffset / max(screenBounds.height, 1), 0), 1))
         case .ended, .cancelled, .failed:
             let velocity = gesture.velocity(in: view).y
             // Like Music: where the card would coast to decides, not just where it is.
@@ -1403,6 +1667,7 @@ final class NowPlayingCardController: UIViewController, UIGestureRecognizerDeleg
                     self.cardView.transform = .identity
                     self.layoutCard(full)
                     self.cardView.layer.cornerRadius = 0
+                    self.dimView.alpha = Self.dimming
                 }
                 animator.addCompletion { _ in
                     if self.phase == .dragging { self.phase = .shown }

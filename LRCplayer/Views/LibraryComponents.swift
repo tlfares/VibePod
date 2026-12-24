@@ -411,6 +411,9 @@ struct SongContextMenu: View {
             if MashupLibrary.canEdit(song) {
                 Button("Open in Mashup", systemImage: "waveform.and.mic") { MashupLibrary.edit(song) }
             }
+            if RemixLibrary.canEdit(song) {
+                Button("Open in Remix", systemImage: "slider.vertical.3") { RemixLibrary.edit(song) }
+            }
         }
         Section {
             // Edit Info is in the sheet, for the songs it can rewrite.
@@ -484,6 +487,11 @@ enum SongMenuBuilder {
         if MashupLibrary.canEdit(song) {
             libraryActions.append(UIAction(title: String(localized: "Open in Mashup"), image: UIImage(systemName: "waveform.and.mic")) { _ in
                 MashupLibrary.edit(song)
+            })
+        }
+        if RemixLibrary.canEdit(song) {
+            libraryActions.append(UIAction(title: String(localized: "Open in Remix"), image: UIImage(systemName: "slider.vertical.3")) { _ in
+                RemixLibrary.edit(song)
             })
         }
 
@@ -869,8 +877,8 @@ struct SongInfoView: View {
                     }
                 }
 
-                if song.mashup != nil {
-                    // Its own covers, drawn from its two songs.
+                if song.isMade {
+                    // Its own covers, drawn from what it's made of.
                     Section {
                         Button { choosesMashupCover = true } label: {
                             Label {
@@ -997,8 +1005,10 @@ struct SongInfoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $coverAlbum) { album in AlbumCoverPicker(album: album) }
             .sheet(isPresented: $choosesMashupCover) {
-                MashupCoverPicker(song: song)
-                    .environmentObject(libraryVM)
+                Group {
+                    if song.remix != nil { RemixCoverPicker(song: song) } else { MashupCoverPicker(song: song) }
+                }
+                .environmentObject(libraryVM)
             }
             .sheet(isPresented: $isEditing) {
                 SongEditorView(song: song)

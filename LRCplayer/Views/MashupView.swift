@@ -93,6 +93,7 @@ final class MashupVocals: @unchecked Sendable {
         // What the next frames read, with the stretcher's own look-ahead.
         let to = from + Int(Double(Renderer.frames) * speed) + 32_768
         guard Self.isSeparated(track, from), Self.isSeparated(track, to) else { return .waiting }
+        renderer.setSpeed(speed)
         guard let status = try? renderer.engine.renderOffline(AVAudioFrameCount(Renderer.frames), to: renderer.buffer),
               status == .success, let channels = renderer.buffer.floatChannelData else { return .done }
         let n = min(Int(renderer.buffer.frameLength), count - done)
@@ -110,10 +111,24 @@ final class MashupVocals: @unchecked Sendable {
         var value = 0
     }
 
-    /// Time and pitch done offline: no drift, no latency to make up for.
+    /// Time and pitch done offline: no latency to make up for. The unit
+    /// rounds its speed to the nearest 1/512 (up to 17 ms off every 30
+    /// seconds): the speed goes from one of these to the next, block after
+    /// block, so that what's read never strays from what's asked for.
     private final class Renderer {
-        static let frames = 4096
+        static let frames = 1024
+        private static let step = 512.0
         let engine = AVAudioEngine()
+        private let pitch = AVAudioUnitTimePitch()
+        /// Song samples asked for since the start, less those read.
+        private var behind = 0.0
+
+        func setSpeed(_ speed: Double) {
+            let wanted = speed * Double(Self.frames) + behind
+            let rate = max(1, (wanted / Double(Self.frames) * Self.step).rounded()) / Self.step
+            behind = wanted - rate * Double(Self.frames)
+            pitch.rate = Float(rate)
+        }
         let buffer: AVAudioPCMBuffer
         let cursor = Cursor()
 
@@ -141,7 +156,6 @@ final class MashupVocals: @unchecked Sendable {
                 cursor.value = start + frames
                 return noErr
             }
-            let pitch = AVAudioUnitTimePitch()
             pitch.rate = Float(vocals.speed)
             pitch.pitch = Float(vocals.semitones * 100)
             engine.attach(source)
@@ -398,6 +412,7 @@ final class MashupStage: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private var node: AVAudioSourceNode?
+    private var configurationObserver: NSObjectProtocol?
     private let pending = OSAllocatedUnfairLock<Mix?>(initialState: nil)
     // Main thread only.
     private(set) var current = Mix()
@@ -481,6 +496,11 @@ final class MashupStage: @unchecked Sendable {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
             self.node = node
+            // Headphones coming or going stop the engine: it starts again.
+            configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                guard let self, self.node != nil, self.isPlaying, !self.engine.isRunning else { return }
+                try? self.engine.start()
+            }
             engine.prepare()
         }
         let session = AVAudioSession.sharedInstance()
@@ -505,6 +525,8 @@ final class MashupStage: @unchecked Sendable {
 
     func stop() {
         playing.store(false, ordering: .relaxed)
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
         engine.stop()
         if let node { engine.detach(node) }
         node = nil
@@ -790,7 +812,7 @@ final class MashupClock {
 
 @MainActor
 @Observable
-final class MashupModel {
+final class MashupModel: ClipPlayer {
     enum Role: Identifiable, Hashable {
         case vocals, music
         var id: Self { self }
@@ -847,6 +869,7 @@ final class MashupModel {
     private(set) var arrangeTurn = 0
 
     @ObservationIgnored private let stage = MashupStage()
+    @ObservationIgnored private let interruptions = StageInterruptions()
     /// Asked to be rearranged, done once both songs are separated.
     @ObservationIgnored private var wantsArrangement = false
     @ObservationIgnored private var arrangeTask: Task<Void, Never>?
@@ -889,6 +912,7 @@ final class MashupModel {
     // MARK: Lifecycle
 
     func start() {
+        interruptions.watch { [weak self] in self?.pausePlayback() }
         if timer == nil {
             let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tick() }
@@ -936,6 +960,7 @@ final class MashupModel {
     /// Leaving: everything stops, and the music comes back if it was playing.
     func close() {
         save()
+        interruptions.stop()
         stage.stop()
         isPlaying = false
         timer?.invalidate()
@@ -1094,18 +1119,14 @@ final class MashupModel {
     /// The songs of the drafts, of the mashups in the library and of the one
     /// on screen keep their separated sound: back to them, no waiting.
     private func keepStems() {
-        var ids = Set<UUID>()
-        for draft in drafts {
-            ids.insert(draft.vocals)
-            ids.insert(draft.music)
-        }
-        for song in byID.values {
-            guard let origin = song.mashup else { continue }
-            ids.insert(origin.vocals)
-            ids.insert(origin.music)
-        }
-        for side in [vocals, music].compactMap(\.self) { ids.insert(side.song.id) }
-        VocalsCache.keep(ids.filter { byID[$0] != nil })
+        KeptStems.update(onScreen: [vocals, music].compactMap { $0?.song.id }, mashups: drafts)
+    }
+
+    /// The two songs last on screen.
+    static var lastSongs: [UUID] {
+        guard let data = UserDefaults.standard.data(forKey: savedKey),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return [] }
+        return [saved.vocals, saved.music]
     }
 
     private func load(_ side: MashupSide) {
@@ -1210,6 +1231,46 @@ final class MashupModel {
         guard let tempos else { return nil }
         let ratio = tempos.music / tempos.vocals
         return (0.8...1.25).contains(ratio) ? ratio : nil
+    }
+
+    /// A few pairs at the same tempo, vocals with lyrics first: some luck in
+    /// it, so the list changes.
+    func fittingPairs() -> [(first: Song, second: Song)] {
+        let tempos = LibrarySoundAnalysis.storedProfiles()
+        let pool = songs.filter { !$0.isMade && $0.duration >= 45 && $0.duration <= 900 && (tempos[$0.id]?.bpm ?? 0) > 0 }
+        let voices = pool.filter { $0.lrcFilePath != nil }.shuffled().prefix(40)
+        var pairs: [(first: Song, second: Song)] = []
+        var used = Set<UUID>()
+        for voice in voices where pairs.count < 4 && !used.contains(voice.id) {
+            guard let partner = matches(for: voice).first(where: { $0.artist != voice.artist && !used.contains($0.id) }) else { continue }
+            pairs.append((voice, partner))
+            used.formUnion([voice.id, partner.id])
+        }
+        return pairs
+    }
+
+    /// Both sides at once.
+    func choosePair(vocals: Song, music: Song) {
+        choose(music, as: .music)
+        choose(vocals, as: .vocals)
+    }
+
+    /// Songs at the same tempo as a song (or double, or half), closest
+    /// first, those with lyrics and from another artist ahead: up to six.
+    func matches(for song: Song, limit: Int = 40) -> [Song] {
+        let tempos = LibrarySoundAnalysis.storedProfiles()
+        guard let bpm = tempos[song.id]?.bpm, bpm > 0 else { return [] }
+        let scored: [(Song, Double)] = songs.compactMap { other in
+            guard other.id != song.id, !other.isMade, other.duration >= 45, other.duration <= 900,
+                  let other_bpm = tempos[other.id]?.bpm, other_bpm > 0 else { return nil }
+            let gap = abs(Self.fold(other_bpm / bpm) - 1)
+            guard gap < 0.06 else { return nil }
+            var score = gap * 10
+            if other.artist == song.artist { score += 0.3 }
+            if other.lrcFilePath == nil { score += 0.2 }
+            return (other, score + Double.random(in: 0...0.25))
+        }
+        return scored.sorted { $0.1 < $1.1 }.prefix(limit).map(\.0)
     }
 
     private static func fold(_ ratio: Double) -> Double {
@@ -1707,12 +1768,17 @@ final class MashupModel {
     }
 
     static func colors(for song: Song) -> (Color, Color) {
-        let base = Song.playerArtworkUIColors(for: song.artworkSource).first ?? .systemPurple
+        let (light, dark) = shades(of: Song.playerArtworkUIColors(for: song.artworkSource).first ?? .systemPurple)
+        return (Color(light), Color(dark))
+    }
+
+    /// A cover's colour, light enough for waves and dark enough to go behind.
+    nonisolated static func shades(of base: UIColor) -> (light: UIColor, dark: UIColor) {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         return (
-            Color(hue: hue, saturation: min(saturation, 0.5), brightness: max(brightness, 0.92)),
-            Color(hue: hue, saturation: min(max(saturation, 0.35), 0.8), brightness: min(max(brightness, 0.16), 0.3))
+            UIColor(hue: hue, saturation: min(saturation, 0.5), brightness: max(brightness, 0.92), alpha: 1),
+            UIColor(hue: hue, saturation: min(max(saturation, 0.35), 0.8), brightness: min(max(brightness, 0.16), 0.3), alpha: 1)
         )
     }
 
@@ -1839,7 +1905,7 @@ final class MashupModel {
         }
     }
 
-    private static func share(_ url: URL) {
+    static func share(_ url: URL) {
         guard let window = UIApplication.shared.connectedScenes
             .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
             var top = window.rootViewController else { return }
@@ -1946,7 +2012,7 @@ final class MashupModel {
         song.lrcFilePath = MashupLibrary.writeLyrics(for: song, from: vocals.song, offset: offset, speed: speed, range: range, library: library)
         library.addSong(song)
         libraryTurn += 1
-        if let playlist = MashupLibrary.playlist(in: library) {
+        if let playlist = library.labPlaylist(.mashups) {
             library.addSongToPlaylist(songId: song.id, playlistId: playlist.id)
             show(String(localized: "Added to “\(playlist.name)”"))
         } else {
@@ -1961,45 +2027,15 @@ final class MashupModel {
     private func replace(_ old: Song, with rendered: URL, title: String, artwork: Data, range: ClosedRange<TimeInterval>, length: TimeInterval) -> Song? {
         guard let vocals, let music else { return nil }
         let library = AppModel.shared.libraryService
-        let manager = FileManager.default
-        let target = old.playableFileURL
-        var fileURL = old.fileURL
-        do {
-            if manager.fileExists(atPath: target.path) {
-                _ = try manager.replaceItemAt(target, withItemAt: rendered)
-            } else {
-                try manager.moveItem(at: rendered, to: target)
-            }
-        } catch {
-            // Kept where it was rendered, under a name of its own.
-            let kept = rendered.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).m4a")
-            guard (try? manager.moveItem(at: rendered, to: kept)) != nil else {
-                try? manager.removeItem(at: rendered)
-                return nil
-            }
-            try? manager.removeItem(at: target)
-            fileURL = kept
-        }
-        var song = old
+        guard var song = MashupLibrary.replaceFile(of: old, with: rendered) else { return nil }
         let artists = [vocals.song.artist, music.song.artist]
         song.title = title
         song.artist = artists[0] == artists[1] ? artists[0] : artists.joined(separator: " × ")
         song.duration = length
-        song.fileURL = fileURL
-        song.fileSize = (try? manager.attributesOfItem(atPath: song.playableFileURL.path)[.size] as? Int64) ?? 0
-        song.format = "AAC"
         song.mashup = MashupOrigin(vocals: vocals.song.id, music: music.song.id, settings: settings, speed: speed)
-        // Its lyrics written again, nothing left of the old ones.
-        if let lyrics = library.resolvedLyricsURL(for: old) { try? manager.removeItem(at: lyrics) }
-        LyricsKindCache.invalidate(storedPath: old.lrcFilePath)
-        WordSyncStore.delete(for: old.id)
-        LyricsSingerStore.delete(for: old.id)
         song.lrcFilePath = MashupLibrary.writeLyrics(for: song, from: vocals.song, offset: offset, speed: speed, range: range, library: library)
         library.updateSong(song)
-        ArtworkStore.replace(artwork, for: [song.id])
-        VocalsCache.remove(song.id)
-        LibrarySoundAnalysis.shared.forget(song.id)
-        Task { await AutoMixAnalyzer.shared.forget(song.id) }
+        MashupLibrary.forgetMeasures(of: song, artwork: artwork)
         libraryTurn += 1
         show(String(localized: "Mashup Updated"))
         return song
@@ -2197,7 +2233,18 @@ enum MashupDrafts {
 struct MashupView: View {
     @State private var model: MashupModel
     let onClose: () -> Void
-    @State private var picking: MashupModel.Role?
+    @State private var picking: PickRequest?
+    /// Its end brings the suggestions in place of the offer to analyse.
+    @ObservedObject private var soundAnalysis = LibrarySoundAnalysis.shared
+
+    /// Each opening its own: the Mac ignores a sheet asked again for the
+    /// value it just closed.
+    private struct PickRequest: Identifiable {
+        let role: MashupModel.Role
+        let id = UUID()
+    }
+
+    private func pick(_ role: MashupModel.Role) { picking = PickRequest(role: role) }
     @State private var showsDrafts = false
     @State private var showsClip = false
     @State private var showsSave = false
@@ -2227,7 +2274,7 @@ struct MashupView: View {
                             let cover = min(130, proxy.size.height - 290)
                             Spacer(minLength: 0)
                             if cover >= 70 {
-                                MashupCovers(model: model, side: cover, isCovered: isCovered) { picking = $0 }
+                                MashupCovers(model: model, side: cover, isCovered: isCovered) { pick($0) }
                             }
                             MashupLyricLine(clock: model.clock)
                                 .frame(height: 52)
@@ -2259,7 +2306,7 @@ struct MashupView: View {
                         .padding(.top, 16)
                     Spacer(minLength: 4)
                     if cover >= 76 {
-                        MashupCovers(model: model, side: cover, isCovered: isCovered) { picking = $0 }
+                        MashupCovers(model: model, side: cover, isCovered: isCovered) { pick($0) }
                             .padding(.bottom, 4)
                     }
                     MashupLyricLine(clock: model.clock)
@@ -2291,20 +2338,35 @@ struct MashupView: View {
         }
         .environment(\.colorScheme, .dark)
         .tipImageStyle(.white)
-        .sheet(item: $picking) { role in
+        .sheet(item: $picking) { request in
+            let role = request.role
+            let partner = role == .vocals ? model.music?.song : model.vocals?.song
+            let analysing = soundAnalysis.isRunning
+            let matches = analysing ? [] : partner.map { model.matches(for: $0) } ?? []
+            let pairs = analysing ? [] : model.fittingPairs()
             MusicTilesPickerView(
                 songs: model.songs,
                 title: role == .vocals ? String(localized: "Vocals") : String(localized: "Music"),
                 showsDifficulty: false,
                 recentKey: MashupModel.recentKey,
+                matches: matches,
+                matchesTitle: partner.map { String(localized: "Same Tempo as “\($0.title)”") } ?? "",
+                pairs: pairs,
+                onPair: { vocals, music in
+                    picking = nil
+                    model.choosePair(vocals: vocals, music: music)
+                },
+                offersAnalysis: analysing || matches.isEmpty && pairs.isEmpty || soundAnalysis.pending(in: model.songs).count > model.songs.count / 2,
                 onCancel: { picking = nil }
             ) { song, _ in
                 picking = nil
                 model.choose(song, as: role)
             }
+            .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255))
+            .environment(\.colorScheme, .dark)
         }
         .sheet(isPresented: $showsClip) {
-            MashupClipSheet(model: model)
+            ClipSheet(model: model) { model.clipSource() }
         }
         .sheet(isPresented: $showsSave) {
             MashupSaveSheet(model: model)
@@ -2427,7 +2489,7 @@ struct MashupView: View {
 
     private func chip(_ role: MashupModel.Role) -> some View {
         let side = role == .vocals ? model.vocals : model.music
-        return Button { picking = role } label: {
+        return Button { pick(role) } label: {
             HStack(spacing: 10) {
                 ArtworkImage(source: side?.song.artworkSource, cornerRadius: 7, points: 38)
                     .frame(width: 38, height: 38)
@@ -2458,7 +2520,7 @@ struct MashupView: View {
         .accessibilityValue(Text(side.map { "\($0.song.title), \($0.song.artist)" } ?? ""))
         .accessibilityHint("Changes the song")
         .explained(role == .vocals ? LocalizedStringKey("The song whose voice you hear.") : LocalizedStringKey("The song whose music you hear."), in: Capsule()) {
-            Button("Choose Another Song", systemImage: "music.note.list") { picking = role }
+            Button("Choose Another Song", systemImage: "music.note.list") { pick(role) }
         }
     }
 
@@ -2757,9 +2819,17 @@ private struct MashupDraftsSheet: View {
                         .symbolEffect(.variableColor.iterative, isActive: model.isPlaying)
                         .accessibilityHidden(true)
                 } else {
-                    Text(draft.changed, format: .relative(presentation: .named, unitsStyle: .abbreviated))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(draft.changed, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        // Both songs already separated: it opens without waiting.
+                        if VocalsCache.contains(draft.vocals), VocalsCache.contains(draft.music) {
+                            Label("Ready", systemImage: "bolt.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             }
             .foregroundStyle(.primary)
@@ -2859,7 +2929,7 @@ private struct MashupCoverCard: View, Equatable {
 }
 
 /// The line the vocals are singing.
-private struct MashupLyricLine: View {
+struct MashupLyricLine: View {
     let clock: MashupClock
 
     var body: some View {
@@ -2884,7 +2954,7 @@ private struct MashupLyricLine: View {
 }
 
 /// Where the mashup is, to seek through it.
-private struct MashupProgress: View {
+struct MashupProgress: View {
     let model: MashupModel
 
     var body: some View {

@@ -4056,6 +4056,16 @@
         }
       }
     },
+    "%lld Years Ago" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il y a %lld ans"
+          }
+        }
+      }
+    },
     "%lld/%lld" : {
       "localizations" : {
         "en" : {
@@ -4183,6 +4193,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 an"
+          }
+        }
+      }
+    },
+    "1 Year Ago" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il y a 1 an"
           }
         }
       }
@@ -4340,6 +4360,16 @@
         }
       }
     },
+    "A new game in Games: the lines your songs have in common." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un nouveau jeu dans Jeux : les paroles que vos morceaux ont en commun."
+          }
+        }
+      }
+    },
     "A night owl." : {
       "localizations" : {
         "fr" : {
@@ -4391,6 +4421,16 @@
         }
       }
     },
+    "A Smoother Player" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un lecteur plus fluide"
+          }
+        }
+      }
+    },
     "A tap talks, touching and holding types." : {
       "localizations" : {
         "fr" : {
@@ -4407,6 +4447,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Un toucher pour écrire, un appui long pour parler."
+          }
+        }
+      }
+    },
+    "A top result, your recent searches, and typos forgiven." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un meilleur résultat, vos recherches récentes, et les fautes de frappe pardonnées."
           }
         }
       }
@@ -4437,6 +4487,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Une séance de sport : deux morceaux calmes pour m’échauffer, puis mes morceaux les plus énergiques en aléatoire, puis le reste de ma bibliothèque."
+          }
+        }
+      }
+    },
+    "About" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À propos"
           }
         }
       }
@@ -5286,6 +5346,16 @@
         }
       }
     },
+    "Analyze Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analyser la bibliothèque"
+          }
+        }
+      }
+    },
     "Analyze Library for More Details" : {
       "localizations" : {
         "fr" : {
@@ -5322,6 +5392,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Analysez votre bibliothèque dans Stats pour remplir cette playlist."
+          }
+        }
+      }
+    },
+    "Analyze your library to see songs at the same tempo and pairs that go well together." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analysez votre bibliothèque pour voir les morceaux au même tempo et les paires qui vont bien ensemble."
           }
         }
       }
@@ -5502,6 +5582,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Arcs"
+          }
+        }
+      }
+    },
+    "Around This Time" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À cette période"
           }
         }
       }
@@ -5688,12 +5778,32 @@
         }
       }
     },
+    "As a web page, with links to Spotify, Apple Music, Deezer and YouTube Music." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En page web, avec des liens vers Spotify, Apple Music, Deezer et YouTube Music."
+          }
+        }
+      }
+    },
     "As You Listen" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Au fil de l’écoute"
+          }
+        }
+      }
+    },
+    "Ask About This Song" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demander à l’Assistant"
           }
         }
       }
@@ -5955,6 +6065,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Disponible une fois les deux morceaux prêts."
+          }
+        }
+      }
+    },
+    "Back" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remonter à"
           }
         }
       }
@@ -6296,6 +6416,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parcourir les genres"
+          }
+        }
+      }
+    },
+    "Bug" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bug"
           }
         }
       }
@@ -7012,6 +7142,16 @@
         }
       }
     },
+    "Comment" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avis"
+          }
+        }
+      }
+    },
     "Commute" : {
       "localizations" : {
         "fr" : {
@@ -7083,6 +7223,16 @@
         }
       }
     },
+    "Connect your account in Settings › Extras, then open any artist, album or song from Stats." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connectez votre compte dans Réglages › Extras, puis ouvrez un artiste, un album ou un morceau depuis Stats."
+          }
+        }
+      }
+    },
     "Connect your ListenBrainz account to also see the artist’s popular songs and albums." : {
       "localizations" : {
         "fr" : {
@@ -7139,6 +7289,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connexion…"
+          }
+        }
+      }
+    },
+    "Contact (optional): Telegram, X or email" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contact (facultatif) : Telegram, X ou e-mail"
           }
         }
       }
@@ -7332,6 +7492,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Impossible d’enregistrer le dossier de paroles : %@"
+          }
+        }
+      }
+    },
+    "Couldn’t send it. Try again later." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoi impossible. Réessayez plus tard."
           }
         }
       }
@@ -7955,6 +8125,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Décrivez le moment, la musique, la durée…"
+          }
+        }
+      }
+    },
+    "Description" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Description"
+          }
+        }
+      }
+    },
+    "Description (optional)" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Description (facultative)"
           }
         }
       }
@@ -9294,6 +9484,16 @@
         }
       }
     },
+    "Faster Launch" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un lancement plus rapide"
+          }
+        }
+      }
+    },
     "Favorite Albums of the Moment" : {
       "localizations" : {
         "fr" : {
@@ -9314,6 +9514,16 @@
         }
       }
     },
+    "Favorites of the Moment, To Rediscover, and your recent playlists in their own carousel." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favoris du moment, À redécouvrir, et vos playlists récentes dans leur propre carrousel."
+          }
+        }
+      }
+    },
     "Features" : {
       "localizations" : {
         "fr" : {
@@ -9330,6 +9540,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fonctions habituellement réservées aux plateformes de streaming, jamais pour les sons locaux"
+          }
+        }
+      }
+    },
+    "Feedback" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos retours"
           }
         }
       }
@@ -9933,6 +10153,16 @@
     },
     "Fournisseur" : {
 
+    },
+    "Free Tempo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tempo libre"
+          }
+        }
+      }
     },
     "Free, with daily limits." : {
 
@@ -10589,12 +10819,32 @@
         }
       }
     },
+    "Idea" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idée"
+          }
+        }
+      }
+    },
     "Ideas" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idées"
+          }
+        }
+      }
+    },
+    "Identical covers now take up space only once." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les pochettes identiques n’occupent plus la place qu’une fois."
           }
         }
       }
@@ -11726,6 +11976,16 @@
         }
       }
     },
+    "Lighter Storage" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins d’espace occupé"
+          }
+        }
+      }
+    },
     "Lights each word up as it's sung, like Apple Music." : {
       "localizations" : {
         "fr" : {
@@ -12625,7 +12885,7 @@
         }
       }
     },
-    "Made in the Labo." : {
+    "Made in the Lab." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -12675,7 +12935,7 @@
         }
       }
     },
-    "Makes the playlist of your mashups again. The ones you add from the Labo will go in it too." : {
+    "Makes the playlist of your mashups again. The ones you add from the Lab will go in it too." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -13658,12 +13918,12 @@
         }
       }
     },
-    "Music Tiles and the Playground read the whole song: download your server songs to play them there." : {
+    "Music Tiles and the Lab read the whole song: download your server songs to play them there." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Music Tiles et le Playground lisent le morceau en entier : télécharge les morceaux du serveur pour y jouer."
+            "value" : "Music Tiles et le Labo lisent le morceau en entier : téléchargez les morceaux du serveur pour y jouer."
           }
         }
       }
@@ -13735,6 +13995,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mon trajet, environ 25 minutes : des morceaux que je n’ai pas écoutés depuis longtemps, puis les ajouts récents."
+          }
+        }
+      }
+    },
+    "My Other Apps" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autres apps"
           }
         }
       }
@@ -14065,6 +14335,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nouveau nom"
+          }
+        }
+      }
+    },
+    "New on Home" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du nouveau sur l’accueil"
           }
         }
       }
@@ -15944,6 +16224,16 @@
         }
       }
     },
+    "Pairs That Fit" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paires qui vont bien ensemble"
+          }
+        }
+      }
+    },
     "Part" : {
       "localizations" : {
         "fr" : {
@@ -16551,6 +16841,16 @@
         }
       }
     },
+    "Play from This Line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lire à partir de ce passage"
+          }
+        }
+      }
+    },
     "Play Genre" : {
       "localizations" : {
         "fr" : {
@@ -16712,7 +17012,7 @@
         }
       }
     },
-    "Playground" : {
+    "Lab" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -17254,6 +17554,16 @@
         }
       }
     },
+    "Previous Update" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour précédente"
+          }
+        }
+      }
+    },
     "Previously Played Videos" : {
       "localizations" : {
         "fr" : {
@@ -17443,6 +17753,16 @@
         }
       }
     },
+    "Put the vocals of one song over another’s music, in Games." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Posez la voix d’un morceau sur la musique d’un autre, dans Jeux."
+          }
+        }
+      }
+    },
     "Puts the vocals back where they fit the music best, their first words on the beat." : {
       "localizations" : {
         "fr" : {
@@ -17470,6 +17790,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assemblage…"
+          }
+        }
+      }
+    },
+    "Queue in the Player" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La file d’attente dans le lecteur"
           }
         }
       }
@@ -17607,6 +17937,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lit vos entraînements (horaires et types uniquement) pour savoir ce que vous écoutez pendant le sport : dans les stats, dans une Autolist Sport et pour l’assistant. Rien ne quitte votre iPhone."
+          }
+        }
+      }
+    },
+    "Ready" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prêt"
           }
         }
       }
@@ -17988,6 +18328,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Retirer le LRC"
+          }
+        }
+      }
+    },
+    "Remove Screenshot" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer la capture"
           }
         }
       }
@@ -18413,6 +18763,16 @@
         }
       }
     },
+    "Reworked Widget" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widget repensé"
+          }
+        }
+      }
+    },
     "Rich Presence" : {
       "localizations" : {
         "fr" : {
@@ -18558,6 +18918,16 @@
         }
       }
     },
+    "Same Tempo as “%@”" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Même tempo que « %@ »"
+          }
+        }
+      }
+    },
     "Sample Rate" : {
       "localizations" : {
         "fr" : {
@@ -18614,6 +18984,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Annoncer le morceau"
+          }
+        }
+      }
+    },
+    "Screenshot" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture d’écran"
+          }
+        }
+      }
+    },
+    "Screenshot Attached" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture jointe"
           }
         }
       }
@@ -18982,6 +19372,26 @@
         }
       }
     },
+    "Sent straight to the developer, with: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyé directement au développeur, avec : %@"
+          }
+        }
+      }
+    },
+    "Sent, thank you!" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyé, merci !"
+          }
+        }
+      }
+    },
     "Separate Cover Flow for Singles and EPs" : {
       "localizations" : {
         "fr" : {
@@ -19183,6 +19593,16 @@
         }
       }
     },
+    "Share a Playlist" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager une playlist"
+          }
+        }
+      }
+    },
     "Share a playlist from its menu to get a link anyone can open." : {
       "localizations" : {
         "fr" : {
@@ -19375,6 +19795,16 @@
         }
       }
     },
+    "Show Matching Lines" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les passages"
+          }
+        }
+      }
+    },
     "Show Music Video" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -19402,6 +19832,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Afficher à part"
+          }
+        }
+      }
+    },
+    "Show the queue like the lyrics, and pull down for what played before." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affichez la file comme les paroles, et tirez vers le bas pour revoir ce qui est passé."
           }
         }
       }
@@ -19858,6 +20298,16 @@
         }
       }
     },
+    "Smarter Search" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une recherche plus fine"
+          }
+        }
+      }
+    },
     "Snippet" : {
       "localizations" : {
         "fr" : {
@@ -19874,6 +20324,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Foot"
+          }
+        }
+      }
+    },
+    "Softer transitions in Now Playing and Cover Flow, and wider lyrics in landscape." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des transitions plus douces dans À l’écoute et Cover Flow, et des paroles plus larges en paysage."
           }
         }
       }
@@ -20318,6 +20778,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Source"
+          }
+        }
+      }
+    },
+    "Span" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Période"
           }
         }
       }
@@ -20849,6 +21319,16 @@
         }
       }
     },
+    "Support Me" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Me soutenir"
+          }
+        }
+      }
+    },
     "Supprimer" : {
       "shouldTranslate" : false
     },
@@ -21293,6 +21773,16 @@
         }
       }
     },
+    "That Whole Year" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toute l’année"
+          }
+        }
+      }
+    },
     "That's %lld days of music, end to end." : {
       "localizations" : {
         "fr" : {
@@ -21425,6 +21915,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Les pochettes des quatre premiers albums de la playlist."
+          }
+        }
+      }
+    },
+    "The first seconds after opening VibePod are smoother." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les premières secondes après l’ouverture de VibePod sont plus fluides."
           }
         }
       }
@@ -21590,6 +22090,16 @@
         }
       }
     },
+    "The player’s colors, animations, and an optional progress bar." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les couleurs du lecteur, des animations et une barre de progression en option."
+          }
+        }
+      }
+    },
     "The playlist is no longer in your library: the page keeps its last version." : {
       "localizations" : {
         "fr" : {
@@ -21616,6 +22126,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La file d’attente recommencera."
+          }
+        }
+      }
+    },
+    "The screenshot is over 10 MB." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La capture dépasse 10 Mo."
           }
         }
       }
@@ -22384,6 +22904,16 @@
         }
       }
     },
+    "Throwback" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Souvenirs"
+          }
+        }
+      }
+    },
     "Tiles Play the Beats" : {
       "localizations" : {
         "fr" : {
@@ -22531,6 +23061,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trop de liens créés récemment. Réessayez plus tard."
+          }
+        }
+      }
+    },
+    "Too many messages. Try again in a moment." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop de messages. Réessayez dans un moment."
           }
         }
       }
@@ -23068,7 +23608,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Écrire"
+            "value" : "Type"
           }
         }
       }
@@ -23814,12 +24354,32 @@
         }
       }
     },
+    "What are you missing?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qu’est-ce qui vous manque ?"
+          }
+        }
+      }
+    },
     "What Comes Next?" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quelle est la suite ?"
+          }
+        }
+      }
+    },
+    "What do you think of VibePod?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Que pensez-vous de VibePod ?"
           }
         }
       }
@@ -23841,6 +24401,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ce que je retiens"
+          }
+        }
+      }
+    },
+    "What isn’t working? On which device?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qu’est-ce qui ne marche pas ? Sur quel appareil ?"
           }
         }
       }
@@ -23933,6 +24503,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ce que vous écoutez n’est pas compté dans les stats ni dans les nombres d’écoutes."
+          }
+        }
+      }
+    },
+    "What you played most a while back, from your listening history and imported plays." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce que vous écoutiez le plus il y a quelque temps, d’après votre historique d’écoute et les écoutes importées."
           }
         }
       }
@@ -24838,6 +25418,16 @@
         }
       }
     },
+    "Your listening history has no plays from back then." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre historique d’écoute ne contient aucune écoute de cette période."
+          }
+        }
+      }
+    },
     "Your mashups kept for later, with their settings." : {
       "localizations" : {
         "fr" : {
@@ -25156,6 +25746,1496 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fichier zip"
+          }
+        }
+      }
+    },
+    "Cover Not Found" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pochette introuvable"
+          }
+        }
+      }
+    },
+    "This song wasn’t found on Bandcamp." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce morceau est introuvable sur Bandcamp."
+          }
+        }
+      }
+    },
+    "This song wasn’t found on Apple Music." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce morceau est introuvable sur Apple Music."
+          }
+        }
+      }
+    },
+    "This song has no cover in your library." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce morceau n’a pas de pochette dans votre bibliothèque."
+          }
+        }
+      }
+    },
+    "Cover From" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Origine de la pochette"
+          }
+        }
+      }
+    },
+    "Spotify (Default)" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spotify (par défaut)"
+          }
+        }
+      }
+    },
+    "Your Library" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre bibliothèque"
+          }
+        }
+      }
+    },
+    "Translate Into" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traduire en"
+          }
+        }
+      }
+    },
+    "These lyrics are already in your language. The one you choose is for this song only." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces paroles sont déjà dans votre langue. Celle que vous choisissez ne vaut que pour ce morceau."
+          }
+        }
+      }
+    },
+    "Line Breaks…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Découpage du vers…"
+          }
+        }
+      }
+    },
+    "Line Breaks" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Découpage du vers"
+          }
+        }
+      }
+    },
+    "Split" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couper"
+          }
+        }
+      }
+    },
+    "To Previous" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Au précédent"
+          }
+        }
+      }
+    },
+    "To Next" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Au suivant"
+          }
+        }
+      }
+    },
+    "Tap the word that starts the second line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez le mot qui commence le deuxième vers"
+          }
+        }
+      }
+    },
+    "Tap the last word that belongs to the previous line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez le dernier mot qui appartient au vers précédent"
+          }
+        }
+      }
+    },
+    "Tap the first word that belongs to the next line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez le premier mot qui appartient au vers suivant"
+          }
+        }
+      }
+    },
+    "Result" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résultat"
+          }
+        }
+      }
+    },
+    "Continue with the Next Video" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enchaîner avec la vidéo suivante"
+          }
+        }
+      }
+    },
+    "When the song changes while its video is on, the next one's loads in the same frame instead of going back to the cover." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand le morceau change pendant que sa vidéo est affichée, la suivante se charge dans le même cadre au lieu de revenir à la pochette."
+          }
+        }
+      }
+    },
+    "Remix" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remix"
+          }
+        }
+      }
+    },
+    "Remixes" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remixes"
+          }
+        }
+      }
+    },
+    "Open in Remix" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans Remix"
+          }
+        }
+      }
+    },
+    "Any song remade as house, phonk or lo-fi." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un morceau refait en house, en phonk ou en lo-fi."
+          }
+        }
+      }
+    },
+    "A steady kick, a bouncing bass and piano chords." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un kick régulier, une basse qui rebondit et des accords de piano."
+          }
+        }
+      }
+    },
+    "Big chords and a huge drop." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De grands accords et un drop énorme."
+          }
+        }
+      }
+    },
+    "Fast broken drums over a deep bass." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une batterie rapide et cassée sur une basse profonde."
+          }
+        }
+      }
+    },
+    "Wide, wobbling chords and chopped vocals." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des accords amples qui ondulent et une voix découpée."
+          }
+        }
+      }
+    },
+    "Cowbells and a saturated bass." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des cloches et une basse saturée."
+          }
+        }
+      }
+    },
+    "The hardest kick, very fast." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le kick le plus dur, à toute vitesse."
+          }
+        }
+      }
+    },
+    "The dembow rhythm, made for dancing." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le rythme dembow, fait pour danser."
+          }
+        }
+      }
+    },
+    "Eighties synths, driving by night." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des synthés des années 80, en voiture la nuit."
+          }
+        }
+      }
+    },
+    "Slow, soft and dusty, to unwind." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lent, doux et un peu poussiéreux, pour se détendre."
+          }
+        }
+      }
+    },
+    "Groove" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Groove"
+          }
+        }
+      }
+    },
+    "Build-Up" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Montée"
+          }
+        }
+      }
+    },
+    "Drop" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drop"
+          }
+        }
+      }
+    },
+    "Break" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Break"
+          }
+        }
+      }
+    },
+    "Drums" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Batterie"
+          }
+        }
+      }
+    },
+    "Bass" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basse"
+          }
+        }
+      }
+    },
+    "Synths" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synthés"
+          }
+        }
+      }
+    },
+    "Chopped Vocals" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix découpée"
+          }
+        }
+      }
+    },
+    "Original Music" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musique d’origine"
+          }
+        }
+      }
+    },
+    "Two Tones" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deux tons"
+          }
+        }
+      }
+    },
+    "Slices" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tranches"
+          }
+        }
+      }
+    },
+    "Its song is no longer in your library: only a photo can be chosen." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Son morceau n’est plus dans votre bibliothèque : seule une photo peut être choisie."
+          }
+        }
+      }
+    },
+    "Couldn’t Add the Remix" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’ajouter le remix"
+          }
+        }
+      }
+    },
+    "Try again once the remix is ready." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réessayez une fois le remix prêt."
+          }
+        }
+      }
+    },
+    "This remix is already in your library." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce remix est déjà dans votre bibliothèque."
+          }
+        }
+      }
+    },
+    "Add as a New Remix" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter comme nouveau remix"
+          }
+        }
+      }
+    },
+    "Remix Updated" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remix mis à jour"
+          }
+        }
+      }
+    },
+    "Pick a Style" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez un style"
+          }
+        }
+      }
+    },
+    "The whole remix is made again, right where you are. Touch and hold any button to see what it does." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout le remix est refait, là où vous en êtes. Maintenez un bouton pour savoir ce qu’il fait."
+          }
+        }
+      }
+    },
+    "Change a Section" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifiez une partie"
+          }
+        }
+      }
+    },
+    "Touch and hold a section to turn it into a drop, bring the voice in, or make it longer." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maintenez une partie pour en faire un drop, y mettre la voix ou l’allonger."
+          }
+        }
+      }
+    },
+    "Another Version" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autre version"
+          }
+        }
+      }
+    },
+    "The same style with other rhythms and another bass line." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le même style, avec d’autres rythmes et une autre ligne de basse."
+          }
+        }
+      }
+    },
+    "Ready Right Away" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prêts tout de suite"
+          }
+        }
+      }
+    },
+    "Your remixes kept for later, with their settings." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos remixes gardés pour plus tard, avec leurs réglages."
+          }
+        }
+      }
+    },
+    "Keeps this remix and its settings, to find it again in Drafts." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garde ce remix et ses réglages, pour le retrouver dans les brouillons."
+          }
+        }
+      }
+    },
+    "The song being remixed." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le morceau remixé."
+          }
+        }
+      }
+    },
+    "Suggested for this song" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suggéré pour ce morceau"
+          }
+        }
+      }
+    },
+    "Remix in %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remixer en %@"
+          }
+        }
+      }
+    },
+    "Previous Section" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partie précédente"
+          }
+        }
+      }
+    },
+    "Next Section" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partie suivante"
+          }
+        }
+      }
+    },
+    "Goes from one section of the remix to the other." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passe d’une partie du remix à l’autre."
+          }
+        }
+      }
+    },
+    "Mixer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Table de mixage"
+          }
+        }
+      }
+    },
+    "Open the Mixer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir la table de mixage"
+          }
+        }
+      }
+    },
+    "As the Style Has It" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réglages du style"
+          }
+        }
+      }
+    },
+    "The tempo, the key, and what plays: drums, bass, synths, chopped vocals, original music." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le tempo, la tonalité et ce qui joue : batterie, basse, synthés, voix découpée, musique d’origine."
+          }
+        }
+      }
+    },
+    "Calmer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus calme"
+          }
+        }
+      }
+    },
+    "Wilder" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus intense"
+          }
+        }
+      }
+    },
+    "How hard it hits: softer drums and a gentle rise, or everything at full power." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puissance du remix : une batterie plus douce et des montées légères, ou tout à fond."
+          }
+        }
+      }
+    },
+    "Original Song" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original"
+          }
+        }
+      }
+    },
+    "Less of the Original" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins de l’original"
+          }
+        }
+      }
+    },
+    "More of the Original" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus de l’original"
+          }
+        }
+      }
+    },
+    "How much of the song’s own music is left behind the new one." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce qu’il reste de la musique d’origine derrière la nouvelle."
+          }
+        }
+      }
+    },
+    "Turn Into" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transformer en"
+          }
+        }
+      }
+    },
+    "Longer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus longue"
+          }
+        }
+      }
+    },
+    "Shorter" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus courte"
+          }
+        }
+      }
+    },
+    "All Sections as Before" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toutes les parties d’origine"
+          }
+        }
+      }
+    },
+    "%lld bars" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mesures"
+          }
+        }
+      }
+    },
+    "%@ · %lld bars" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$lld mesures"
+          }
+        }
+      }
+    },
+    "Remixing…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remix en cours…"
+          }
+        }
+      }
+    },
+    "Separating the vocals… %lld%%" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Séparation de la voix… %lld %%"
+          }
+        }
+      }
+    },
+    "Tap %@ to keep a remix and come back to it later." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez %@ pour garder un remix et y revenir plus tard."
+          }
+        }
+      }
+    },
+    "Voice Further Back" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix plus en retrait"
+          }
+        }
+      }
+    },
+    "Voice Further Forward" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix plus en avant"
+          }
+        }
+      }
+    },
+    "How far the voice stands out from the music." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À quel point la voix ressort par rapport à la musique."
+          }
+        }
+      }
+    },
+    "Redo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rétablir"
+          }
+        }
+      }
+    },
+    "Goes back to the remix before your last change." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revient au remix d’avant votre dernier changement."
+          }
+        }
+      }
+    },
+    "Puts back the change you just undid." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remet le changement que vous venez d’annuler."
+          }
+        }
+      }
+    },
+    "Puts everything back as the app first made it: style, sliders, tempo, key and sections. It can be undone." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remet tout comme l’app l’avait fait au départ : style, curseurs, tempo, tonalité et parties. Vous pourrez annuler."
+          }
+        }
+      }
+    },
+    "Reset Everything" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout réinitialiser"
+          }
+        }
+      }
+    },
+    "Reset but Keep the Style" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réinitialiser en gardant le style"
+          }
+        }
+      }
+    },
+    "Neon" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Néon"
+          }
+        }
+      }
+    },
+    "Lettering" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lettrage"
+          }
+        }
+      }
+    },
+    "Fluted Glass" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verre strié"
+          }
+        }
+      }
+    },
+    "Halftone" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trame"
+          }
+        }
+      }
+    },
+    "Echo" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écho"
+          }
+        }
+      }
+    },
+    "Cassette" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cassette"
+          }
+        }
+      }
+    },
+    "Melt" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coulures"
+          }
+        }
+      }
+    },
+    "Kaleidoscope" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaléidoscope"
+          }
+        }
+      }
+    },
+    "Sound Wave" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onde"
+          }
+        }
+      }
+    },
+    "Glitch" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Glitch"
+          }
+        }
+      }
+    },
+    "Cover’s Colors" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couleurs de la pochette"
+          }
+        }
+      }
+    },
+    "Black and White" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noir et blanc"
+          }
+        }
+      }
+    },
+    "Choose a Color…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir une couleur…"
+          }
+        }
+      }
+    },
+    "Eighties" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Années 80"
+          }
+        }
+      }
+    },
+    "The song’s own music looped and filtered over a disco beat." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La musique du morceau, mise en boucle et filtrée sur un rythme disco."
+          }
+        }
+      }
+    },
+    "The whole song slower and deeper, in a huge room." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout le morceau, plus lent et plus grave, dans une salle immense."
+          }
+        }
+      }
+    },
+    "The whole song faster and higher." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout le morceau, plus rapide et plus aigu."
+          }
+        }
+      }
+    },
+    "Verse" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couplet"
+          }
+        }
+      }
+    },
+    "Chorus" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refrain"
+          }
+        }
+      }
+    },
+    "Instrumental" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instrumental"
+          }
+        }
+      }
+    },
+    "Bridge" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pont"
+          }
+        }
+      }
+    },
+    "Use This Style" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser ce style"
+          }
+        }
+      }
+    },
+    "Reverb" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réverb"
+          }
+        }
+      }
+    },
+    "Less Reverb" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins de réverbération"
+          }
+        }
+      }
+    },
+    "More Reverb" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus de réverbération"
+          }
+        }
+      }
+    },
+    "How big the room around the song sounds." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La taille de la salle dans laquelle le morceau semble joué."
+          }
+        }
+      }
+    },
+    "Speed" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vitesse"
+          }
+        }
+      }
+    },
+    "Slower" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus lent"
+          }
+        }
+      }
+    },
+    "Faster" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus rapide"
+          }
+        }
+      }
+    },
+    "How fast the song goes. Its pitch follows, like a record." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vitesse du morceau. Sa hauteur suit, comme sur un vinyle."
+          }
+        }
+      }
+    },
+    "Makes the playlist of your remixes again. The ones you add from the Lab will go in it too." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recrée la playlist de vos remixes. Ceux que vous ajoutez depuis le Labo y iront aussi."
+          }
+        }
+      }
+    },
+    "Any song remade in one of 12 styles, from house to slowed + reverb, with its own cover and a video clip to share. In the Lab." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un morceau refait dans l’un des 12 styles, de la house au slowed + reverb, avec sa pochette et un extrait vidéo à partager. Dans le Labo."
+          }
+        }
+      }
+    },
+    "In the player’s ··· menu: the Assistant knows the song and its lyrics, and answers without leaving the player." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dans le menu ··· du lecteur : l’Assistant connaît le morceau et ses paroles, et répond sans quitter le lecteur."
+          }
+        }
+      }
+    },
+    "On device, it follows the conversation, corrects the playlist it just made, and shows the lines that put each song there." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur l’appareil, il suit la conversation, corrige la playlist qu’il vient de créer et montre les passages qui y ont mis chaque morceau."
+          }
+        }
+      }
+    },
+    "The Assistant Keeps Up" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’Assistant suit la conversation"
+          }
+        }
+      }
+    },
+    "The next song’s video loads right in the same frame, and videos pick up again when you come back to the app." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vidéo du morceau suivant se charge dans le même cadre, et les vidéos reprennent quand vous revenez dans l’app."
+          }
+        }
+      }
+    },
+    "Videos That Carry On" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des vidéos qui s’enchaînent"
+          }
+        }
+      }
+    },
+    "With a video in landscape and its lyrics open, swipe once more the same way to see what’s next." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec une vidéo en paysage et ses paroles ouvertes, balayez encore dans le même sens pour voir la suite."
+          }
+        }
+      }
+    },
+    "Queue in Full Screen" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La file d’attente en plein écran"
+          }
+        }
+      }
+    },
+    "Closing the player, turning the screen, and going between lyrics and queue." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En fermant le lecteur, en tournant l’écran, et entre les paroles et la file d’attente."
+          }
+        }
+      }
+    },
+    "Smoother Animations" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des animations plus fluides"
+          }
+        }
+      }
+    },
+    "Pause and hold a line of lyrics to split it, or to move words to the line before or after." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettez en pause et maintenez un vers pour le couper, ou pour passer des mots au vers précédent ou suivant."
+          }
+        }
+      }
+    },
+    "Fix Line Breaks" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrigez le découpage des vers"
+          }
+        }
+      }
+    },
+    "Found a song by its lyrics? Hold it in Search to start right there." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un morceau trouvé par ses paroles ? Maintenez-le dans la recherche pour le lire à partir de là."
+          }
+        }
+      }
+    },
+    "Play from a Line" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lire à partir d’un passage"
+          }
+        }
+      }
+    },
+    "What you played most one, two or more years ago, from your listening history." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce que vous écoutiez le plus il y a un an, deux ans ou plus, d’après votre historique d’écoute."
+          }
+        }
+      }
+    },
+    "Throwback Autolists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des autolists souvenirs"
+          }
+        }
+      }
+    },
+    "Pairs that go well together, and songs at the same tempo as the one you picked." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des paires qui vont bien ensemble, et les morceaux au même tempo que celui que vous avez choisi."
+          }
+        }
+      }
+    },
+    "Mashups That Fit" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Des mashups bien assortis"
+          }
+        }
+      }
+    },
+    "Add a description, choose each song’s cover, and Bandcamp joins the links." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez une description, choisissez la pochette de chaque morceau, et Bandcamp rejoint les liens."
+          }
+        }
+      }
+    },
+    "Better Shared Playlists" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De plus belles playlists partagées"
+          }
+        }
+      }
+    },
+    "Lyrics already in your language can now be translated too." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les paroles déjà dans votre langue peuvent maintenant être traduites aussi."
+          }
+        }
+      }
+    },
+    "Translate Into Another Language" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traduisez dans une autre langue"
+          }
+        }
+      }
+    },
+    "Ideas and bugs go straight to the developer, from About in Settings. Earlier updates are at the bottom of this page." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos idées et les bugs vont droit au développeur, depuis À propos dans Réglages. Les mises à jour précédentes sont en bas de cette page."
+          }
+        }
+      }
+    },
+    "Send Your Feedback" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyez vos retours"
           }
         }
       }

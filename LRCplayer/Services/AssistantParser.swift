@@ -7,6 +7,9 @@ import Foundation
 struct AssistantParse: Sendable {
     /// The songs described, nil when the words describe none.
     var query: SongQuery?
+    /// What the words say of the songs even when it isn't enough to choose
+    /// some ("plus calme", "que 10"): for changing the ones before.
+    var partial = SongQuery()
     /// An action a phrase spells out ("vide la file", "après ce son").
     var intent: AssistantActionType?
     /// A verb asking to hear something ("joue", "mets", "play").
@@ -25,6 +28,8 @@ struct AssistantParse: Sendable {
     /// What's left of a request to play that names nothing in the library
     /// ("joue moi Wejdene"), to say it wasn't found.
     var unknown: String?
+    /// When the songs were listened to ("l'été 2023").
+    var listening: ListeningDates?
     /// The words read as nothing: neither a name nor a filler word.
     var leftover: [String] = []
 }
@@ -52,7 +57,8 @@ extension AssistantLibrary {
 
         // What to do, when it's said plainly.
         let stopping = has(["arrete", "arreter", "stop", "stoppe", "coupe", "couper", "pause", "eteins", "sleep", "minuteur", "timer", "endors"])
-        if stopping, let minutes = Self.firstNumber(in: text, before: ["min", "mins", "minute", "minutes", "mn"]) {
+        let bedtime = text.range(of: #"\b(dors|dodo|couche|sleeping|asleep|sleep|bed) (dans|in|d ici)\b"#, options: .regularExpression) != nil
+        if stopping || bedtime, let minutes = Self.firstNumber(in: text, before: ["min", "mins", "minute", "minutes", "mn"]) {
             parse.intent = .sleepTimer
             parse.minutes = minutes
         } else if stopping, let hours = Self.firstNumber(in: text, before: ["h", "heure", "heures", "hour", "hours"]) {
@@ -73,15 +79,100 @@ extension AssistantLibrary {
             parse.intent = .createPlaylist
         }
 
+        if parse.intent == nil, text.range(of: #"^(une?|a|la|my|ma) (petite |autre |new )?(playlist|autolist)\b"#, options: .regularExpression) != nil, parse.query == nil,
+           text.split(separator: " ").count > 2 {
+            parse.intent = .createPlaylist
+        }
         parse.asksToPlay = has(["joue", "jouer", "mets", "met", "mettre", "lance", "lancer", "passe", "envoie", "ecouter", "play", "put on", "je veux", "j ai envie", "fais moi ecouter"])
+        // "Si j'étais un pingouin tu me ferais écouter quoi": a question.
+        // "Une musique pour cuisiner": asked without a verb.
+        if parse.intent == nil, text.range(of: #"^(une?|de la|du|des|some|a) (musiques?|sons?|chansons?|morceaux?|music|songs?|truc) (pour|for|to)\b"#, options: .regularExpression) != nil { parse.asksToPlay = true }
+        // "Give me something calm", "trouve-moi un truc doux": to hear, unless
+        // it's something to know ("donne-moi un truc marrant sur Stromae").
+        if parse.intent == nil, text.range(of: #"\b(donne|file|trouve|sors|propose|balance|fais) moi (juste )?(quelque chose|(un|une|des|du|de la|de) (petite?s? |bons? |bonnes? )?(trucs?|sons?|musiques?|chansons?|morceaux?|titres?))\b|\b(give|get|find|gimme|i want|i need|i d like)( me)? (something|anything|(some|a) (good |nice )?(songs?|music|tracks?|tunes?))\b|\bil me faut (quelque chose|(un|une|des|du|de la) (trucs?|sons?|musiques?|chansons?|morceaux?))\b"#, options: .regularExpression) != nil,
+           text.range(of: #"\b(truc|chose|something|anything)\b.* (sur|about)\b|\b(blagues?|joke|anecdotes?|infos?|facts?|to know|to read|to eat|a manger|a savoir|a lire)\b"#, options: .regularExpression) == nil { parse.asksToPlay = true }
+        if text.hasPrefix("balance ") || text.contains(" balance ") { parse.asksToPlay = true }
+        if has(["quoi", "what", "combien", "how many", "how long", "quand", "when", "pourquoi", "why"]) || text.hasPrefix("si ") || text.hasPrefix("if ") { parse.asksToPlay = false }
         parse.autoUpdate = has(["se met a jour", "mise a jour", "se mette a jour", "auto", "automatique", "dynamique", "evolue", "se renouvelle", "update", "updates", "updating", "refresh", "autolist", "smart"])
 
         // "Qui parlent de l'espace", "songs about the moon": what the songs
         // talk about, looked for in their titles, lyrics and lyrics summaries.
         _ = take(["of my library s", "from my library s", "in my library s", "dans ma bibliotheque", "de ma bibliotheque", "dans ma biblio", "de ma biblio", "in my library", "from my library", "of my library", "my library s"])
+        // "Avec des expressions françaises", "with Spanish lines", "en
+        // allemand": lines sung in a language, found by the app line by line.
+        let languageTrigger = #"\b((des |de |d )?(expressions?|mots?|phrases?|paroles?|passages?|lignes?|bouts?) (en |d |de )?)?(francais|francaise|francaises|espagnol|espagnole|allemand|allemande|italien|italienne|japonais|japonaise|portugais|anglais|anglaise)\b|\b(french|spanish|german|italian|japanese|portuguese|english) (expressions?|words?|lines?|phrases?|lyrics|bits?|parts?)\b|\b(french|spanish|german|italian|japanese|portuguese|english) (songs?|music|tracks)\b|\bin (french|spanish|german|italian|japanese|portuguese|english)\b"#
+        if query.about == nil, let range = text.range(of: languageTrigger, options: .regularExpression),
+           AssistantLibrary.language(in: [String(text[range])]) != nil {
+            let subject = String(text[range])
+            query.about = [subject]
+            parse.subjects = [subject]
+            described = true
+            text.removeSubrange(range)
+            text = text.replacingOccurrences(of: #"\b(ayant|avec|with|having|qui ont|that have|contenant|containing)( des| de| d)?\s*(dedans|inside|in them)?\s*$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        }
+        // "With the word love in the title", "dont le titre contient amour".
+        let titlePatterns = [
+            #"\b(?:avec |with |ayant |having |contenant |containing )?(?:le mot |the word |les mots |the words )?(\S+(?: (?:et|ou|and|or) \S+)?) (?:dans|in) (?:le |leur |les |the |their )?(?:titres?|titles?|noms?|names?)\b"#,
+            #"\b(?:dont|qui ont) (?:le |leur |les )?(?:titres?|noms?) (?:contient|contiennent|a|ont|avec) (?:le mot |les mots )?(\S+)"#,
+            #"\bwhose (?:titles?|names?) (?:contains?|has|have|say) (?:the word )?(\S+)"#,
+        ]
+        for pattern in titlePatterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern), let found = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let whole = Range(found.range, in: text), let words = Range(found.range(at: 1), in: text) else { continue }
+            query.titleWords = text[words].split(separator: " ").map(String.init).filter { !["et", "ou", "and", "or"].contains($0) }
+            described = true
+            text.removeSubrange(whole)
+            break
+        }
+
+        // "Le son qui dit alors on danse": its title, or a line of it.
+        if let range = text.range(of: #"\b(son|chanson|morceau|musique|titre|celle|celui|song|one|track) (ou il dit|ou ca dit|ou elle dit|qui (dit|fait|commence par)|that (goes|says)) "#, options: .regularExpression) {
+            let line = String(text[range.upperBound...])
+            if songs.contains(where: { AssistantText.containsWords(AssistantText.normalize($0.title), line) }) { query.titles = [line] } else {
+                query.about = [line]
+                query.limit = 1
+                parse.subjects = [line]
+            }
+            described = true
+            text = String(text[..<range.lowerBound])
+        }
+
+        // Songs that each last less, or more, than a few minutes.
+        if let regex = try? NSRegularExpression(pattern: #"\b(moins|less|under|shorter|plus courte?s?|plus|more|over|longer|plus long(?:ue)?s?) (?:de |que |than |d )?(\d{1,2}) ?(?:min|mins|minutes?|mn)\b"#),
+           let found = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let whole = Range(found.range, in: text), let sign = Range(found.range(at: 1), in: text), let amount = Range(found.range(at: 2), in: text).flatMap({ Int(text[$0]) }), (1...12).contains(amount) {
+            if ["moins", "less", "under", "shorter"].contains(String(text[sign])) || text[sign].hasPrefix("plus court") { query.songMinutesTo = amount } else { query.songMinutesFrom = amount }
+            described = parse.intent != nil || parse.asksToPlay || has(["sons", "songs", "chansons", "morceaux", "titres", "tracks"])
+            text.removeSubrange(whole)
+            text = text.replacingOccurrences(of: #"\b(qui durent|qui dure|durent|dure|that last|lasting|de duree)\b"#, with: "", options: .regularExpression).split(separator: " ").joined(separator: " ")
+        }
+
+        // How long it lasts: "de 1h", "45 minutes", "une heure et demie".
+        if parse.intent != .sleepTimer {
+            var length: Int?
+            if let found = text.firstMatch(of: /\b(\d{1,2}) ?h(?:eures?|ours?|rs?)?(?: ?(\d{2}))?\b/) {
+                length = (Int(found.1) ?? 0) * 60 + (found.2.flatMap { Int($0) } ?? 0)
+                if text[found.range.upperBound...].hasPrefix(" et demi") { length! += 30 }
+                text.removeSubrange(found.range)
+            } else if let found = text.firstMatch(of: /\b(\d{1,3}) ?(?:min|mins|minutes?|mn)\b/) {
+                length = Int(found.1)
+                text.removeSubrange(found.range)
+            } else if let range = text.range(of: #"\b(une demi ?heure|half an hour)\b"#, options: .regularExpression) {
+                length = 30
+                text.removeSubrange(range)
+            } else if let range = text.range(of: #"\b(une heure|an hour|one hour)( et demie?| and a half)?\b"#, options: .regularExpression) {
+                length = text[range].contains("demi") || text[range].contains("half") ? 90 : 60
+                text.removeSubrange(range)
+            }
+            if let length, length > 0 {
+                query.minutes = length
+                if parse.intent == .createPlaylist || parse.asksToPlay { described = true }
+            }
+            text = text.split(separator: " ").joined(separator: " ")
+        }
         let subjectTrigger = #"\b(qui (parlent|parle|evoquent|evoque|traitent|traite|racontent|raconte|mentionnent|mentionne|chantent|chante)( de| d| du| des| sur)?|(sons|chansons|morceaux|titres|musiques|trucs|playlist|mix) (sur|(a propos|au sujet) (de|d|du|des))|sur le (theme|sujet) (de|d|du|des)|en rapport avec|(that|which|who) (talk|talks|sing|sings|are|is) about|(talking|singing|songs|tracks|music|something|stuff|playlist|mix) about|mentioning|that mentions?|on the (theme|subject|topic) of|themed around|dealing with)\b"#
         // Not inside a playlist's own name ("Songs About Love").
-        if let trigger = text.range(of: subjectTrigger, options: .regularExpression),
+        if query.about == nil, let trigger = text.range(of: subjectTrigger, options: .regularExpression),
            !playlists.contains(where: { playlist in
                let key = AssistantText.normalize(playlist.name)
                return key.contains(text[trigger]) && AssistantText.containsWords(text, key)
@@ -92,7 +183,13 @@ extension AssistantLibrary {
                 .split { ["et", "and", "ou", "or"].contains($0) }
                 .map { $0.drop { articles.contains($0) }.joined(separator: " ") }
                 .filter { $0.split(separator: " ").contains { !Self.fillerWords.contains(String($0)) } }
-            if !subjects.isEmpty {
+            // "Danimaux", "lespace": the apostrophe is gone from what's read.
+            let written = request.lowercased().folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "’", with: "'")
+            let whole = subjects.map { subject -> String in
+                guard subject.count > 3, let first = subject.first, "dl".contains(first), written.contains("\(first)'\(subject.dropFirst())") else { return subject }
+                return String(subject.dropFirst())
+            }
+            if let subjects = whole.nonEmpty {
                 query.about = subjects
                 parse.subjects = subjects
                 described = true
@@ -104,6 +201,15 @@ extension AssistantLibrary {
         for playlist in playlists.sorted(by: { $0.name.count > $1.name.count }) {
             let key = AssistantText.normalize(playlist.name)
             guard key.count >= 2, AssistantText.containsWords(text, key) else { continue }
+            // "Été 2023" already made: asking for it again, or after another
+            // summer, gives the dates.
+            let spoken = ListeningDates(in: text)?.words
+            if ListeningDates(in: key) != nil || (key.count == 4 && Int(key) != nil) {
+                // The whole dates, when the name is only their year ("2023" in "l'été 2023").
+                let dates = spoken.flatMap { AssistantText.containsWords($0, key) ? $0 : nil } ?? key
+                let around = " \(text) ".replacingOccurrences(of: " \(dates) ", with: " ").split(separator: " ").map(String.init)
+                if parse.intent == .createPlaylist || (parse.intent == nil && AssistantFollowUp.lightWords.isSuperset(of: around)) { continue }
+            }
             parse.playlist = playlist.name
             remove(key)
             break
@@ -134,8 +240,9 @@ extension AssistantLibrary {
         }
 
         // Artists, longest names first, as whole words.
-        var artistNames: [String] = []
         let candidates = Set(songs.flatMap { [LibraryIndex.artistName(for: $0), $0.artist] }).sorted { $0.count > $1.count }
+        func takeArtists() -> [String] {
+        var artistNames: [String] = []
         for name in candidates {
             let key = AssistantText.normalize(name)
             guard key.count >= 2, !Self.fillerWords.contains(key) else { continue }
@@ -145,7 +252,7 @@ extension AssistantLibrary {
             }
         }
         // "Kanye" for Kanye West: a distinctive word of one artist's name.
-        let remainingWords = Set(text.split(separator: " ").map(String.init)).subtracting(Self.fillerWords)
+        let remainingWords = Set(text.split(separator: " ").map(String.init)).subtracting(Self.fillerWords).subtracting(AssistantFollowUp.known)
         for word in remainingWords where word.count >= 4 && Int(word) == nil {
             let owners = candidates.filter { AssistantText.normalize($0).split(separator: " ").count > 1 && AssistantText.normalize($0).split(separator: " ").contains(Substring(word)) }
             let displays = Set(owners.compactMap { artistNamesMatching(key: AssistantText.normalize($0)) })
@@ -167,6 +274,24 @@ extension AssistantLibrary {
                 remove(word)
             }
         }
+        return artistNames
+        }
+        // "Sans Stromae", "enlève ceux de TMBG", "except Queen".
+        if let range = text.range(of: #"\b(sans|sauf|hors|except|without|excluding|enleve|enlever|retire|retirer|vire|pas de|plus de|no)( (les|ceux|celles|tout|tous|all|the|ones|songs?|sons?|by|from|de|d|du))*\b"#, options: .regularExpression), range.upperBound < text.endIndex {
+            let whole = text
+            let before = String(text[..<range.lowerBound])
+            text = String(text[range.upperBound...])
+            let excluded = takeArtists()
+            if excluded.isEmpty {
+                text = whole
+            } else {
+                query.excludeArtists = excluded
+                text = (before + " " + text).trimmingCharacters(in: .whitespaces)
+                // "Une playlist sans X" is described; alone, it changes the one before.
+                described = parse.intent == .createPlaylist || parse.asksToPlay
+            }
+        }
+        let artistNames = takeArtists()
         if !artistNames.isEmpty {
             query.artists = artistNames
             parse.artists = artistNames
@@ -198,6 +323,15 @@ extension AssistantLibrary {
             }
         }
 
+        // When they were listened to, before the years songs came out.
+        if let dates = ListeningDates(in: text) {
+            parse.listening = dates
+            query.playedFrom = SongQuery.day(dates.from)
+            query.playedTo = SongQuery.day(dates.to)
+            remove(dates.words)
+            described = true
+        }
+
         // Years.
         if let (from, to) = Self.years(in: text) {
             query.yearFrom = from
@@ -206,7 +340,7 @@ extension AssistantLibrary {
         }
 
         // Order and amount.
-        if has(["plus joues", "plus jouees", "plus ecoutes", "plus ecoutees", "most played", "top", "favoris", "favorites", "preferes", "preferees", "les plus", "classiques", "hits"]) {
+        if has(["plus joues", "plus jouees", "plus ecoutes", "plus ecoutees", "most played", "top", "adores", "adorees", "favourites", "prefere", "preferee", "que j aime le plus", "favorite songs", "favoris", "favorites", "preferes", "preferees", "les plus", "classiques", "hits"]) {
             query.sort = .mostPlayed
         } else if has(["moins joues", "moins ecoutes", "least played"]) {
             query.sort = .leastPlayed
@@ -214,13 +348,20 @@ extension AssistantLibrary {
             query.sort = .neverPlayed
         } else if has(["oublies", "oubliees", "oublie", "forgotten", "delaisses"]) {
             query.sort = .forgotten
-        } else if has(["recemment ajoutes", "derniers ajouts", "derniers ajoutes", "recently added", "nouveautes", "new additions", "derniers sons ajoutes", "ajoutes recemment"]) {
+        } else if has(["recemment ajoutes", "derniers ajouts", "derniers ajoutes", "recently added", "nouveautes", "quoi de neuf", "what s new", "whats new", "new additions", "derniers sons ajoutes", "ajoutes recemment"]) {
             query.sort = .recentlyAdded
         } else if has(["recemment joues", "recemment ecoutes", "recently played", "derniers ecoutes", "ecoute recemment"]) {
             query.sort = .recentlyPlayed
+        } else if has(["surprise", "surprends", "surprends moi", "surprise me", "nimporte quoi", "nimporte lequel", "au pif", "anything"]) {
+            query.sort = .random
+            query.limit = 25
         } else if has(["aleatoire", "random", "au hasard", "melange", "mix", "shuffle", "selection"]) {
             query.sort = .random
             parse.shuffle = true
+        } else if has(["plus long", "plus longs", "plus longue", "plus longues", "longest"]) {
+            query.sort = .longest
+        } else if has(["plus court", "plus courts", "plus courte", "plus courtes", "shortest"]) {
+            query.sort = .shortest
         } else if has(["plus recents", "newest", "latest", "derniers sortis"]) {
             query.sort = .newest
         } else if has(["plus anciens", "oldest", "plus vieux"]) {
@@ -231,8 +372,11 @@ extension AssistantLibrary {
         if has(["toutes les versions", "plusieurs versions", "plusieurs fois", "les redux", "reprises", "every version", "all versions", "all the versions", "several versions", "several times"]) {
             query.versions = true
         }
+        if query.sort == nil, parse.listening != nil { query.sort = .mostPlayed }
         if let sort = query.sort, sort != .random {
-            if has(["semaine", "week", "7 jours", "7 days"]) {
+            if parse.listening != nil {
+                // The dates say it.
+            } else if has(["semaine", "week", "7 jours", "7 days"]) {
                 query.period = .week
             } else if has(["mois", "month", "30 jours", "30 days"]) {
                 query.period = .month
@@ -241,6 +385,11 @@ extension AssistantLibrary {
             }
             described = described || [.mostPlayed, .leastPlayed, .neverPlayed, .forgotten, .recentlyAdded, .recentlyPlayed].contains(sort)
         }
+        if query.sort == .longest || query.sort == .shortest {
+            // "The longest song" is one; alone, "plus court" changes the ones before.
+            if has(["son", "chanson", "morceau", "titre", "song", "track"]) { query.limit = 1 }
+            described = described || (parse.asksToPlay || parse.intent != nil) && has(["le", "la", "les", "mon", "ma", "mes", "the", "my"])
+        }
         if query.sort == .random, !described {
             // "A random selection" of the whole library.
             described = parse.asksToPlay || parse.intent == .createPlaylist
@@ -248,8 +397,14 @@ extension AssistantLibrary {
         if let limit = Self.firstNumber(in: text, before: ["titres", "titre", "sons", "son", "chansons", "chanson", "morceaux", "morceau", "songs", "song", "tracks", "track"])
             ?? Self.number(after: "top", in: text) {
             query.limit = min(limit, 500)
+        } else if let found = text.firstMatch(of: /\b(?:que|juste|seulement|uniquement|only|just) (?:les |the )?(?:first |premiers |premieres )?(\d{1,3})\b/) {
+            query.limit = Int(found.1)
+        } else if let found = text.firstMatch(of: /\b(\d{1,3}) (?:dentre|seulement|only|of (?:them|these|those)|max|maximum)\b/) {
+            query.limit = Int(found.1)
         }
-        if has(["avec paroles", "avec les paroles", "with lyrics", "lyrics"]) {
+        if has(["sans paroles", "sans les paroles", "instrumental", "instrumentale", "instrumentaux", "no lyrics", "without lyrics", "no vocals"]) {
+            query.withLyrics = false
+        } else if has(["avec paroles", "avec les paroles", "with lyrics", "lyrics"]) {
             query.withLyrics = true
         }
 
@@ -269,8 +424,13 @@ extension AssistantLibrary {
             for song in pool.sorted(by: { $0.title.count > $1.title.count }) {
                 let key = AssistantText.normalize(song.title)
                 guard key.count >= 3, Int(key) == nil, !titles.contains(song.title) else { continue }
-                // One-word titles only when they're all that's left.
-                let matches = key.contains(" ") ? AssistantText.containsWords(leftover, key) : leftover == key
+                // One-word titles only when they're all that's left. A longer
+                // one as written, or without its small words ("Come Back And
+                // Join The Human Race": "and" and "the" are gone from what's left).
+                let shortKey = key.split(separator: " ").map(String.init).filter { !Self.fillerWords.contains($0) }.joined(separator: " ")
+                let matches = key.contains(" ")
+                    ? AssistantText.containsWords(text, key) || (shortKey.contains(" ") && AssistantText.containsWords(leftover, shortKey))
+                    : leftover == key
                 if matches {
                     titles.append(song.title)
                     if titles.count >= 5 { break }
@@ -279,6 +439,20 @@ extension AssistantLibrary {
             if !titles.isEmpty {
                 query.titles = titles
                 described = true
+            }
+        }
+
+        // How they feel, once no title or artist was named by those words.
+        if query.titles == nil {
+            let calm = ["calme", "calmes", "doux", "douce", "douces", "tranquille", "tranquilles", "chill", "relax", "relaxant", "relaxante", "dormir", "endormir", "sommeil", "triste", "tristes", "pleurer", "deprimer", "melancolique", "melancoliques", "sad", "cry", "crying", "sleep", "sleeping", "calm", "calmer", "study", "studying", "etudier", "reviser", "concentrer", "quiet", "slow", "quitte", "quittee", "largue", "larguee", "rupture", "deprime", "chagrin", "breakup", "heartbroken", "nostalgique", "posee", "pose", "mellow"]
+            let lively = ["energique", "energiques", "energie", "courir", "course", "footing", "jogging", "sport", "muscu", "danser", "danse", "fete", "bouge", "bouger", "peche", "workout", "running", "run", "party", "dance", "dancing", "hype", "energetic", "energy", "upbeat", "bourrin", "bourrins", "enerve", "vener", "pogo", "joyeux", "joyeuse", "gai", "happy", "motivant", "motivants", "motivante", "motiver", "reveiller", "fast"]
+            let mood: SongMood? = has(calm) ? .calm : has(lively) ? .energetic : nil
+            if let mood {
+                // "Moins triste", "trop triste": the other way.
+                query.mood = has(["moins", "less", "trop", "too"]) && !has(["pas trop", "not too"]) ? (mood == .calm ? .energetic : .calm) : mood
+                (calm + lively).forEach(remove)
+                // "Plus calme" alone changes the songs before.
+                if parse.intent != nil || parse.asksToPlay || has(["sons", "songs", "musique", "musiques", "chansons", "morceaux", "titres", "tracks"]) { described = true }
             }
         }
 
@@ -305,6 +479,7 @@ extension AssistantLibrary {
         }
 
         parse.query = described ? query : nil
+        parse.partial = query
         return parse
     }
 
@@ -322,7 +497,7 @@ extension AssistantLibrary {
         "my", "ta", "ton", "tes", "your", "sur", "on", "dans", "in", "with", "avec", "pour", "for", "this", "that", "ce", "cette", "ca", "it",
         "band", "group", "groupe", "artiste", "artist", "dj", "mc",
         "ajoute", "ajouter", "rajoute", "add", "put", "retire", "retirer", "enleve", "enlever", "supprime", "remove", "take", "out",
-        "playlist", "la playlist", "file", "queue", "to", "at", "ensuite", "apres", "next", "later", "fin", "end"
+        "vas", "y", "balance", "playlist", "la playlist", "file", "queue", "to", "at", "ensuite", "apres", "next", "later", "fin", "end"
     ]
 
     /// "les années 90", "the 2000s", "de 2015 à 2018", "depuis 2010", "avant 2000", "de 2001".

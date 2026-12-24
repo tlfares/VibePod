@@ -1,16 +1,83 @@
 import AVFoundation
 import CoreImage
+import PhotosUI
 import SwiftUI
 import UIKit
 
-// MARK: - What the clip shows
+// MARK: - What a clip is made from
+
+/// The beats, or the bars, a clip starts on.
+struct ClipBeats {
+    var offset: TimeInterval
+    var period: TimeInterval
+}
+
+struct ClipLine {
+    /// When it's heard, in the clip's source.
+    var start: TimeInterval
+    /// nil: an instrumental break.
+    var text: String?
+}
+
+/// What plays while a moment is chosen: the Mashup screen's, or Remix's.
+@MainActor
+protocol ClipPlayer: AnyObject {
+    var isPlaying: Bool { get }
+    var displayTime: TimeInterval { get }
+    func play(from time: TimeInterval)
+    func pausePlayback()
+}
+
+/// A mashup or a remix as it stands, for a video of a moment of it.
+protocol ClipSource: Sendable {
+    var name: String { get }
+    var duration: TimeInterval { get }
+    var lines: [ClipLine] { get }
+    /// What a clip starts on.
+    var grid: ClipBeats? { get }
+    var vocalsColor: UIColor { get }
+    var musicColor: UIColor { get }
+    func loudness(at time: TimeInterval) -> (vocals: Float, music: Float)
+    /// The best moment.
+    func suggestedStart(length: TimeInterval) -> TimeInterval
+    /// Its sound from sample `first`, left and right by turns.
+    func mix(from first: Int, count: Int, into samples: UnsafeMutablePointer<Float>)
+    func renderer(width: CGFloat) -> ClipRenderer
+}
+
+extension ClipSource {
+    /// The line sung at `time`.
+    func lineIndex(at time: TimeInterval) -> Int? {
+        var low = 0
+        var high = lines.count
+        while low < high {
+            let mid = (low + high) / 2
+            if lines[mid].start <= time { low = mid + 1 } else { high = mid }
+        }
+        return low == 0 ? nil : low - 1
+    }
+
+    /// The beat nearest `time`.
+    func beat(near time: TimeInterval) -> TimeInterval {
+        guard let grid, grid.period > 0.2 else { return (time * 10).rounded() / 10 }
+        return grid.offset + ((time - grid.offset) / grid.period).rounded() * grid.period
+    }
+
+    func beat(atOrBefore time: TimeInterval) -> TimeInterval {
+        guard let grid, grid.period > 0.2 else { return time }
+        return grid.offset + ((time - grid.offset) / grid.period).rounded(.down) * grid.period
+    }
+
+    /// Where a clip can start so that it holds `length`.
+    func clamped(_ start: TimeInterval, length: TimeInterval) -> TimeInterval {
+        min(max(0, start), max(0, duration - length))
+    }
+}
 
 /// The mashup as it stands, for a video of a moment of it.
-struct MashupClipSource: @unchecked Sendable {
-    struct Beats {
-        var offset: TimeInterval
-        var period: TimeInterval
-    }
+struct MashupClipSource: ClipSource, @unchecked Sendable {
+    typealias Beats = ClipBeats
+    typealias Line = ClipLine
 
     struct Lane {
         var symbol: String
@@ -28,13 +95,6 @@ struct MashupClipSource: @unchecked Sendable {
         var color: UIColor
     }
 
-    struct Line {
-        /// When it's heard, in the mashup's seconds.
-        var start: TimeInterval
-        /// nil: an instrumental break.
-        var text: String?
-    }
-
     var vocals: Lane
     var music: Lane
     var top: UIColor
@@ -44,16 +104,24 @@ struct MashupClipSource: @unchecked Sendable {
     var mix: MashupStage.Mix
     var name: String
 
-    /// The line sung at `time`.
-    func lineIndex(at time: TimeInterval) -> Int? {
-        var low = 0
-        var high = lines.count
-        while low < high {
-            let mid = (low + high) / 2
-            if lines[mid].start <= time { low = mid + 1 } else { high = mid }
-        }
-        return low == 0 ? nil : low - 1
+    var grid: ClipBeats? { music.beats }
+    var vocalsColor: UIColor { vocals.color }
+    var musicColor: UIColor { music.color }
+
+    func loudness(at time: TimeInterval) -> (vocals: Float, music: Float) {
+        (level(vocals, at: time), level(music, at: time))
     }
+
+    func mix(from first: Int, count: Int, into samples: UnsafeMutablePointer<Float>) {
+        for i in 0..<count {
+            let (ml, mr) = mix.music(first + i)
+            let (vl, vr) = mix.vocals(first + i)
+            samples[2 * i] = MashupStage.limit(ml + vl)
+            samples[2 * i + 1] = MashupStage.limit(mr + vr)
+        }
+    }
+
+    func renderer(width: CGFloat) -> ClipRenderer { MashupClipRenderer(source: self, width: width) }
 
     /// 0…1, peaking on each of the music's beats, like the covers on screen.
     /// Counted in whole frames, so the first frame after every beat is the
@@ -72,22 +140,6 @@ struct MashupClipSource: @unchecked Sendable {
         guard i >= 0 else { return 0 }
         if i < lane.bars.count, lane.bars[i] >= 0 { return lane.bars[i] }
         return i < lane.fallback.count ? lane.fallback[i] * 0.8 : 0
-    }
-
-    /// The music's beat nearest `time`.
-    func beat(near time: TimeInterval) -> TimeInterval {
-        guard let beats = music.beats, beats.period > 0.2 else { return (time * 10).rounded() / 10 }
-        return beats.offset + ((time - beats.offset) / beats.period).rounded() * beats.period
-    }
-
-    func beat(atOrBefore time: TimeInterval) -> TimeInterval {
-        guard let beats = music.beats, beats.period > 0.2 else { return time }
-        return beats.offset + ((time - beats.offset) / beats.period).rounded(.down) * beats.period
-    }
-
-    /// Where a clip can start so that it holds `length`.
-    func clamped(_ start: TimeInterval, length: TimeInterval) -> TimeInterval {
-        min(max(0, start), max(0, duration - length))
     }
 
     /// The best moment: where the singing and the music are both at their
@@ -125,20 +177,177 @@ struct MashupClipSource: @unchecked Sendable {
 
 // MARK: - Drawing
 
-/// Draws the clip's frames: the Mashup screen without its controls, the
-/// covers beating, the line sung and both songs' waves going by.
-final class MashupClipRenderer: @unchecked Sendable {
+/// Draws a clip's frames: a still background, pictures placed over it, the
+/// line sung, then what's drawn again each time.
+class ClipRenderer: @unchecked Sendable {
     /// The video's width in pixels (9:16).
     static let width: CGFloat = 1080
     static let fps: Int32 = 30
 
+    let clip: any ClipSource
     let size: CGSize
+    /// Pixels in a point of a 390-wide frame.
+    let k: CGFloat
+    /// The background, for a preview to put the moving parts on.
+    final var backdrop: UIImage?
+    private var lineImages: [Int: UIImage] = [:]
+
+    /// `width`: the output's in pixels (the video's, or a preview's).
+    init(clip: any ClipSource, width: CGFloat) {
+        self.clip = clip
+        k = width / 390
+        size = CGSize(width: width.rounded(), height: (width * 16 / 9).rounded())
+    }
+
+    /// A still picture placed in the frame (in its pixels): centered there,
+    /// turned, scaled and faded.
+    struct Placement {
+        var id: Int
+        var image: UIImage
+        var center: CGPoint
+        var size: CGSize
+        var rotation: CGFloat = 0
+        var scale: CGFloat = 1
+        var alpha: CGFloat = 1
+    }
+
+    // MARK: Each kind of clip's own
+
+    /// Where the line sung goes, in points of a 390-wide frame.
+    var lineBox: CGRect { .zero }
+    /// The background's look at `time`: drawn again only when it changes.
+    func backdropStep(at time: TimeInterval) -> Int { 0 }
+    /// A light over the background, part of it.
+    func light(at time: TimeInterval) -> Placement? { nil }
+    /// Titles over the background and its light, still.
+    func drawTitles(in context: CGContext) {}
+    /// The covers at `time`.
+    func pictures(at time: TimeInterval) -> [Placement] { [] }
+    /// The waves and the playhead at `time` (in a top-left context).
+    func drawMoving(at time: TimeInterval, in context: CGContext) {}
+
+    // MARK: A frame
+
+    /// The frame at `time` (the source's seconds), in a top-left context.
+    /// `backdrop`: false when the background is already there.
+    final func draw(at time: TimeInterval, in context: CGContext, backdrop drawsBackdrop: Bool = true) {
+        if drawsBackdrop { drawBackdrop(at: time, in: context) }
+        UIGraphicsPushContext(context)
+        defer { UIGraphicsPopContext() }
+        for placement in pictures(at: time) {
+            context.saveGState()
+            context.interpolationQuality = .high
+            draw(placement, in: context)
+            context.restoreGState()
+        }
+        for placement in lines(at: time) { draw(placement, in: context) }
+        drawMoving(at: time, in: context)
+    }
+
+    /// Only what's still (in a top-left context).
+    final func drawBackdrop(at time: TimeInterval, in context: CGContext) {
+        UIGraphicsPushContext(context)
+        defer { UIGraphicsPopContext() }
+        backdrop?.draw(in: CGRect(origin: .zero, size: size))
+        if let light = light(at: time) { draw(light, in: context) }
+        drawTitles(in: context)
+    }
+
+    /// The titles alone, for a preview: they go over its light.
+    final private(set) lazy var titlesImage: UIImage = imageRenderer(size).image { drawTitles(in: $0.cgContext) }
+
+    /// Like the screen's: the new line rises in as the old one leaves.
+    final func lines(at time: TimeInterval) -> [Placement] {
+        guard let index = clip.lineIndex(at: time) else { return [] }
+        let progress = min(1, max(0, (time - clip.lines[index].start) / 0.35))
+        let eased = CGFloat(1 - pow(1 - progress, 3))
+        let box = CGRect(x: lineBox.minX * k, y: lineBox.minY * k, width: lineBox.width * k, height: lineBox.height * k)
+        var placements: [Placement] = []
+        if progress < 1, index > 0, eased < 0.995, let previous = lineImage(index - 1) {
+            placements.append(Placement(id: index - 1, image: previous, center: CGPoint(x: box.midX, y: box.midY - 12 * eased * k),
+                                        size: box.size, alpha: 1 - eased))
+        }
+        if eased > 0.005, let current = lineImage(index) {
+            placements.append(Placement(id: index, image: current, center: CGPoint(x: box.midX, y: box.midY + 12 * (1 - eased) * k),
+                                        size: box.size, scale: 0.96 + 0.04 * eased, alpha: eased))
+        }
+        // Only the lines around are kept.
+        if lineImages.count > 3 {
+            lineImages = lineImages.filter { $0.key == index || $0.key == index - 1 }
+        }
+        return placements
+    }
+
+    final func draw(_ placement: Placement, in context: CGContext) {
+        context.saveGState()
+        context.translateBy(x: placement.center.x, y: placement.center.y)
+        if placement.rotation != 0 { context.rotate(by: placement.rotation) }
+        context.scaleBy(x: placement.scale, y: placement.scale)
+        let rect = CGRect(x: -placement.size.width / 2, y: -placement.size.height / 2, width: placement.size.width, height: placement.size.height)
+        placement.image.draw(in: rect, blendMode: .normal, alpha: placement.alpha)
+        context.restoreGState()
+    }
+
+    private func lineImage(_ index: Int) -> UIImage? {
+        if let image = lineImages[index] { return image }
+        guard index >= 0, index < clip.lines.count, let text = clip.lines[index].text else { return nil }
+        let box = CGSize(width: lineBox.width * k, height: lineBox.height * k)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        // Up to two lines, a little smaller if it needs it (like the screen's).
+        var points: CGFloat = 20
+        var font = UIFont.systemFont(ofSize: points * k, weight: .bold)
+        func attributed() -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.white, .paragraphStyle: paragraph])
+        }
+        var height = attributed().boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
+        while height > font.lineHeight * 2.2, points > 15 {
+            points -= 1
+            font = UIFont.systemFont(ofSize: points * k, weight: .bold)
+            height = attributed().boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
+        }
+        let shown = min(ceil(height), ceil(font.lineHeight * 2) + 1)
+        let string = attributed()
+        let image = imageRenderer(box).image { _ in
+            string.draw(with: CGRect(x: 0, y: (box.height - shown) / 2, width: box.width, height: shown), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+        }
+        lineImages[index] = image
+        return image
+    }
+
+    /// The cover filling `rect`, or the placeholder.
+    final func drawArtwork(_ cover: UIImage?, in rect: CGRect) {
+        guard let cover, cover.size.width > 0, cover.size.height > 0 else {
+            UIColor(white: 0.16, alpha: 1).setFill()
+            UIRectFill(rect)
+            if let note = UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: rect.width * 0.36, weight: .medium))?
+                .withTintColor(UIColor.white.withAlphaComponent(0.45), renderingMode: .alwaysOriginal) {
+                note.draw(at: CGPoint(x: rect.midX - note.size.width / 2, y: rect.midY - note.size.height / 2))
+            }
+            return
+        }
+        let scale = max(rect.width / cover.size.width, rect.height / cover.size.height)
+        let drawn = CGSize(width: cover.size.width * scale, height: cover.size.height * scale)
+        cover.draw(in: CGRect(x: rect.midX - drawn.width / 2, y: rect.midY - drawn.height / 2, width: drawn.width, height: drawn.height))
+    }
+
+    final func imageRenderer(_ size: CGSize, opaque: Bool = false) -> UIGraphicsImageRenderer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = opaque
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format)
+    }
+}
+
+/// Draws the clip's frames: the Mashup screen without its controls, the
+/// covers beating, the line sung and both songs' waves going by.
+final class MashupClipRenderer: ClipRenderer, @unchecked Sendable {
     let source: MashupClipSource
-    private let k: CGFloat
-    private var backdrop: UIImage?
     private var vocalsCover: UIImage?
     private var musicCover: UIImage?
-    private var lineImages: [Int: UIImage] = [:]
+
+    override var lineBox: CGRect { Layout.line }
 
     /// The screen's layout, in points of a 390-wide frame.
     private enum Layout {
@@ -162,51 +371,17 @@ final class MashupClipRenderer: @unchecked Sendable {
     /// `backdrop`: false when only the covers are wanted.
     init(source: MashupClipSource, width: CGFloat, backdrop makesBackdrop: Bool = true) {
         self.source = source
-        k = width / Layout.width
-        size = CGSize(width: width.rounded(), height: (width * 16 / 9).rounded())
+        super.init(clip: source, width: width)
         let context = CIContext(options: [.cacheIntermediates: false])
         backdrop = makesBackdrop ? makeBackdrop() : nil
         vocalsCover = makeCover(source.vocals, context: context)
         musicCover = makeCover(source.music, context: context)
     }
 
-    /// The frame at `time` (the mashup's seconds), in a top-left context.
-    /// `backdrop`: false when the background is already there.
-    func draw(at time: TimeInterval, in context: CGContext, backdrop drawsBackdrop: Bool = true) {
-        UIGraphicsPushContext(context)
-        defer { UIGraphicsPopContext() }
-        if drawsBackdrop { backdrop?.draw(in: CGRect(origin: .zero, size: size)) }
-        drawCovers(at: time, in: context)
-        drawLine(at: time, in: context)
-        drawLanes(at: time, in: context)
-    }
-
-    /// Only the background, the titles and the lanes (in a top-left context).
-    func drawBackdrop(in context: CGContext) {
-        UIGraphicsPushContext(context)
-        backdrop?.draw(in: CGRect(origin: .zero, size: size))
-        UIGraphicsPopContext()
-    }
-
     // MARK: Moving parts
 
-    /// A still picture placed in the frame (in its pixels): centered there,
-    /// turned, scaled and faded.
-    struct Placement {
-        var id: Int
-        var image: UIImage
-        var center: CGPoint
-        var size: CGSize
-        var rotation: CGFloat = 0
-        var scale: CGFloat = 1
-        var alpha: CGFloat = 1
-    }
-
-    /// The background, for a preview to put the moving parts on.
-    var backdropImage: UIImage? { backdrop }
-
     /// The covers at `time`: the music behind, the vocals in front.
-    func covers(at time: TimeInterval) -> [Placement] {
+    override func pictures(at time: TimeInterval) -> [Placement] {
         covers(pulse: source.pulse(at: time))
     }
 
@@ -223,30 +398,8 @@ final class MashupClipRenderer: @unchecked Sendable {
         }
     }
 
-    /// Like the screen's: the new line rises in as the old one leaves.
-    func lines(at time: TimeInterval) -> [Placement] {
-        guard let index = source.lineIndex(at: time) else { return [] }
-        let progress = min(1, max(0, (time - source.lines[index].start) / 0.35))
-        let eased = CGFloat(1 - pow(1 - progress, 3))
-        let box = CGRect(x: Layout.line.minX * k, y: Layout.line.minY * k, width: Layout.line.width * k, height: Layout.line.height * k)
-        var placements: [Placement] = []
-        if progress < 1, index > 0, eased < 0.995, let previous = lineImage(index - 1) {
-            placements.append(Placement(id: index - 1, image: previous, center: CGPoint(x: box.midX, y: box.midY - 12 * eased * k),
-                                        size: box.size, alpha: 1 - eased))
-        }
-        if eased > 0.005, let current = lineImage(index) {
-            placements.append(Placement(id: index, image: current, center: CGPoint(x: box.midX, y: box.midY + 12 * (1 - eased) * k),
-                                        size: box.size, scale: 0.96 + 0.04 * eased, alpha: eased))
-        }
-        // Only the lines around are kept.
-        if lineImages.count > 3 {
-            lineImages = lineImages.filter { $0.key == index || $0.key == index - 1 }
-        }
-        return placements
-    }
-
     /// The waves and the playhead at `time` (in a top-left context).
-    func drawLanes(at time: TimeInterval, in context: CGContext) {
+    override func drawMoving(at time: TimeInterval, in context: CGContext) {
         drawLane(source.vocals, top: Layout.timeline, time: time, in: context)
         drawLane(source.music, top: Layout.timeline + Layout.laneHeight + Layout.gap, time: time, in: context)
         let x = (Layout.lanesX + Layout.lanesWidth / 2) * k
@@ -254,56 +407,6 @@ final class MashupClipRenderer: @unchecked Sendable {
         context.setFillColor(UIColor.white.cgColor)
         context.addPath(CGPath(roundedRect: playhead, cornerWidth: k, cornerHeight: k, transform: nil))
         context.fillPath()
-    }
-
-    private func drawCovers(at time: TimeInterval, in context: CGContext) {
-        for placement in covers(at: time) {
-            context.saveGState()
-            context.interpolationQuality = .high
-            draw(placement, in: context)
-            context.restoreGState()
-        }
-    }
-
-    private func drawLine(at time: TimeInterval, in context: CGContext) {
-        for placement in lines(at: time) { draw(placement, in: context) }
-    }
-
-    private func draw(_ placement: Placement, in context: CGContext) {
-        context.saveGState()
-        context.translateBy(x: placement.center.x, y: placement.center.y)
-        if placement.rotation != 0 { context.rotate(by: placement.rotation) }
-        context.scaleBy(x: placement.scale, y: placement.scale)
-        let rect = CGRect(x: -placement.size.width / 2, y: -placement.size.height / 2, width: placement.size.width, height: placement.size.height)
-        placement.image.draw(in: rect, blendMode: .normal, alpha: placement.alpha)
-        context.restoreGState()
-    }
-
-    private func lineImage(_ index: Int) -> UIImage? {
-        if let image = lineImages[index] { return image }
-        guard index >= 0, index < source.lines.count, let text = source.lines[index].text else { return nil }
-        let box = CGSize(width: Layout.line.width * k, height: Layout.line.height * k)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        // Up to two lines, a little smaller if it needs it (like the screen's).
-        var points: CGFloat = 20
-        var font = UIFont.systemFont(ofSize: points * k, weight: .bold)
-        func attributed() -> NSAttributedString {
-            NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.white, .paragraphStyle: paragraph])
-        }
-        var height = attributed().boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
-        while height > font.lineHeight * 2.2, points > 15 {
-            points -= 1
-            font = UIFont.systemFont(ofSize: points * k, weight: .bold)
-            height = attributed().boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
-        }
-        let shown = min(ceil(height), ceil(font.lineHeight * 2) + 1)
-        let string = attributed()
-        let image = renderer(box).image { _ in
-            string.draw(with: CGRect(x: 0, y: (box.height - shown) / 2, width: box.width, height: shown), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
-        }
-        lineImages[index] = image
-        return image
     }
 
     /// A song's lane, as the screen's timeline draws it.
@@ -372,7 +475,7 @@ final class MashupClipRenderer: @unchecked Sendable {
         let k = renderer.k
         let anchor = CGPoint(x: Layout.covers.x * k, y: Layout.covers.y * k)
         let shift = CGPoint(x: side / 2 + 0.03 * cover - anchor.x, y: side / 2 - 0.04 * cover - anchor.y)
-        return renderer.renderer(CGSize(width: side, height: side), opaque: true).image { context in
+        return renderer.imageRenderer(CGSize(width: side, height: side), opaque: true).image { context in
             let cg = context.cgContext
             UIColor.black.setFill()
             cg.fill(CGRect(x: 0, y: 0, width: side, height: side))
@@ -439,7 +542,7 @@ final class MashupClipRenderer: @unchecked Sendable {
     // MARK: Still parts (drawn once)
 
     private func makeBackdrop() -> UIImage {
-        renderer(size, opaque: true).image { context in
+        imageRenderer(size, opaque: true).image { context in
             let cg = context.cgContext
             UIColor.black.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
@@ -506,7 +609,7 @@ final class MashupClipRenderer: @unchecked Sendable {
     private func makeCover(_ lane: MashupClipSource.Lane, context ciContext: CIContext) -> UIImage {
         let side = Layout.coverSide * k
         let pad = Layout.shadowPad * k
-        return renderer(CGSize(width: side + 2 * pad, height: side + 2 * pad)).image { context in
+        return imageRenderer(CGSize(width: side + 2 * pad, height: side + 2 * pad)).image { context in
             let cg = context.cgContext
             let rect = CGRect(x: pad, y: pad, width: side, height: side)
             let shape = UIBezierPath(roundedRect: rect, cornerRadius: side * 0.08)
@@ -548,7 +651,7 @@ final class MashupClipRenderer: @unchecked Sendable {
 
     private func frosted(_ cover: UIImage?, under badge: CGRect, coverRect: CGRect, context: CIContext) -> UIImage? {
         guard cover != nil else { return nil }
-        let piece = renderer(badge.size, opaque: true).image { _ in
+        let piece = imageRenderer(badge.size, opaque: true).image { _ in
             drawArtwork(cover, in: coverRect.offsetBy(dx: -badge.minX, dy: -badge.minY))
         }
         guard let input = CIImage(image: piece) else { return nil }
@@ -557,44 +660,21 @@ final class MashupClipRenderer: @unchecked Sendable {
         return UIImage(cgImage: image)
     }
 
-    /// The cover filling `rect`, or the placeholder.
-    private func drawArtwork(_ cover: UIImage?, in rect: CGRect) {
-        guard let cover, cover.size.width > 0, cover.size.height > 0 else {
-            UIColor(white: 0.16, alpha: 1).setFill()
-            UIRectFill(rect)
-            if let note = UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: rect.width * 0.36, weight: .medium))?
-                .withTintColor(UIColor.white.withAlphaComponent(0.45), renderingMode: .alwaysOriginal) {
-                note.draw(at: CGPoint(x: rect.midX - note.size.width / 2, y: rect.midY - note.size.height / 2))
-            }
-            return
-        }
-        let scale = max(rect.width / cover.size.width, rect.height / cover.size.height)
-        let drawn = CGSize(width: cover.size.width * scale, height: cover.size.height * scale)
-        cover.draw(in: CGRect(x: rect.midX - drawn.width / 2, y: rect.midY - drawn.height / 2, width: drawn.width, height: drawn.height))
-    }
-
-    private func renderer(_ size: CGSize, opaque: Bool = false) -> UIGraphicsImageRenderer {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = opaque
-        format.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: size, format: format)
-    }
 }
 
 // MARK: - Export
 
-enum MashupClipExporter {
+enum ClipExporter {
     struct Failure: LocalizedError {
         var errorDescription: String? { String(localized: "The video couldn't be made.") }
     }
 
-    /// The clip from `start` to `end` (the mashup's seconds) with its sound,
+    /// The clip from `start` to `end` (its source's seconds) with its sound,
     /// in one pass: the frames and the mix go straight into the file.
-    static func writeVideo(renderer: MashupClipRenderer, start: TimeInterval, end: TimeInterval, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        let source = renderer.source
+    static func writeVideo(renderer: ClipRenderer, start: TimeInterval, end: TimeInterval, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let source = renderer.clip
         let size = renderer.size
-        let fps = MashupClipRenderer.fps
+        let fps = ClipRenderer.fps
         let duration = end - start
         let frames = Int(duration * Double(fps))
         guard frames > 0 else { throw Failure() }
@@ -645,7 +725,6 @@ enum MashupClipExporter {
         guard writer.startWriting() else { throw Failure() }
         writer.startSession(atSourceTime: .zero)
 
-        let mix = source.mix
         let first = Int((start * rate).rounded())
         let total = Int((duration * rate).rounded())
         let fadeIn = Int(0.25 * rate)
@@ -663,15 +742,14 @@ enum MashupClipExporter {
                   let data else { return nil }
             let from = written
             data.withMemoryRebound(to: Float.self, capacity: n * 2) { samples in
+                source.mix(from: first + from, count: n, into: samples)
                 for i in 0..<n {
                     let j = from + i
-                    let (ml, mr) = mix.music(first + j)
-                    let (vl, vr) = mix.vocals(first + j)
                     var gain: Float = 1
                     if j < fadeIn { gain = Float(j) / Float(fadeIn) }
                     if total - j < fadeOut { gain = min(gain, Float(total - j) / Float(fadeOut)) }
-                    samples[2 * i] = MashupStage.limit(ml + vl) * gain
-                    samples[2 * i + 1] = MashupStage.limit(mr + vr) * gain
+                    samples[2 * i] *= gain
+                    samples[2 * i + 1] *= gain
                 }
             }
             var buffer: CMSampleBuffer?
@@ -692,7 +770,8 @@ enum MashupClipExporter {
             }
         }
 
-        // The background drawn once; each frame starts as a copy of it.
+        // The background drawn once (and when it changes); each frame starts
+        // as a copy of it.
         guard let pool = adaptor.pixelBufferPool else { throw Failure() }
         func makeBuffer() throws -> CVPixelBuffer {
             var buffer: CVPixelBuffer?
@@ -715,7 +794,8 @@ enum MashupClipExporter {
         let backdrop = try makeBuffer()
         CVPixelBufferLockBaseAddress(backdrop, [])
         defer { CVPixelBufferUnlockBaseAddress(backdrop, []) }
-        if let context = context(for: backdrop) { renderer.drawBackdrop(in: context) }
+        var step = renderer.backdropStep(at: start)
+        if let context = context(for: backdrop) { renderer.drawBackdrop(at: start, in: context) }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(backdrop)
         let height = CVPixelBufferGetHeight(backdrop)
 
@@ -726,6 +806,11 @@ enum MashupClipExporter {
                 try await Task.sleep(for: .milliseconds(2))
             }
             try Task.checkCancellation()
+            let stepNow = renderer.backdropStep(at: start + time)
+            if stepNow != step {
+                step = stepNow
+                if let context = context(for: backdrop) { renderer.drawBackdrop(at: start + time, in: context) }
+            }
             let buffer = try makeBuffer()
             CVPixelBufferLockBaseAddress(buffer, [])
             if let base = CVPixelBufferGetBaseAddress(buffer), let bare = CVPixelBufferGetBaseAddress(backdrop),
@@ -757,16 +842,19 @@ enum MashupClipExporter {
 
 // MARK: - Sheet
 
-/// Choose a moment of the mashup and share it as a video: the screen
-/// without its controls, the moment playing while it's chosen.
-struct MashupClipSheet: View {
-    let model: MashupModel
+/// Choose a moment of the mashup or the remix and share it as a video: the
+/// screen without its controls, the moment playing while it's chosen.
+struct ClipSheet: View {
+    let model: any ClipPlayer
+    /// Set for a remix: its video can have another cover.
+    var remix: RemixModel?
+    let makeSource: () -> (any ClipSource)?
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("mashupClipLength") private var length: Double = 30
-    @State private var source: MashupClipSource?
-    @State private var overview: [MashupClipRange.Column] = []
-    @State private var preview: MashupClipRenderer?
+    @State private var source: (any ClipSource)?
+    @State private var overview: [ClipRange.Column] = []
+    @State private var preview: ClipRenderer?
     @State private var start: TimeInterval = 0
     @State private var isDragging = false
     @State private var pausedByUser = false
@@ -774,6 +862,15 @@ struct MashupClipSheet: View {
     @State private var exporting: Double?
     @State private var exportTask: Task<Void, Never>?
     @State private var errorMessage: String?
+    @State private var covers = RemixCovers()
+    @State private var coverStyle: RemixCoverStyle? = .original
+    @State private var photoItem: PhotosPickerItem?
+    @State private var choosesCover = false
+    /// The remix with its song's own cover.
+    @State private var original: RemixClipSource?
+    @State private var wearTask: Task<Void, Never>?
+    @State private var wornStyle: RemixCoverStyle? = .original
+    @State private var previewTurn = 0
 
     private static let lengths: [Double] = [15, 30, 60]
     private static let previewWidth: CGFloat = 250
@@ -784,18 +881,14 @@ struct MashupClipSheet: View {
                 previewCard
                     .frame(maxHeight: .infinity)
                 if let source {
-                    VStack(spacing: 18) {
-                        MashupClipRange(source: source, columns: overview, model: model, start: $start, length: clipLength, isDragging: $isDragging) {
-                            restart()
+                    // One in the other's place: the preview doesn't move.
+                    ZStack {
+                        moment(source)
+                            .modifier(SwappedOut(isOut: choosesCover))
+                        if original != nil {
+                            RemixCoverChoices(covers: covers, selection: $coverStyle, photoItem: $photoItem, first: .original)
+                                .modifier(SwappedOut(isOut: !choosesCover))
                         }
-                        Picker("Length", selection: Binding(get: { clipLength }, set: { length = $0 })) {
-                            ForEach(lengths(for: source), id: \.self) { value in
-                                Text(Duration.seconds(value.rounded()).formatted(.units(allowed: [.seconds], width: .abbreviated)))
-                                    .tag(value)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
                     }
                     .padding(.horizontal, 20)
                 }
@@ -809,17 +902,26 @@ struct MashupClipSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
                 }
+                if original != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(choosesCover ? LocalizedStringKey("Done") : LocalizedStringKey("Cover")) {
+                            withAnimation(.smooth(duration: 0.35)) { choosesCover.toggle() }
+                        }
+                        .disabled(exporting != nil)
+                    }
+                }
             }
         }
         .tint(.white)
         .environment(\.colorScheme, .dark)
-        // Opaque, as a full-height sheet: the Mashup screen's colors don't
+        // Opaque, as a full-height sheet: the screen's colors don't
         // tint it through the glass.
         .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255))
         .presentationDetents([.large])
         .onAppear(perform: prepare)
         .onDisappear {
             exportTask?.cancel()
+            wearTask?.cancel()
             if !wasPlaying { model.pausePlayback() }
         }
         .onChange(of: length) { _, _ in
@@ -831,6 +933,8 @@ struct MashupClipSheet: View {
             // The moment again and again while it's chosen.
             while true {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                // Closed as it woke up: what onDisappear stopped stays so.
+                if Task.isCancelled { return }
                 guard source != nil, !isDragging, !pausedByUser else { continue }
                 let time = model.displayTime
                 if !model.isPlaying || time >= start + clipLength || time < start - 0.3 {
@@ -838,11 +942,40 @@ struct MashupClipSheet: View {
                 }
             }
         }
+        // Only drawn once they're wanted.
+        .task(id: choosesCover || coverStyle != .original) {
+            guard choosesCover || coverStyle != .original, let remix, let song = remix.song, let style = remix.style else { return }
+            let levels = remix.overview(200)
+            await covers.load(song, style: style, showing: coverStyle) { levels }
+        }
+        .onChange(of: covers.image(coverStyle)) { wear() }
+        .onChange(of: coverStyle) {
+            wear()
+            remember()
+        }
+        .onChange(of: covers.colors) { remember() }
+        .onChange(of: covers.custom) { remember() }
         .sensoryFeedback(.selection, trigger: start)
         .alert("Couldn't Share", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+    }
+
+    private func moment(_ source: any ClipSource) -> some View {
+        VStack(spacing: 18) {
+            ClipRange(source: source, columns: overview, model: model, start: $start, length: clipLength, isDragging: $isDragging) {
+                restart()
+            }
+            Picker("Length", selection: Binding(get: { clipLength }, set: { length = $0 })) {
+                ForEach(lengths(for: source), id: \.self) { value in
+                    Text(Duration.seconds(value.rounded()).formatted(.units(allowed: [.seconds], width: .abbreviated)))
+                        .tag(value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
 
@@ -852,8 +985,8 @@ struct MashupClipSheet: View {
         return options.last { $0 <= length + 0.01 } ?? options[0]
     }
 
-    /// The lengths that fit, and the whole mashup when it's shorter than some.
-    private func lengths(for source: MashupClipSource) -> [Double] {
+    /// The lengths that fit, and the whole of it when it's shorter than some.
+    private func lengths(for source: any ClipSource) -> [Double] {
         var options = Self.lengths.filter { $0 < source.duration - 1 }
         if options.count < Self.lengths.count { options.append(source.duration) }
         return options
@@ -864,7 +997,11 @@ struct MashupClipSheet: View {
     private var previewCard: some View {
         ZStack {
             if let preview {
-                MashupClipPreview(renderer: preview, model: model, frozenAt: isDragging ? start : nil)
+                // With another cover it fades in over the last one.
+                ClipPreview(renderer: preview, model: model, frozenAt: isDragging ? start : nil)
+                    .id(previewTurn)
+                    .zIndex(Double(previewTurn))
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.05).delay(0.35))))
             } else {
                 Color.black
             }
@@ -899,11 +1036,16 @@ struct MashupClipSheet: View {
     }
 
     private func prepare() {
-        guard source == nil, let source = model.clipSource() else { return }
+        guard source == nil, let source = makeSource() else { return }
         wasPlaying = model.isPlaying
         self.source = source
-        overview = MashupClipRange.overview(source)
-        preview = MashupClipRenderer(source: source, width: Self.previewWidth * min(UIScreen.main.scale, 2))
+        overview = ClipRange.overview(source)
+        preview = source.renderer(width: Self.previewPixels)
+        if remix != nil { original = source as? RemixClipSource }
+        if original != nil, let look = remix?.look {
+            covers.recall(look)
+            coverStyle = look.style
+        }
         let length = clipLength
         // Where it's being listened to, from the line sung there; otherwise
         // the best moment.
@@ -925,11 +1067,51 @@ struct MashupClipSheet: View {
         model.play(from: start)
     }
 
+    private static var previewPixels: CGFloat { previewWidth * min(UIScreen.main.scale, 2) }
+
+    // MARK: Cover
+
+    /// The preview with the cover chosen, once it's drawn.
+    private func wear() {
+        guard let original, let style = coverStyle else { return }
+        let image = style == .original ? nil : covers.image(style)
+        guard style == .original || image != nil else { return }
+        let width = Self.previewPixels
+        wearTask?.cancel()
+        wearTask = Task {
+            let (made, renderer) = await Task.detached(priority: .userInitiated) {
+                let source = image.map(original.wearing) ?? original
+                return (source, source.renderer(width: width))
+            }.value
+            guard !Task.isCancelled else { return }
+            source = made
+            // A colour being looked for: it just follows.
+            if style == wornStyle, covers.colors == .custom {
+                preview = renderer
+            } else {
+                withAnimation(.smooth(duration: 0.35)) {
+                    preview = renderer
+                    previewTurn += 1
+                }
+            }
+            wornStyle = style
+        }
+    }
+
+    /// The library starts with the same one. A photo isn't kept.
+    private func remember() {
+        guard original != nil, let coverStyle, coverStyle != .photo else { return }
+        remix?.look = RemixCoverLook(style: coverStyle, colors: covers.colors, custom: covers.custom)
+    }
+
     // MARK: Share
 
     private var shareButton: some View {
         Button(action: share) {
             ZStack {
+                // As tall either way: nothing above moves.
+                Label("Share", systemImage: "square.and.arrow.up")
+                    .hidden()
                 if exporting != nil {
                     HStack(spacing: 10) {
                         ProgressView(value: exporting ?? 0)
@@ -962,10 +1144,13 @@ struct MashupClipSheet: View {
         let to = start + clipLength
         exporting = 0
         exportTask = Task {
-            let renderer = MashupClipRenderer(source: source, width: MashupClipRenderer.width)
+            var source = source
+            // In the last colours chosen, even if they aren't drawn yet.
+            if let original, let coverStyle, coverStyle != .original, let cover = await covers.final(coverStyle) { source = original.wearing(cover) }
+            let renderer = source.renderer(width: ClipRenderer.width)
             do {
                 let url = try await Task.detached(priority: .userInitiated) {
-                    try await MashupClipExporter.writeVideo(renderer: renderer, start: from, end: to) { value in
+                    try await ClipExporter.writeVideo(renderer: renderer, start: from, end: to) { value in
                         Task { @MainActor in
                             if exporting != nil { exporting = value }
                         }
@@ -997,12 +1182,26 @@ struct MashupClipSheet: View {
     }
 }
 
+/// Out of the way of what takes its place, its room kept.
+private struct SwappedOut: ViewModifier {
+    let isOut: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isOut ? 0 : 1)
+            .blur(radius: isOut ? 10 : 0)
+            .scaleEffect(isOut ? 0.97 : 1)
+            .allowsHitTesting(!isOut)
+            .accessibilityHidden(isOut)
+    }
+}
+
 /// The clip as it'll look, playing: its still background, the covers and
 /// the line placed over it, only the waves drawn again (as often as the
 /// video's frames).
-private struct MashupClipPreview: View {
-    let renderer: MashupClipRenderer
-    let model: MashupModel
+private struct ClipPreview: View {
+    let renderer: ClipRenderer
+    let model: any ClipPlayer
     /// While the window's dragged: the frame at its start, still.
     let frozenAt: TimeInterval?
 
@@ -1010,7 +1209,7 @@ private struct MashupClipPreview: View {
         GeometryReader { proxy in
             let f = proxy.size.width / max(renderer.size.width, 1)
             ZStack(alignment: .topLeading) {
-                if let backdrop = renderer.backdropImage {
+                if let backdrop = renderer.backdrop {
                     Image(uiImage: backdrop)
                         .resizable()
                         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -1018,12 +1217,20 @@ private struct MashupClipPreview: View {
                 TimelineView(.animation(minimumInterval: 1.0 / Double(MashupClipRenderer.fps), paused: !model.isPlaying || frozenAt != nil)) { _ in
                     let time = frozenAt ?? model.displayTime
                     ZStack(alignment: .topLeading) {
-                        ForEach(renderer.covers(at: time), id: \.id) { piece($0, f: f) }
+                        if let light = renderer.light(at: time) {
+                            piece(light, f: f)
+                            Image(uiImage: renderer.titlesImage)
+                                .resizable()
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                        }
+                        ForEach(renderer.pictures(at: time), id: \.id) { piece($0, f: f) }
                         ForEach(renderer.lines(at: time), id: \.id) { piece($0, f: f) }
                         Canvas { context, _ in
                             context.withCGContext { cg in
                                 cg.scaleBy(x: f, y: f)
-                                renderer.drawLanes(at: time, in: cg)
+                                UIGraphicsPushContext(cg)
+                                renderer.drawMoving(at: time, in: cg)
+                                UIGraphicsPopContext()
                             }
                         }
                     }
@@ -1033,7 +1240,7 @@ private struct MashupClipPreview: View {
         }
     }
 
-    private func piece(_ placement: MashupClipRenderer.Placement, f: CGFloat) -> some View {
+    private func piece(_ placement: ClipRenderer.Placement, f: CGFloat) -> some View {
         Image(uiImage: placement.image)
             .resizable()
             .frame(width: placement.size.width * f, height: placement.size.height * f)
@@ -1044,18 +1251,18 @@ private struct MashupClipPreview: View {
     }
 }
 
-/// The whole mashup at a glance, the clip's window on it: drag it along
-/// (it snaps to the music's beats), or touch elsewhere to bring it there.
-struct MashupClipRange: View {
+/// The whole of it at a glance, the clip's window on it: drag it along
+/// (it snaps to its beats), or touch elsewhere to bring it there.
+struct ClipRange: View {
     struct Column {
         var vocals: Float
         var music: Float
     }
 
-    let source: MashupClipSource
+    let source: any ClipSource
     /// From `overview(_:)`, made once.
     let columns: [Column]
-    let model: MashupModel
+    let model: any ClipPlayer
     @Binding var start: TimeInterval
     let length: TimeInterval
     @Binding var isDragging: Bool
@@ -1098,7 +1305,7 @@ struct MashupClipRange: View {
         .accessibilityLabel("Clip Start")
         .accessibilityValue(Text(verbatim: "\(Self.format(start)) – \(Self.format(start + length))"))
         .accessibilityAdjustableAction { direction in
-            let period = source.music.beats.map { $0.period > 0.2 ? $0.period : 1 } ?? 1
+            let period = source.grid.map { $0.period > 0.2 ? $0.period : 1 } ?? 1
             let step = max(period, 1) * (direction == .increment ? 1 : -1)
             start = source.clamped(source.beat(near: start + step), length: length)
             onCommit()
@@ -1164,8 +1371,8 @@ struct MashupClipRange: View {
             let vocals = Path(roundedRect: CGRect(x: x - thin / 2, y: size.height / 2 - vocalsHeight / 2, width: thin, height: vocalsHeight), cornerRadius: thin / 2)
             if inside { vocalsIn.addPath(vocals) } else { vocalsOut.addPath(vocals) }
         }
-        let musicColor = Color(uiColor: source.music.color)
-        let vocalsColor = Color(uiColor: source.vocals.color)
+        let musicColor = Color(uiColor: source.musicColor)
+        let vocalsColor = Color(uiColor: source.vocalsColor)
         context.fill(musicOut, with: .color(musicColor.opacity(0.18)))
         context.fill(vocalsOut, with: .color(vocalsColor.opacity(0.3)))
         context.fill(musicIn, with: .color(musicColor.opacity(0.5)))
@@ -1177,7 +1384,7 @@ struct MashupClipRange: View {
     }
 
     /// Each column's loudest singing and music.
-    static func overview(_ source: MashupClipSource) -> [Column] {
+    static func overview(_ source: any ClipSource) -> [Column] {
         guard source.duration > 0 else { return [] }
         let per = source.duration / Double(columnCount)
         let samples = 8
@@ -1186,8 +1393,9 @@ struct MashupClipRange: View {
             var music: Float = 0
             for s in 0..<samples {
                 let t = (Double(column) + (Double(s) + 0.5) / Double(samples)) * per
-                vocals = max(vocals, source.level(source.vocals, at: t))
-                music = max(music, source.level(source.music, at: t))
+                let level = source.loudness(at: t)
+                vocals = max(vocals, level.vocals)
+                music = max(music, level.music)
             }
             return Column(vocals: min(1, vocals), music: min(1, music))
         }

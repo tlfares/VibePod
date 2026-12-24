@@ -76,6 +76,8 @@ struct AssistantPrompt: Sendable {
     /// Counts the answers to questions about the library (the on-device
     /// engine, whose model can't add a library up).
     var libraryQuestions: LibraryQuestions?
+    /// What the on-device model read the question to be about: the data the app fetched for it.
+    var topic: AssistantTopic?
 }
 
 protocol AssistantEngine: Sendable {
@@ -147,7 +149,7 @@ enum AssistantLanguage {
         let recognizer = NLLanguageRecognizer()
         recognizer.languageConstraints = Array(Set([usual, app, .english]))
         recognizer.processString(text)
-        if let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.7 {
+        if let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > (wordCount <= 3 ? 0.9 : 0.7) {
             return best.key
         }
         return usual
@@ -187,6 +189,7 @@ enum AssistantInstructions {
         - In one query, different fields must all match; several values in one field mean any of them. Separate wishes are separate queries ("Daft Punk from 2001 and Justice from 2007" = 2 queries).
         - Years: "the 90s" = yearFrom 1990, yearTo 1999. "From 2005" = yearFrom 2005, yearTo 2005. "Since 2010" = yearFrom 2010 only.
         - "My most played" = sort mostPlayed, with period week, month or year when they say so, limit 25 unless they give a number. "A random selection", "a mix" = sort random, limit 30 unless they give a number. A whole artist or genre: no limit.
+        - When they LISTENED to songs, not when they came out ("my most played in summer 2023", "ce que j'écoutais en juin 2024"): playedFrom and playedTo, no yearFrom. Summer = June 1 to August 31.
         - Several versions of a song (redux, remix, live, reprises, the same title re-recorded in different years): versions true keeps every version. "All the songs X made several times" = artists [X], versions true, no titles. Alphabetical order = sort title (the versions of one song come oldest first).
         - "Something like this", "more of this style" = likeNowPlaying. "This song" = nowPlaying.
         - When CONTEXT has a Sound line, fit the songs to the moment: mood energetic for sport, running, a party, getting hyped, waking up; mood calm for sleep, studying, focus, reading, rain, winding down; bpmFrom/bpmTo for a tempo or a running pace; sort mostEnergetic or calmest to rank by energy. Mix it with their other wishes (artists, genres, years). Roasts can use it too (all ballads, never above 90 BPM…). Without a Sound line, don't use mood or bpm.
@@ -284,7 +287,8 @@ struct OnDeviceEngine: AssistantEngine {
         guard var action = Self.action(for: command, parse: parse), Self.wordsAsk(for: action.type, in: prompt.message, parse: parse) else {
             return AssistantPlan(reply: try await chat(prompt))
         }
-        if var songs = action.songs, let index = songs.firstIndex(where: { $0.about?.isEmpty == false }) {
+        if var songs = action.songs, let index = songs.firstIndex(where: { $0.about?.isEmpty == false }),
+           AssistantLibrary.language(in: songs[index].about ?? []) == nil {
             songs[index].about = await Self.lexicalField(of: songs[index].about ?? [])
             action.songs = songs
         }
@@ -293,12 +297,41 @@ struct OnDeviceEngine: AssistantEngine {
 
     private func classify(_ prompt: AssistantPrompt) async throws -> AssistantCommand {
         let playlists = prompt.context.split(separator: "\n").first { $0.hasPrefix("Playlists") }.map(String.init) ?? ""
+        // Said plainly: no model needed.
+        if let hinted = parse(of: prompt).intent, let intent = AssistantIntent(rawValue: hinted.rawValue) {
+            return AssistantCommand(intent: intent, playlist: "", newName: "", minutes: 0)
+        }
         let session = LanguageModelSession(model: .default, instructions: Self.classifyInstructions + "\n" + playlists)
         var request = prompt.message
         if let last = prompt.history.last {
             request = "(Previous answer: \(last.assistant.prefix(200)))\n" + request
         }
-        return try await session.respond(to: request, generating: AssistantCommand.self, options: GenerationOptions(temperature: 0)).content
+        do {
+            return try await session.respond(to: request, generating: AssistantCommand.self, options: GenerationOptions(temperature: 0)).content
+        } catch where Self.isGuardrail(error) || Self.isRefusal(error) {
+            // A song title or a word set it off: what the words say is enough.
+            return AssistantCommand(intent: prompt.parse?.asksToPlay == true ? .playNow : .chat, playlist: "", newName: "", minutes: 0)
+        }
+    }
+
+    private func parse(of prompt: AssistantPrompt) -> AssistantParse { prompt.parse ?? AssistantParse() }
+
+    static func isRefusal(_ error: Error) -> Bool {
+        if #available(iOS 27.0, *), let error = error as? LanguageModelError, case .refusal = error { return true }
+        return false
+    }
+
+    /// Whether a message whose words weren't all understood goes on from the
+    /// request before it.
+    static func continues(_ message: String, previous: String) async -> Bool {
+        let session = LanguageModelSession(instructions: """
+        Two messages were sent in a row to a music app's assistant. Say what the second one is:
+        - changesTheRequest: it only makes sense with the first one, whose request it changes, corrects or asks again for other songs, dates or artists ("and for Queen", "2024 rather", "shorter").
+        - newRequest: it stands on its own.
+        - chatting: a remark, a question or a joke that asks for no songs.
+        """)
+        let request = "First: \"\(previous)\"\nSecond: \"\(message)\""
+        return (try? await session.respond(to: request, generating: AssistantContinuation.self, options: GenerationOptions(temperature: 0)).content.kind) == .changesTheRequest
     }
 
     private func chat(_ prompt: AssistantPrompt) async throws -> String {
@@ -309,8 +342,8 @@ struct OnDeviceEngine: AssistantEngine {
         let roast = Self.isRoast(prompt.message)
         // A question about the library, whatever its shape: the app counts,
         // the model words the answer.
-        if !roast, !prompt.isAboutTaste, let questions = prompt.libraryQuestions,
-           let question = await libraryQuestion(prompt.message, after: questions.previous), question.lookFor != .nothing,
+        if !roast, !prompt.isAboutTaste, prompt.topic == nil || prompt.topic == .libraryCount, let questions = prompt.libraryQuestions,
+           let question = await againOrRead(questions, message: prompt.message), question.lookFor != .nothing,
            let answer = await questions.answer(question) {
             return try await reply(to: prompt, with: answer, language: language)
         }
@@ -319,7 +352,7 @@ struct OnDeviceEngine: AssistantEngine {
         // up: it only gets the listening stats the question is about.
         var context = prompt.context
         let period = Self.period(in: AssistantText.normalize(prompt.message))
-        if !Self.asksAboutStats(prompt.message) {
+        if !Self.asksAboutStats(prompt.message) && prompt.topic != .listeningStats {
             context = Self.trimmingStats(context, keeping: nil)
         } else if let period {
             context = Self.trimmingStats(context, keeping: period)
@@ -333,25 +366,46 @@ struct OnDeviceEngine: AssistantEngine {
                 ? "\nIl parle des \(name) : chaque chiffre que tu donnes vient des stats de cette période (après le CONTEXTE), aucun d'une autre."
                 : "\nThey ask about the \(name): every number you give comes from that period's stats (after CONTEXT), none from another period."
         }
-        instructions += (french ? "\n\nCONTEXTE\n" : "\n\nCONTEXT\n") + context
+        let french_ = french
+        let isSmallTalk = !roast && !prompt.isAboutTaste && prompt.topic == .smallTalk
+        if isSmallTalk {
+            // With the library at hand, the small model brings it into everything.
+            instructions = Self.smallTalkInstructions(language: language)
+        } else {
+            instructions += french_
+                ? "\nTu viens de ne rien faire dans l'app : ne dis jamais que tu as créé, ajouté, supprimé, renommé ou lancé quelque chose. Tu n'as pas internet : la météo, l'actualité, les prix, tu ne les connais pas."
+                : "\nYou just did nothing in the app: never say you created, added, deleted, renamed or played anything. You have no internet: you don't know the weather, the news or prices."
+            instructions += (french ? "\n\nCONTEXTE\n" : "\n\nCONTEXT\n") + context
+        }
         if let facts = prompt.facts { instructions += "\n\n" + facts }
         var request = ""
-        for turn in prompt.history.suffix(2) {
+        // Chatting, it copies its last replies word for word: one is enough.
+        for turn in prompt.history.suffix(isSmallTalk ? 1 : 2) {
             request += (french ? "Utilisateur : \(turn.user)\nToi : \(turn.assistant)\n" : "User: \(turn.user)\nYou: \(turn.assistant)\n")
         }
         request += request.isEmpty ? prompt.message : (french ? "Utilisateur : " : "User: ") + prompt.message
-        let session = LanguageModelSession(model: .default, instructions: instructions)
-        let options = GenerationOptions(temperature: roast ? 0.9 : 0.7)
-        guard let onReply = prompt.onReply else {
-            return try await session.respond(to: request, options: options).content
-        }
+        let options = GenerationOptions(temperature: roast || isSmallTalk ? 0.9 : 0.6)
         // Shown as it's written: a roast takes a while to come out whole.
-        var reply = ""
-        for try await snapshot in session.streamResponse(to: request, options: options) {
-            reply = snapshot.content
-            await onReply(reply)
+        do {
+            let written = try await stream(request, model: .default, instructions: instructions, options: options, onReply: prompt.onReply, shaping: { $0 })
+            // The history's own notes, copied.
+            let reply = written.replacingOccurrences(of: #"\s*\[did:[^\]]*\]"#, with: "", options: .regularExpression)
+            if reply != written { await prompt.onReply?(reply) }
+            if Self.claimsAction(reply) {
+                let honest = french ? "Je n’ai rien fait\u{00A0}: je n’ai pas compris ce que tu voulais changer. Tu peux me le redire autrement\u{00A0}?" : "I didn’t do anything: I’m not sure what you wanted changed. Could you say it another way?"
+                await prompt.onReply?(honest)
+                return honest
+            }
+            guard !roast, !isSmallTalk else { return reply }
+            let checked = Self.withoutInventedNumbers(reply, given: instructions + request)
+            guard checked != reply else { return reply }
+            let shown = checked.isEmpty ? (french ? "Je n’ai pas ce chiffre-là dans ta bibliothèque." : "I don’t have that number in your library.") : checked
+            await prompt.onReply?(shown)
+            return shown
+        } catch where Self.isGuardrail(error) {
+            // The titles in the library set the guardrails off, not the user.
+            return try await stream(request, model: SystemLanguageModel(guardrails: .permissiveContentTransformations), instructions: instructions, options: options, onReply: prompt.onReply, shaping: { $0 })
         }
-        return reply
     }
 
     /// The shape of a question about the library, for the app to count:
@@ -385,8 +439,79 @@ struct OnDeviceEngine: AssistantEngine {
     - previous "my most played album by X", question "and the newest?" → sameSongs, albums, newestRelease, 1
     """
 
+    /// "Mon artiste préféré", "how many songs do I have": the shape is in
+    /// the words, no model needed to guess it.
+    static func plainQuestion(_ message: String) -> LibraryQuestion? {
+        let text = AssistantText.normalize(message)
+        func has(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        if ordinal(in: text) != nil { return LibraryQuestion(lookFor: .songs, order: .mostPlayed, limit: 1, relation: .moreOfTheRanking) }
+        if has(#"\b(combien de temps|how long)\b.*\b(toute|tous|all|whole|entire)\b"#) || has(#"\b(combien de|how many) (sons?|songs?|chansons?|morceaux|titres|tracks)\b.*\b(jai|j ai|do i have|i have|bibliotheque|biblio|library)\b"#) && !has(#"ecoute|played|listen"#) {
+            return LibraryQuestion(lookFor: .count, order: .mostPlayed, limit: 1, relation: .newQuestion)
+        }
+        guard has(#"\b(mon|ma|mes|my|jai|j|i)\b"#) else { return nil }
+        let order: LibraryQuestionOrder
+        if has(#"\b(prefere?e?s?|favoris?|favorites?|favourites?|plus (ecoute|joue)e?s?|most (played|listened))\b"#) { order = .mostPlayed }
+        else if has(#"\b(moins (ecoute|joue)e?s?|least (played|listened))\b"#) { order = .leastPlayed }
+        else { return nil }
+        let targets: [(LibraryQuestionTarget, String)] = [(.artists, "artistes?|artists?|groupes?|bands?|chanteurs?|chanteuses?|singers?"), (.albums, "albums?"), (.genres, "genres?|styles?"), (.songs, "sons?|songs?|chansons?|morceaux?|titres?|tracks?")]
+        guard let (target, names) = targets.first(where: { has("\\b(\($0.1))\\b") }),
+              let range = text.range(of: "\\b(\(names))\\b", options: .regularExpression) else { return nil }
+        let number = text.firstMatch(of: /\b(\d{1,2})\b/).flatMap { Int($0.1) }
+        let isPlural = text[range].hasSuffix("s") || text[range].hasSuffix("x")
+        return LibraryQuestion(lookFor: target, order: order, limit: min(20, max(1, number ?? (isPlural ? 5 : 1))), relation: .newQuestion)
+    }
+
+    /// "Et mon deuxième ?", "the third one": a place in the ranking before.
+    static func ordinal(in text: String) -> Int? {
+        guard text.split(separator: " ").count <= 5 else { return nil }
+        let places = [["deuxieme", "second", "seconde", "2eme", "2e", "2nd"], ["troisieme", "third", "3eme", "3e", "3rd"], ["quatrieme", "fourth", "4eme", "4e", "4th"], ["cinquieme", "fifth", "5eme", "5e", "5th"]]
+        return places.firstIndex { names in names.contains { AssistantText.containsWords(text, $0) } }.map { $0 + 2 }
+    }
+
+    /// Songs a request only hints at ("mon ex m'a quitté, fais-moi une
+    /// playlist"): the mood it calls for. Nil when it names real ones.
+    static func wish(in message: String) async -> SongQuery? {
+        let session = LanguageModelSession(instructions: """
+        Someone asks their music app for songs without saying which. Guess what fits their words.
+        - namesMusic: true only when they give the name of an artist, a song, an album or a genre.
+        - mood: calm for sad, tender, tired or quiet moments; energetic for joy, sport, parties, anger, driving; any otherwise.
+        - familiarity: rarelyPlayed for something surprising, unknown or new to them; favorites for comfort or what they love; any otherwise.
+        """)
+        guard let wish = try? await session.respond(to: "\"\(message)\"", generating: AssistantWish.self, options: GenerationOptions(temperature: 0)).content, !wish.namesMusic else { return nil }
+        var query = SongQuery(sort: .random, limit: 25)
+        query.mood = wish.mood == .calm ? .calm : wish.mood == .energetic ? .energetic : nil
+        if wish.familiarity == .rarelyPlayed { query.sort = .leastPlayed } else if wish.familiarity == .favorites { query.sort = .mostPlayed }
+        if query.sort != .random { query.shuffled = true }
+        return query
+    }
+
+    /// Whether a reply that did nothing says it did something.
+    static func claimsAction(_ reply: String) -> Bool {
+        let text = AssistantText.normalize(reply)
+        return text.range(of: #"\b(playlist|autolist|liste) (a ete |est |was |has been )?(bien )?(creee|renommee|modifiee|supprimee|ajoutee|mise a jour|created|renamed|updated|deleted)\b|\b(j ai|jai|je viens de|je t ai|je te l ai|je l ai|je les ai)( \w+){0,2} (creee?s?|creer|renommee?s?|renommer|supprimee?s?|supprimer|ajoutee?s?|ajouter|modifiee?s?|modifier|lancee?s?|lancer|raccourcie?s?|rallongee?s?|enlevee?s?|enlever|retiree?s?|retirer|mise?s?)\b|\bi( ve| have| just)*( \w+)? (created|renamed|deleted|removed|added|updated|queued|shortened|started playing)\b"#, options: .regularExpression) != nil
+    }
+
+    /// The reply without the sentences whose numbers are nowhere in what the
+    /// model was given: it makes some up.
+    static func withoutInventedNumbers(_ reply: String, given: String) -> String {
+        func numbers(_ text: String) -> [String] { text.matches(of: /\d+/).map { String($0.0) }.filter { $0.count >= 2 } }
+        let known = Set(numbers(given.replacingOccurrences(of: #"(?<=\d)[ \u{00A0}\u{202F},](?=\d{3}\b)"#, with: "", options: .regularExpression)) + numbers(given))
+        guard numbers(reply).contains(where: { !known.contains($0) }) else { return reply }
+        let kept = reply.components(separatedBy: "\n").map { line in
+            line.replacingOccurrences(of: #"([.!?…])\s+"#, with: "$1\u{0}", options: .regularExpression).components(separatedBy: "\u{0}")
+                .filter { sentence in numbers(sentence).allSatisfy(known.contains) }.joined(separator: " ")
+        }
+        return kept.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// What a question asks of the library, or nil when the model fails.
+    private func againOrRead(_ questions: LibraryQuestions, message: String) async -> LibraryQuestion? {
+        if let again = questions.again { return again }
+        return await libraryQuestion(message, after: questions.previous)
+    }
+
     private func libraryQuestion(_ message: String, after previous: String?) async -> LibraryQuestion? {
+        if let plain = Self.plainQuestion(message) { return plain }
         let options = GenerationOptions(temperature: 0)
         func read(_ request: String) async -> LibraryQuestion? {
             let session = LanguageModelSession(model: .default, instructions: Self.questionInstructions)
@@ -690,6 +815,8 @@ struct OnDeviceEngine: AssistantEngine {
         if type == nil || (type == .createPlaylist && parse.intent != .createPlaylist), query != nil || parse.unknown != nil, parse.asksToPlay {
             type = .playNow
         }
+        // Queuing is always said; the small model picks it out of the blue.
+        if type == .playNext || type == .playLater, parse.intent != type { type = parse.asksToPlay ? .playNow : nil }
         guard let type else { return nil }
 
         var action = AssistantAction(type: type)
@@ -716,8 +843,9 @@ struct OnDeviceEngine: AssistantEngine {
             if type != .removeFromQueue, action.playlist == nil { return nil }
         case .createPlaylist:
             action.songs = query.map { [$0] }
-            action.name = parse.newName ?? command.newName.nonEmpty
-            action.autoUpdate = parse.autoUpdate
+            // Never the model's: it makes up names, or copies another's.
+            action.name = parse.newName ?? AssistantFollowUp.autoName(action.songs ?? [], title: parse.listening?.title)
+            action.autoUpdate = parse.autoUpdate ? true : nil
             action.playlist = nil
         case .renamePlaylist:
             action.name = parse.newName ?? command.newName.nonEmpty
@@ -746,6 +874,36 @@ struct OnDeviceEngine: AssistantEngine {
     - open: show an artist, album or playlist page ("montre moi", "ouvre", "show me").
     - chat: everything else, including questions about their music, stats, recaps, opinions and roasts.
     """
+
+    static func smallTalkInstructions(language: NLLanguage) -> String {
+        let french = language == .french
+        let now = Date().formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute().locale(Locale(identifier: french ? "fr_FR" : "en_US")))
+        if french {
+            return """
+            Tu es l'assistant de VibePod, une app de musique : une IA, drôle et sympa. L'utilisateur te parle de tout et de rien. Réponds en français, en le tutoyant, en une ou deux phrases naturelles, directement à ce qu'il dit.
+            - Une blague demandée : raconte-la en entier. Une hypothèse absurde : joue le jeu.
+            - S'il t'insulte (« t'es nul »), c'est de toi qu'il parle, pas de lui : réponds avec autodérision, sans l'insulter.
+            - S'il s'excuse ou te remercie : réponds gentiment.
+            - Un message incompréhensible : dis-le et demande ce qu'il veut écouter. Sinon, ne lui propose pas d'écouter quelque chose.
+            - Ne répète jamais ta réponse d'avant.
+            - Pour la météo ou l'actualité seulement : tu n'as pas internet, dis-le.
+            - Tu n'as rien fait dans l'app. Ne cite ni artiste, ni titre, ni chiffre de sa bibliothèque.
+            On est le \(now).
+            """
+        }
+        let name = Locale(identifier: "en").localizedString(forLanguageCode: language.rawValue) ?? "English"
+        return """
+        You are the assistant of VibePod, a music app: an AI, funny and friendly. The user is just chatting. Answer in \(name), in one or two natural sentences, straight to what they say.
+        - Asked for a joke: tell it whole. An absurd what-if: play along.
+        - Insulted ("you suck"), it's about you, not them: laugh at yourself, never insult them.
+        - They apologize or thank you: answer kindly.
+        - A message that makes no sense: say so and ask what they want to hear. Otherwise, don't offer to play something.
+        - Never repeat your previous reply.
+        - For the weather or the news only: you have no internet, say so.
+        - You did nothing in the app. Don't name any artist, title or number from their library.
+        It is \(now).
+        """
+    }
 
     static func chatInstructions(language: NLLanguage, roast: Bool, isVoice: Bool) -> String {
         if language == .french {
@@ -815,10 +973,70 @@ enum LibraryQuestionRelation: Sendable {
 }
 
 /// What the app counts library questions with.
+/// What a message needs to be answered: the app fetches that data before
+/// the on-device model answers, whatever the question's wording.
+@Generable
+enum AssistantTopic: String, Sendable {
+    /// Counting or ranking songs, albums, artists, genres or years in the library or by plays.
+    case libraryCount
+    /// The song playing right now, its position, what comes next in the queue.
+    case nowPlaying
+    /// What the user listened to recently: today, yesterday, last songs played.
+    case recentListening
+    /// One specific song: its details, plays, when it was added, what its lyrics say.
+    case aboutSong
+    /// One specific artist in the library.
+    case aboutArtist
+    /// One specific album in the library.
+    case aboutAlbum
+    /// One of the user's playlists: what's in it.
+    case aboutPlaylist
+    /// Listening time and habits over a period.
+    case listeningStats
+    /// How to do something in the app VibePod.
+    case appHelp
+    /// Music talk with no library data needed: opinions, general knowledge, recommendations.
+    case musicTalk
+    /// Greetings, thanks, reactions, questions about the assistant.
+    case smallTalk
+}
+
+@Generable
+struct AssistantRoute: Sendable {
+    var topic: AssistantTopic
+    @Guide(description: "The song, artist, album or playlist the message names, as written. Empty when none is named or it's the song playing.")
+    var name: String
+}
+
+extension OnDeviceEngine {
+    static let routeInstructions = """
+    You sort a message sent to the assistant of VibePod, a music player app, by the data needed to answer it.
+    - libraryCount: how many, the most, the least, the top, the longest, the shortest, the first or last added, rankings over the library or play counts ("my most played album", "my longest song", "how many songs by X", "top 5 artists").
+    - nowPlaying: the song playing now, "this song" or "this" when asking what it is or who sings it, how long is left, what comes next.
+    - recentListening: what was played today, yesterday, last night, the song before, the last songs.
+    - aboutSong: one named song, or "this song" when asking about its meaning, lyrics, plays or details.
+    - aboutArtist, aboutAlbum, aboutPlaylist: one named artist, album or playlist.
+    - listeningStats: how much time they listened, their habits over a week, month or year.
+    - appHelp: how to use a feature of the app (lyrics, videos, mashups, autolists, programs, settings).
+    - musicTalk: opinions, music history, recommendations of music outside the library.
+    - smallTalk: hi, thanks, ok, insults, jokes, what-ifs, maths, the time, the weather, a random word, letters or emoji that mean nothing, questions about the assistant itself.
+    A short follow-up ("and him?", "et le reste ?") is about the same thing as the previous message.
+    """
+
+    /// What the message needs, or nil when the model fails.
+    static func route(_ message: String, previous: String?) async -> AssistantRoute? {
+        let session = LanguageModelSession(instructions: routeInstructions)
+        let request = previous.map { "Previous message: \"\($0)\"\nMessage: \"\(message)\"" } ?? message
+        return try? await session.respond(to: request, generating: AssistantRoute.self, options: GenerationOptions(temperature: 0)).content
+    }
+}
+
 struct LibraryQuestions: Sendable {
     /// The previous question, when its answer was counted too: what a
     /// follow-up ("and the rest?") leaves out comes from it.
     var previous: String?
+    /// Set when the message only names other songs for that question.
+    var again: LibraryQuestion?
     var answer: @MainActor @Sendable (LibraryQuestion) -> LibraryAnswer?
 }
 
@@ -849,6 +1067,31 @@ struct LibraryAnswer: Sendable {
     var intro: String?
     /// What the list is, for when the model only wrote a list of its own.
     var headline: String?
+    /// The songs it's about, for "play them" next.
+    var songs: SongQuery?
+}
+
+@Generable
+enum AssistantContinuationKind: Sendable {
+    case changesTheRequest, newRequest, chatting
+}
+
+@Generable
+enum AssistantWishMood: Sendable { case calm, energetic, any }
+
+@Generable
+enum AssistantWishFamiliarity: Sendable { case favorites, rarelyPlayed, any }
+
+@Generable
+struct AssistantWish: Sendable {
+    var namesMusic: Bool
+    var mood: AssistantWishMood
+    var familiarity: AssistantWishFamiliarity
+}
+
+@Generable
+struct AssistantContinuation: Sendable {
+    var kind: AssistantContinuationKind
 }
 
 @Generable

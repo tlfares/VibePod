@@ -18,20 +18,25 @@ enum MashupLibrary {
     /// Back on the stage, as it was added: over whatever is on screen, the player included.
     static func edit(_ song: Song) {
         guard canEdit(song) else { return }
+        present { songs, close in MashupView(songs: songs, editing: song, onClose: close) }
+    }
+
+    /// The Mashup or the Remix over whatever is on screen, with the songs it can use.
+    static func present<Stage: View>(_ stage: @escaping ([Song], @escaping () -> Void) -> Stage) {
         let libraryVM = AppModel.shared.libraryVM
         let all = libraryVM.songs
         Task {
             let songs = await Task.detached(priority: .userInitiated) {
-                all.filter { $0.mashup == nil && $0.hasDecodableAudio }
+                all.filter { !$0.isMade && $0.hasDecodableAudio }
             }.value
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
             guard var top = (scene?.keyWindow ?? scene?.windows.first)?.rootViewController else { return }
             while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
             weak var presenter = top
-            let host = UIHostingController(rootView: MashupView(songs: songs, editing: song, onClose: {
+            let host = UIHostingController(rootView: stage(songs) {
                 presenter?.dismiss(animated: true)
-            }).tint(AppTint.gamesColor)
+            }.tint(AppTint.gamesColor)
                 .environment(\.appServicesStorage, AppServices(libraryVM: libraryVM, playerVM: AppModel.shared.playerVM, router: AppRouter(), importService: AppModel.shared.importService))
                 .environmentObject(libraryVM))
             // A stage of its own, like the player.
@@ -86,27 +91,6 @@ enum MashupLibrary {
         return abs(best.speed - 1) < 0.004 ? 1 : best.speed
     }
 
-    private static let deletedKey = "mashupsPlaylistDeleted"
-
-    /// The Mashups playlist, made with the first mashup. Once deleted it
-    /// stays so: the Autolist editor makes it again.
-    static func playlist(in library: LibraryService) -> Playlist? {
-        if let playlist = library.playlists.first(where: \.isMashups) { return playlist }
-        guard !UserDefaults.standard.bool(forKey: deletedKey) else { return nil }
-        return library.createMashupsPlaylist()
-    }
-
-    /// Offered in the Autolist editor: mashups in the library, and no playlist for them.
-    static func canMakePlaylist(in library: LibraryService) -> Bool {
-        !library.playlists.contains(where: \.isMashups) && library.songs.contains { $0.mashup != nil }
-    }
-
-    /// The Autolist editor's Mashups: every mashup, oldest first.
-    static func makePlaylist(in library: LibraryService) -> Playlist {
-        UserDefaults.standard.removeObject(forKey: deletedKey)
-        return library.createMashupsPlaylist()
-    }
-
     /// The vocals' lyrics on the mashup's clock: sung `offset` in, at
     /// `speed`, from `range`'s start. Their word timings come along.
     static func writeLyrics(for song: Song, from vocals: Song, offset: TimeInterval, speed: Double, range: ClosedRange<TimeInterval>, library: LibraryService) -> String? {
@@ -118,7 +102,7 @@ enum MashupLibrary {
             offset + (time - lyrics.offset) / speed - range.lowerBound
         }
         let length = range.upperBound - range.lowerBound
-        var lines: [(time: TimeInterval, text: String, words: [WordTiming]?)] = []
+        var lines: [LyricLine] = []
         for (index, line) in lyrics.lines.enumerated() {
             let time = moved(line.time)
             guard time < length - 0.5 else { break }
@@ -133,6 +117,13 @@ enum MashupLibrary {
             let words = timings[line.id]?.map { WordTiming(start: moved($0.start), end: moved($0.end)) }
             lines.append((time, line.text, words))
         }
+        return store(lines, for: song, folder: "Mashups", library: library)
+    }
+
+    typealias LyricLine = (time: TimeInterval, text: String, words: [WordTiming]?)
+
+    /// A made song's own lyrics, with their word timings.
+    static func store(_ lines: [LyricLine], for song: Song, folder name: String, library: LibraryService) -> String? {
         guard lines.contains(where: { !$0.text.isEmpty }) else { return nil }
 
         func stamp(_ time: TimeInterval) -> String {
@@ -141,7 +132,7 @@ enum MashupLibrary {
         }
         var content = "[ti:\(song.title)]\n[ar:\(song.artist)]\n[al:\(song.album)]\n"
         content += lines.map { stamp($0.time) + $0.text }.joined(separator: "\n")
-        let folder = library.lyricsDirectory.appendingPathComponent("Mashups", isDirectory: true)
+        let folder = library.lyricsDirectory.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = library.ownLyricsURL(for: song, in: folder)
         guard (try? content.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
@@ -154,6 +145,45 @@ enum MashupLibrary {
             try? WordSyncStore.save(words, for: song.id, lyrics: parsed)
         }
         return library.storedLyricsPath(for: url.path)
+    }
+
+    /// `old`'s file rewritten: moved over the old one, so a queue holding
+    /// it plays the new one. Nothing's left of its lyrics.
+    static func replaceFile(of old: Song, with rendered: URL) -> Song? {
+        let manager = FileManager.default
+        let target = old.playableFileURL
+        var song = old
+        do {
+            if manager.fileExists(atPath: target.path) {
+                _ = try manager.replaceItemAt(target, withItemAt: rendered)
+            } else {
+                try manager.moveItem(at: rendered, to: target)
+            }
+        } catch {
+            // Kept where it was rendered, under a name of its own.
+            let kept = rendered.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).m4a")
+            guard (try? manager.moveItem(at: rendered, to: kept)) != nil else {
+                try? manager.removeItem(at: rendered)
+                return nil
+            }
+            try? manager.removeItem(at: target)
+            song.fileURL = kept
+        }
+        song.fileSize = (try? manager.attributesOfItem(atPath: song.playableFileURL.path)[.size] as? Int64) ?? 0
+        song.format = "AAC"
+        if let lyrics = AppModel.shared.libraryService.resolvedLyricsURL(for: old) { try? manager.removeItem(at: lyrics) }
+        LyricsKindCache.invalidate(storedPath: old.lrcFilePath)
+        WordSyncStore.delete(for: old.id)
+        LyricsSingerStore.delete(for: old.id)
+        return song
+    }
+
+    /// A song whose sound changed: its cover, and its measures to be taken again.
+    static func forgetMeasures(of song: Song, artwork: Data) {
+        ArtworkStore.replace(artwork, for: [song.id])
+        VocalsCache.remove(song.id)
+        LibrarySoundAnalysis.shared.forget(song.id)
+        Task { await AutoMixAnalyzer.shared.forget(song.id) }
     }
 }
 
@@ -361,16 +391,27 @@ struct MashupCoverChoices: View {
     }
 
     private func thumbnail(_ option: MashupCoverStyle) -> some View {
-        let isSelected = selection == option
-        return VStack(spacing: 6) {
+        MashupCoverTile(image: covers[option], name: option.name, isSelected: selection == option, isPhoto: option == .photo)
+    }
+}
+
+/// One of the covers to choose from, its name under it.
+struct MashupCoverTile: View {
+    let image: UIImage?
+    let name: LocalizedStringKey
+    let isSelected: Bool
+    let isPhoto: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
             ZStack {
-                if let image = covers[option] {
+                if let image {
                     Image(uiImage: image)
                         .resizable()
                         .transition(.opacity)
                 } else {
                     Color.primary.opacity(0.08)
-                    if option == .photo {
+                    if isPhoto {
                         Image(systemName: "photo.on.rectangle")
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -385,13 +426,13 @@ struct MashupCoverChoices: View {
                     .strokeBorder(.primary, lineWidth: 2.5)
                     .opacity(isSelected ? 1 : 0)
             }
-            Text(option.name)
+            Text(name)
                 .font(.caption)
                 .fontWeight(isSelected ? .semibold : .regular)
                 .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
         }
         .contentShape(Rectangle())
-        .animation(.smooth(duration: 0.25), value: covers[option] == nil)
+        .animation(.smooth(duration: 0.25), value: image == nil)
     }
 }
 
@@ -510,7 +551,7 @@ struct MashupSaveSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var source: MashupClipSource?
-    @State private var overview: [MashupClipRange.Column] = []
+    @State private var overview: [ClipRange.Column] = []
     @State private var title = ""
     @State private var style: MashupCoverStyle = .duo
     @State private var covers: [MashupCoverStyle: UIImage] = [:]
@@ -828,7 +869,7 @@ struct MashupSaveSheet: View {
         guard source == nil, let source = model.clipSource() else { return }
         wasPlaying = model.isPlaying
         self.source = source
-        overview = MashupClipRange.overview(source)
+        overview = ClipRange.overview(source)
         // Already in the library (reopened from it, or made again): its name.
         existing = model.inLibrary()
         title = existing?.title ?? "\(source.vocals.title) × \(source.music.title)"
@@ -858,7 +899,7 @@ struct MashupTrimRange: View {
     }
 
     let source: MashupClipSource
-    let columns: [MashupClipRange.Column]
+    let columns: [ClipRange.Column]
     let model: MashupModel
     @Binding var range: ClosedRange<TimeInterval>
     @Binding var dragging: Handle?

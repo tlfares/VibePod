@@ -250,6 +250,11 @@ final class MiniPlayerTitleScrollView: UIView, UIScrollViewDelegate {
         scrollView.alwaysBounceVertical = false
         scrollView.decelerationRate = .fast
         scrollView.contentInsetAdjustmentBehavior = .never
+        // iOS blurs what a scroll view shows near the screen's edges: the
+        // title went dark as the opening card carried it up.
+        for edge in [scrollView.topEdgeEffect, scrollView.bottomEdgeEffect, scrollView.leftEdgeEffect, scrollView.rightEdgeEffect] {
+            edge.isHidden = true
+        }
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         stackView.axis = .horizontal

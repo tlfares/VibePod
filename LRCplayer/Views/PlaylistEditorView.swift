@@ -13,6 +13,7 @@ struct PlaylistEditorView: View {
     @EnvironmentObject private var router: AppRouter
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
+    @State private var summary = ""
     @State private var choice: CoverChoice
     @State private var showDeleteConfirmation = false
     /// A photo picked from the library, saved as the playlist's own artwork.
@@ -84,6 +85,11 @@ struct PlaylistEditorView: View {
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
+
+            Section {
+                TextField("Description", text: $summary, prompt: Text("Description (optional)"), axis: .vertical)
+                    .lineLimit(1...4)
+            }
 
             Section {
                 CoverChoiceRow(options: coverOptions, selection: $choice.animation(.smooth))
@@ -209,6 +215,7 @@ struct PlaylistEditorView: View {
             return
         }
         name = playlist.name
+        summary = playlist.description
         switch playlist.cover {
         case let .generated(palette): choice = .generated(palette, .classic)
         case let .styled(palette, style): choice = .generated(palette, style)
@@ -223,10 +230,13 @@ struct PlaylistEditorView: View {
         let cover = cover(for: choice)
         if let id = request.playlistID {
             if let photoData { libraryVM.setPlaylistArtwork(id: id, data: photoData) }
-            libraryVM.updatePlaylist(id: id, name: trimmedName, cover: cover)
+            libraryVM.updatePlaylist(id: id, name: trimmedName, cover: cover, description: summary)
             finish()
         } else {
             let playlist = libraryVM.createPlaylist(name: trimmedName, cover: cover, adding: request.songs)
+            if let playlist, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                libraryVM.updatePlaylist(id: playlist.id, name: playlist.name, cover: playlist.cover, description: summary)
+            }
             if let playlist, let photoData { libraryVM.setPlaylistArtwork(id: playlist.id, data: photoData) }
             finish()
             // Like Apple Music, a playlist made from scratch opens; one made to

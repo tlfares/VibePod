@@ -144,7 +144,13 @@ final class SongsSyncDomain: SyncDomain {
             // Removed by hand: said so, unlike marks that are just missing.
             snapshot.sections["marks"] = SyncValue.encode(LyricsMarks())
         }
-        if WordSyncStore.isHidden(for: id) { snapshot.sections["wordSyncHidden"] = SyncValue.encode(true) }
+        // Said both ways once there are word timings: shown again here must
+        // reach the devices that still have it hidden.
+        if WordSyncStore.isHidden(for: id) {
+            snapshot.sections["wordSyncHidden"] = SyncValue.encode(true)
+        } else if snapshot.sections["wordSync"] != nil {
+            snapshot.sections["wordSyncHidden"] = SyncValue.encode(false)
+        }
         if let entry = LyricsSummaries.shared.entries[id] { snapshot.sections["summary"] = SyncValue.encode(entry) }
         // An imported video is on this device only.
         if var choice = MusicVideoStore.storedChoice(for: id), choice.isOn || choice.videoID != nil, !LocalMusicVideo.isLocal(choice.videoID) {
@@ -391,8 +397,37 @@ final class PlaylistsSyncDomain: SyncDomain {
     }
 
     func carryingForward(section: String, snapshot: Data, known: Data) -> Data {
+        let mine = PlaylistMerge.settled(mine: snapshot, known: known)
+        guard mine != known else { return known }
         let read = SyncValue.decode(Playlist.self, from: keys.detokenize(known)).map { keys.tokenize(SyncValue.encode($0)) }
-        return SyncValue.carryingForward(snapshot: snapshot, known: known, roundTrip: read)
+        return SyncValue.carryingForward(snapshot: mine, known: known, roundTrip: read)
+    }
+
+    func merge(section: String, local: Data, remote: Data, base: Data) -> Data? {
+        PlaylistMerge.merged(local: local, remote: remote, base: base)
+    }
+
+    func replaceSongIDs(_ replacements: [UUID: UUID]) -> Bool {
+        guard let library else { return true }
+        var changed = false
+        let playlists = library.playlists.map { playlist in
+            var playlist = playlist
+            playlist.songs = playlist.songs.map { replacements[$0] ?? $0 }
+            playlist.manualSongOrder = playlist.manualSongOrder?.map { replacements[$0] ?? $0 }
+            if var source = playlist.importSource {
+                for index in source.matches.indices {
+                    if let id = source.matches[index].localSongID, let song = replacements[id] { source.matches[index].localSongID = song }
+                }
+                playlist.importSource = source
+            }
+            return playlist
+        }
+        for (old, new) in zip(library.playlists, playlists) where old != new { changed = true }
+        if changed {
+            library.playlists = playlists
+            library.saveLibrary()
+        }
+        return true
     }
 
     func apply(_ name: String, sections: [String: Data]) -> Bool {
@@ -408,6 +443,8 @@ final class PlaylistsSyncDomain: SyncDomain {
                 playlist.songs = playlists[index].songs
                 playlist.autolistUpdatedAt = playlists[index].autolistUpdatedAt
             }
+            // A name the app gave is in this device's language.
+            if let rules = playlist.autolist { playlist.name = rules.name }
             guard playlists[index] != playlist else { return true }
             playlists[index] = playlist
         } else {
@@ -436,9 +473,9 @@ final class PlaylistsSyncDomain: SyncDomain {
     }
 
     func endApplying() {
-        // A playlist synced back by an older VibePod lost its Mashups flag,
-        // and may bring songs that aren't mashups.
-        library?.reconcileMashupsPlaylist()
+        // The Lab's playlists, synced back by an older VibePod, lost their
+        // flag and may bring other songs.
+        library?.reconcileLabPlaylists()
         guard autolistsChanged else { return }
         autolistsChanged = false
         library?.refreshAutolists()

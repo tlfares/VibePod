@@ -18,6 +18,9 @@ struct AutolistRules: Codable, Hashable, Sendable {
         case upTempo = "workout"
         /// The songs played most during workouts (Apple Health).
         case workoutFavorites
+        /// The songs played most a few years back (around this time, or that
+        /// whole year): from the listening history, imported plays included.
+        case throwback
 
         var id: Self { self }
 
@@ -25,6 +28,8 @@ struct AutolistRules: Codable, Hashable, Sendable {
         var needsSoundAnalysis: Bool { self == .energetic || self == .calm || self == .upTempo }
         /// Picks by the workouts read from Health, offered once that's on.
         var needsWorkouts: Bool { self == .workoutFavorites }
+        /// Offered once the history goes back a year.
+        var needsPastHistory: Bool { self == .throwback }
 
         var title: String {
             switch self {
@@ -39,6 +44,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
             case .calm: String(localized: "Calm")
             case .upTempo: String(localized: "Up-Tempo")
             case .workoutFavorites: String(localized: "Workout")
+            case .throwback: String(localized: "Throwback")
             }
         }
 
@@ -55,6 +61,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
             case .calm: "leaf.fill"
             case .upTempo: "metronome.fill"
             case .workoutFavorites: "figure.run"
+            case .throwback: "calendar.badge.clock"
             }
         }
 
@@ -71,6 +78,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
             case .calm: String(localized: "Your calmest songs, measured from their sound.")
             case .upTempo: String(localized: "Fast, punchy songs, 120 BPM and up, to keep a pace.")
             case .workoutFavorites: String(localized: "The songs you play most during your workouts, from Apple Health.")
+            case .throwback: String(localized: "What you played most a while back, from your listening history and imported plays.")
             }
         }
 
@@ -92,6 +100,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
             case .calm: .mint
             case .upTempo: .peach
             case .workoutFavorites: .lime
+            case .throwback: .orchid
             }
         }
     }
@@ -173,6 +182,23 @@ struct AutolistRules: Codable, Hashable, Sendable {
         }
     }
 
+    /// Which stretch of a past year a Throwback looks at.
+    enum PastSpan: String, Codable, CaseIterable, Identifiable, Sendable {
+        /// A month either side of today's date, back then.
+        case aroundNow
+        /// That whole calendar year.
+        case wholeYear
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .aroundNow: String(localized: "Around This Time")
+            case .wholeYear: String(localized: "That Whole Year")
+            }
+        }
+    }
+
     static let limitChoices: [Int?] = [10, 25, 50, 100, 250, nil]
     static let favoritePlays = 3
 
@@ -202,8 +228,32 @@ struct AutolistRules: Codable, Hashable, Sendable {
     var usesMix = false
     /// Drives the shuffled order and the random pick; "Shuffle Again" renews it.
     var seed: UInt64 = .random(in: .min ... .max)
+    /// A Throwback's distance back, in years.
+    var yearsAgo = 1
+    var pastSpan: PastSpan = .aroundNow
 
     init() {}
+
+    /// The dates a Throwback counts plays in.
+    func pastInterval(now: Date = Date(), calendar: Calendar = .current) -> DateInterval {
+        let then = calendar.date(byAdding: .year, value: -max(1, yearsAgo), to: now) ?? now
+        switch pastSpan {
+        case .aroundNow:
+            let start = calendar.date(byAdding: .month, value: -1, to: then) ?? then
+            let end = calendar.date(byAdding: .month, value: 1, to: then) ?? then
+            return DateInterval(start: start, end: end)
+        case .wholeYear:
+            return calendar.dateInterval(of: .year, for: then) ?? DateInterval(start: then, duration: 0)
+        }
+    }
+
+    /// "2 Years Ago", or the year ("2024") for a whole one.
+    var pastTitle: String {
+        if pastSpan == .wholeYear {
+            return String(Calendar.current.component(.year, from: pastInterval().start))
+        }
+        return yearsAgo == 1 ? String(localized: "1 Year Ago") : String(localized: "\(yearsAgo) Years Ago")
+    }
 
     // MARK: Text
 
@@ -222,6 +272,9 @@ struct AutolistRules: Codable, Hashable, Sendable {
     var caption: String {
         var parts: [String] = []
         if selection.usesPeriod { parts.append(period.title) }
+        if selection == .throwback {
+            parts.append(pastSpan == .aroundNow ? "\(pastTitle) · \(PastSpan.aroundNow.title)" : pastTitle)
+        }
         if let artists = Self.artistsSummary(artists, excluded: excludedArtists) { parts.append(artists) }
         if let genres = Self.genresSummary(genres, excluded: excludedGenres) { parts.append(genres) }
         if let decades = Self.decadesSummary(decades) { parts.append(decades) }
@@ -302,6 +355,7 @@ struct AutolistRules: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case selection, period, limit, order, refresh, artists, excludedArtists, genres, excludedGenres, decades, requiresLyrics, customName, palette, style, usesMix, seed
+        case yearsAgo, pastSpan
         /// The one decade of versions before several could be picked; still
         /// how one is written.
         case decade
@@ -335,6 +389,8 @@ struct AutolistRules: Codable, Hashable, Sendable {
         style = (try? c.decode(CoverStyle.self, forKey: .style)) ?? .classic
         usesMix = try c.decodeIfPresent(Bool.self, forKey: .usesMix) ?? false
         seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? .random(in: .min ... .max)
+        yearsAgo = try c.decodeIfPresent(Int.self, forKey: .yearsAgo) ?? 1
+        pastSpan = (try? c.decode(PastSpan.self, forKey: .pastSpan)) ?? .aroundNow
     }
 
     func encode(to encoder: Encoder) throws {
@@ -359,6 +415,17 @@ struct AutolistRules: Codable, Hashable, Sendable {
         try c.encode(style, forKey: .style)
         try c.encode(usesMix, forKey: .usesMix)
         try c.encode(seed, forKey: .seed)
+        // Only a Throwback's: other rules stay the same to the byte.
+        if selection == .throwback {
+            try c.encode(yearsAgo, forKey: .yearsAgo)
+            try c.encode(pastSpan, forKey: .pastSpan)
+        }
+    }
+
+    /// How many years back the listening history goes (0: under a year).
+    @MainActor static var historyYears: Int {
+        guard let first = ListeningStatsService.shared.allEntries().first?.timestamp else { return 0 }
+        return Calendar.current.dateComponents([.year], from: first, to: Date()).year ?? 0
     }
 }
 
@@ -382,6 +449,19 @@ enum AutolistEngine {
             return result
         }
 
+        private var pastCounts: [DateInterval: [UUID: Int]] = [:]
+
+        /// Plays between two dates, imported ones included.
+        func plays(in interval: DateInterval) -> [UUID: Int] {
+            if let cached = pastCounts[interval] { return cached }
+            var result: [UUID: Int] = [:]
+            for entry in ListeningStatsService.shared.allEntries() where interval.contains(entry.timestamp) {
+                result[entry.songID, default: 0] += 1
+            }
+            pastCounts[interval] = result
+            return result
+        }
+
         private var workoutCounts: [ListeningStatsTimeRange: [UUID: Int]] = [:]
 
         /// Plays that happened during a workout.
@@ -400,7 +480,7 @@ enum AutolistEngine {
     static func songIDs(for rules: AutolistRules, in songs: [Song], history: HistoryCounts, now: Date = Date()) -> [UUID] {
         let filters = Filters(rules)
         // Mashups stay in their own playlist.
-        let candidates = songs.filter { $0.mashup == nil && filters.matches($0) }
+        let candidates = songs.filter { !$0.isMade && filters.matches($0) }
         var picked: [Song]
 
         switch rules.selection {
@@ -450,6 +530,14 @@ enum AutolistEngine {
                 .sorted { lhs, rhs in
                     let l = plays[lhs.id] ?? 0, r = plays[rhs.id] ?? 0
                     return l != r ? l > r : recency(lhs, rhs)
+                }
+        case .throwback:
+            let plays = history.plays(in: rules.pastInterval(now: now))
+            picked = candidates
+                .filter { (plays[$0.id] ?? 0) > 0 }
+                .sorted { lhs, rhs in
+                    let l = plays[lhs.id] ?? 0, r = plays[rhs.id] ?? 0
+                    return l != r ? l > r : stable(lhs, rhs)
                 }
         case .energetic, .calm, .upTempo:
             let sound = LibrarySoundAnalysis.storedProfiles()

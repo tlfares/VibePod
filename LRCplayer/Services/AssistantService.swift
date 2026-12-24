@@ -16,6 +16,16 @@ struct AssistantMessage: Identifiable, Codable, Equatable {
     var viaVoice = false
     /// The answer asked something back: voice mode listens again.
     var expectsAnswer = false
+    /// What can follow, offered under the last answer.
+    var suggestions: [AssistantSuggestion]?
+}
+
+/// A next question offered under an answer: sent as it is, or put in the
+/// field to finish ("Et pour …").
+struct AssistantSuggestion: Codable, Equatable, Hashable {
+    var title: String
+    var text: String
+    var sends = true
 }
 
 /// The answer being written. The model sends text in bursts; it's shown at
@@ -175,11 +185,24 @@ final class AssistantService: ObservableObject {
     @Published private(set) var lastEngine: AssistantEngineKind?
     /// The last library question the app counted, for a follow-up.
     private var lastLibraryAsk: LibraryAsk?
+    /// What each question of this run had the app do, for the next to build on.
+    private var requests: [UUID: AssistantRequest] = [:]
+    /// The playlist being made is one more, not a rework of the last.
+    private var makesAnother = false
+    /// The playlist the user's correction changes.
+    private var correctedPlaylist: UUID?
     /// The answer being written, shown as it comes (text mode only).
     @Published private(set) var live: AssistantLiveReply?
 
     private var pending: AssistantAction?
     private var pendingReceiptID: UUID?
+    /// The one song the turn before was about, and what this one is about.
+    private var previousSubject: SongQuery?
+    private var factsSubject: SongQuery?
+    /// "Et Alors on danse ?": this one is about another song it names.
+    private var namesSubject = false
+    /// Which one: two playlists can have the same name.
+    private var pendingPlaylistID: UUID?
     private var sleepTask: Task<Void, Never>?
     private var currentTask: Task<AssistantMessage?, Never>?
 
@@ -267,6 +290,7 @@ final class AssistantService: ObservableObject {
         }
 
         var answer = localAnswer(to: trimmed)
+        let answeredLocally = answer != nil
         if answer == nil {
             let task = Task { await self.answer(trimmed, history: history, viaVoice: viaVoice, questionID: question.id) }
             currentTask = task
@@ -287,9 +311,13 @@ final class AssistantService: ObservableObject {
             }
         }
         // Taken back meanwhile: nothing to answer.
-        guard let answer, let at = messages.firstIndex(where: { $0.id == question.id }) else {
+        guard var answer, let at = messages.firstIndex(where: { $0.id == question.id }) else {
             live = nil
             return nil
+        }
+        if !answeredLocally, !viaVoice {
+            let french = AssistantLanguage.of(trimmed, earlier: history.map(\.user)) == .french
+            answer.suggestions = suggestions(after: answer, french: french).nonEmpty
         }
         // The written answer becomes the message, drawn the same: no
         // animation, nothing moves.
@@ -361,6 +389,7 @@ final class AssistantService: ObservableObject {
     func clear() {
         cancel()
         lastLibraryAsk = nil
+        requests = [:]
         live = nil
         messages = []
         pending = nil
@@ -412,20 +441,105 @@ final class AssistantService: ObservableObject {
 
     // MARK: Model rounds
 
-    private func answer(_ text: String, history: [AssistantTurn], viaVoice: Bool, questionID: UUID) async -> AssistantMessage? {
+    private func answer(_ written: String, history: [AssistantTurn], viaVoice: Bool, questionID: UUID) async -> AssistantMessage? {
+        let text = AssistantSlang.expanding(written)
         let engines = AssistantEngines.available()
         guard !engines.isEmpty else {
             return AssistantMessage(role: .assistant, text: Self.setupHint, isError: true)
+        }
+        // "What's playing": the app knows, no model to guess it from the library.
+        if SongChat.asksNowPlaying(text) {
+            let french = AssistantLanguage.of(text) == .french
+            if let song = player.currentSong {
+                return AssistantMessage(role: .assistant, text: french
+                    ? "Tu écoutes « \(song.title) » de \(song.artist)."
+                    : "You’re listening to “\(song.title)” by \(song.artist).")
+            }
+            return AssistantMessage(role: .assistant, text: french ? "Rien ne joue en ce moment." : "Nothing’s playing right now.")
         }
         activity = Self.prefersFrench ? "Réflexion…" : "Thinking…"
 
         var lookupResults: String?
         var engineIndex = 0
-        let parse = AssistantLibrary(libraryService: libraryService, player: player).parse(text)
+        var parse = AssistantLibrary(libraryService: libraryService, player: player).parse(text)
+        // "Ajoutes-y Papaoutai": the title, when it's named whole.
+        if parse.intent == nil, parse.partial.titles == nil, parse.artists.isEmpty, AssistantText.normalize(text).range(of: #"^((et|ok|and) )?(rajoute|ajoute|add)\b"#, options: .regularExpression) != nil,
+           let song = AssistantLibrary(libraryService: libraryService, player: player).songNamed(in: text) {
+            parse.partial.titles = song.titles
+            parse.partial.artists = song.artists
+        }
+        // "Maintenant été 2024", "crées-en une playlist": the rest of the
+        // request is in the questions just before. A remark in between ("cool")
+        // doesn't make it forgotten.
+        let asked = messages.prefix { $0.id != questionID }.filter { $0.role == .user }.suffix(3)
+        let recent = asked.reversed().compactMap { self.requests[$0.id] }
+        var before = recent.first
+        // "Une playlist des deux": the artists of the two answers before.
+        if AssistantText.normalize(text).range(of: #"\b(les deux|des deux|ces deux|both|the two|those two)\b"#, options: .regularExpression) != nil,
+           (before?.queries.first?.artists?.count ?? 0) < 2 {
+            let artists = recent.flatMap { $0.queries.flatMap { $0.artists ?? [] } }
+            if Set(artists).count >= 2 { before = AssistantRequest(queries: [SongQuery(artists: Array(NSOrderedSet(array: artists)) as? [String])]) }
+        }
+        previousSubject = before?.queries.first.flatMap { $0.titles?.count == 1 ? $0 : nil }
+        factsSubject = nil
+        namesSubject = false
+        if engines.first?.kind == .onDevice, AssistantMemory.request(in: text) == nil, !OnDeviceEngine.isAboutTaste(text),
+           var step = AssistantFollowUp.step(parse, message: text, after: before) {
+            var follows = true
+            if case let .ifContinuing(inner) = step {
+                step = inner
+                follows = await OnDeviceEngine.continues(text, previous: asked.last?.text ?? "")
+            }
+            if Task.isCancelled { return nil }
+            if follows, let message = await run(step, after: before, questionID: questionID, french: AssistantLanguage.of(text, earlier: history.map(\.user)) == .french, viaVoice: viaVoice) {
+                lastEngine = .onDevice
+                lastLibraryAsk = nil
+                return message
+            }
+        }
         // Only the question just before can be followed up on.
         let previousAsk = lastLibraryAsk
         lastLibraryAsk = nil
-        let facts = engines.contains { $0.kind == .onDevice } ? await facts(for: text, parse: parse) : nil
+        // "Et que Jonathan Mann" after a count: the same question about them.
+        let asksAgain = previousAsk != nil && parse.intent == nil && !parse.asksToPlay && !LibraryFilter(parse).namesNothing
+            && Set(parse.leftover).isSubset(of: AssistantFollowUp.known.union(Self.followUpWords)) && text.split(separator: " ").count <= 6
+        var topic: AssistantTopic?
+        var facts: String?
+        if engines.contains(where: { $0.kind == .onDevice }) {
+            var route = await OnDeviceEngine.route(text, previous: history.last?.user)
+            // "That album", "cet artiste": the song playing's, never the whole library.
+            let words = AssistantText.normalize(text)
+            if words.range(of: #"\b(that|this|the same|cet|cette|ce meme|meme) (album|record|disque)\b"#, options: .regularExpression) != nil {
+                route = AssistantRoute(topic: .aboutAlbum, name: "")
+            } else if words.range(of: #"\b(that|this|the same|cet|cette|ce|meme) (artist|band|singer|artiste|groupe|chanteur|chanteuse)\b"#, options: .regularExpression) != nil {
+                route = AssistantRoute(topic: .aboutArtist, name: "")
+            }
+            topic = route?.topic
+            if OnDeviceEngine.plainQuestion(text) != nil, OnDeviceEngine.ordinal(in: words) == nil || previousAsk != nil {
+                topic = .libraryCount
+                route = nil
+            } else if Set(words.split(separator: " ").map(String.init)).isSubset(of: ["merci", "thanks", "thank", "you", "cool", "ok", "okay", "super", "top", "genial", "parfait", "nice", "great", "lol", "mdr", "ptdr", "haha", "bravo", "beaucoup", "trop", "bien", "non", "oui", "no", "yes", "wow", "oh", "ah", "bof", "salut", "hello", "hi", "bonjour", "jure"]) {
+                topic = .smallTalk
+                route = AssistantRoute(topic: .smallTalk, name: "")
+            } else if asksAgain {
+                topic = .libraryCount
+                route = nil
+            } else if previousSubject != nil, words.hasPrefix("et ") || words.hasPrefix("and "), words.split(separator: " ").count <= 6,
+                      let other = AssistantLibrary(libraryService: libraryService, player: player).songNamed(in: text) {
+                previousSubject = other
+                namesSubject = true
+                topic = .aboutSong
+                route = AssistantRoute(topic: .aboutSong, name: "")
+            } else if previousSubject != nil, Self.asksAboutLyrics(words) || words.range(of: #"\b(parle de quoi|raconte quoi|it about|it mean|veut dire)\b"#, options: .regularExpression) != nil {
+                topic = .aboutSong
+                route = AssistantRoute(topic: .aboutSong, name: "")
+            } else if topic == .libraryCount, words.hasPrefix("si ") || words.hasPrefix("if ") {
+                // "Si ma bibliothèque était un animal": nothing to count.
+                topic = .musicTalk
+                route = AssistantRoute(topic: .musicTalk, name: "")
+            }
+            facts = await self.facts(for: text, parse: parse, route: route)
+        }
         let aboutTaste = OnDeviceEngine.isAboutTaste(text)
         var plan: AssistantPlan?
         var lastError: Error?
@@ -452,6 +566,7 @@ final class AssistantService: ObservableObject {
                     facts: facts,
                     isAboutTaste: aboutTaste
                 )
+                prompt.topic = topic
                 if !viaVoice {
                     prompt.onReply = { [weak self] reply in self?.show(reply, for: questionID) }
                 }
@@ -461,13 +576,18 @@ final class AssistantService: ObservableObject {
                     let named = LibraryFilter(parse)
                     let period = OnDeviceEngine.period(in: AssistantText.normalize(text))
                     let french = AssistantLanguage.of(text, earlier: history.map(\.user)) == .french
-                    prompt.libraryQuestions = LibraryQuestions(previous: previousAsk?.message) { [weak self] question in
+                    prompt.libraryQuestions = LibraryQuestions(previous: previousAsk?.message, again: asksAgain ? previousAsk?.question : nil) { [weak self] question in
                         var ask = LibraryAsk(message: text, filter: named, period: period, question: question)
-                        if let previous = previousAsk {
+                        let place = OnDeviceEngine.ordinal(in: AssistantText.normalize(text))
+                        if let previous = previousAsk, let place {
+                            ask = previous
+                            ask.skip = place - 1
+                            ask.question.limit = 1
+                        } else if let previous = previousAsk {
                             var relation = question.relation
                             // "Et pour TMBG", "pareil pour Stromae": a name and
                             // nothing else is the same question about it.
-                            if !named.namesNothing, Set(parse.leftover).isSubset(of: Self.followUpWords) {
+                            if asksAgain || !named.namesNothing && Set(parse.leftover).isSubset(of: Self.followUpWords) {
                                 relation = .sameQuestionOtherSongs
                             }
                             switch relation {
@@ -508,6 +628,7 @@ final class AssistantService: ObservableObject {
                         }
                         guard let answer = library.answer(ask.question, filter: ask.filter, skip: ask.skip, period: ask.period, french: french) else { return nil }
                         ask.shown = answer.shown
+                        ask.songs = answer.songs
                         self?.lastLibraryAsk = ask
                         return answer
                     }
@@ -544,7 +665,7 @@ final class AssistantService: ObservableObject {
             if round < lastRound - 1 {
                 activity = Self.activity(for: lookups)
                 let library = AssistantLibrary(libraryService: libraryService, player: player)
-                await loadLyricsIndex(if: lookups.contains { $0.type == .subject || $0.songs?.about?.isEmpty == false })
+                await loadLyricsIndex(if: lookups.contains { $0.type == .subject || $0.songs?.about?.isEmpty == false }, for: lookups.compactMap(\.songs))
                 for lookup in lookups.prefix(4) {
                     results.append(await library.run(lookup))
                 }
@@ -563,11 +684,52 @@ final class AssistantService: ObservableObject {
         if plan.actions?.isEmpty ?? true, !earlyActions.isEmpty {
             plan.actions = earlyActions
         }
-        await loadLyricsIndex(if: (plan.actions ?? []).contains { $0.songs?.contains { $0.about?.isEmpty == false } == true })
+        await loadLyricsIndex(if: (plan.actions ?? []).contains { $0.songs?.contains { $0.about?.isEmpty == false } == true }, for: (plan.actions ?? []).flatMap { $0.songs ?? [] })
         if lastEngine == .onDevice, let actions = plan.actions {
             plan.actions = await readingSubjects(in: actions, subjects: parse.subjects)
         }
+        if lastEngine == .onDevice, parse.newName == nil, let index = plan.actions?.firstIndex(where: { $0.type == .createPlaylist && $0.songs?.nonEmpty == nil }),
+           !AssistantText.normalize(text).contains("vide"), !AssistantText.normalize(text).contains("empty") {
+            // Says no song was chosen, rather than making an empty playlist.
+            plan.actions?[index].songs = [SongQuery()]
+        }
+        // Songs only hinted at, or read as a title that doesn't exist: what
+        // fits the words instead of nothing.
+        if lastEngine == .onDevice, let index = plan.actions?.firstIndex(where: { [.createPlaylist, .playNow].contains($0.type) }), let action = plan.actions?[index] {
+            let songs = action.songs ?? []
+            let isBlank = songs.nonEmpty != nil && songs.allSatisfy { $0.isUnfiltered && $0.sort == nil }
+            let isMissing = songs.nonEmpty != nil && songs.allSatisfy { $0.titles != nil && $0.artists == nil }
+                && AssistantLibrary(libraryService: libraryService, player: player).resolve(songs).songs.isEmpty
+            if isBlank || isMissing, text.split(separator: " ").count >= 4,
+               // A word or two is a name they don't have ("joue Wejdene"), to say so.
+               isBlank || parse.leftover.count >= 3, parse.newName == nil, let wish = await OnDeviceEngine.wish(in: text) {
+                // What it does say stays: "3h", "sans Stromae".
+                let wish = AssistantFollowUp.merge(parse.partial, over: wish)
+                plan.actions?[index].songs = [wish]
+                if action.type == .createPlaylist { plan.actions?[index].name = AssistantFollowUp.autoName([wish], title: nil) }
+            }
+        }
+        // "Vas-y balance du son": asked to play, whatever it is.
+        if lastEngine == .onDevice, plan.actions?.nonEmpty == nil, parse.asksToPlay, parse.query == nil, parse.unknown == nil, text.split(separator: " ").count <= 7 {
+            var play = AssistantAction(type: .playNow)
+            play.songs = [AssistantFollowUp.merge(parse.partial, over: await OnDeviceEngine.wish(in: text) ?? SongQuery(sort: .random, limit: 25))]
+            plan.actions = [play]
+            plan.reply = ""
+            dropLiveReply()
+        }
         let receipts = execute(plan.actions ?? [])
+        if let action = plan.actions?.first, let songs = action.songs?.nonEmpty ?? parse.query.map({ [$0] }), action.type.needsSongs || action.type == .createPlaylist, !(receipts.allSatisfy(\.isFailure) && songs.allSatisfy { $0.titles != nil }) {
+            var request = AssistantRequest(type: action.type, queries: songs, title: parse.listening?.title, dates: parse.listening)
+            request.autoName = AssistantFollowUp.autoName(songs, title: request.title)
+            request.subjects = parse.subjects
+            request.playlistID = Self.playlistMade(receipts)
+            requests[questionID] = request
+        } else if plan.actions?.nonEmpty == nil {
+            // Only asked about: "play them", "make it a playlist" can follow.
+            if let songs = lastLibraryAsk?.songs ?? parse.query ?? factsSubject ?? AssistantLibrary(libraryService: libraryService, player: player).songNamed(in: text) ?? songOffered(in: plan.reply), !songs.isUnfiltered || songs.sort != nil {
+                requests[questionID] = AssistantRequest(queries: [songs], title: parse.listening?.title, dates: parse.listening, subjects: parse.subjects)
+            }
+        }
         AssistantLibrary.readSubjects = [:]
         var reply = plan.reply.trimmingCharacters(in: .whitespacesAndNewlines)
         if reply.isEmpty {
@@ -587,6 +749,142 @@ final class AssistantService: ObservableObject {
         return AssistantMessage(id: live?.id ?? UUID(), role: .assistant, text: reply, receipts: receipts, viaVoice: viaVoice, expectsAnswer: asks)
     }
 
+    /// The song a reply puts forward in bold, for "ok, play it".
+    private func songOffered(in reply: String?) -> SongQuery? {
+        guard let reply else { return nil }
+        let library = AssistantLibrary(libraryService: libraryService, player: player)
+        for match in reply.matches(of: /\*\*([^*]+)\*\*/) {
+            if let song = library.songNamed(in: String(match.1)) { return song }
+        }
+        return nil
+    }
+
+    private static func playlistMade(_ receipts: [AssistantReceipt]) -> UUID? {
+        for receipt in receipts where !receipt.isFailure {
+            if case let .playlist(id)? = receipt.destination { return id }
+        }
+        return nil
+    }
+
+    /// Does what the words, with the turn before, already say: no model has
+    /// to guess it. Nil to leave the message to the model after all.
+    private func run(_ step: AssistantStep, after before: AssistantRequest?, questionID: UUID, french: Bool, viaVoice: Bool) async -> AssistantMessage? {
+        let library = AssistantLibrary(libraryService: libraryService, player: player)
+        func reply(_ text: String, receipts: [AssistantReceipt] = [], asks: Bool = false) -> AssistantMessage {
+            AssistantMessage(role: .assistant, text: text, receipts: receipts, viaVoice: viaVoice, expectsAnswer: asks || receipts.contains(where: \.awaitsConfirmation))
+        }
+        /// A subject's words, then the songs whose lines really talk about it.
+        func reading(_ act: AssistantStep.Act) async -> [SongQuery] {
+            guard act.queries.contains(where: { $0.about?.isEmpty == false }) else { return act.queries }
+            var queries = act.queries
+            for index in queries.indices {
+                // Already widened with the turn before, unless it's a new subject.
+                guard let about = queries[index].about, about == act.subjects, AssistantLibrary.language(in: about) == nil else { continue }
+                queries[index].about = await OnDeviceEngine.lexicalField(of: about)
+            }
+            var action = AssistantAction(type: .createPlaylist)
+            action.songs = queries
+            await loadLyricsIndex(if: true, for: queries)
+            return await readingSubjects(in: [action], subjects: act.subjects).first?.songs ?? queries
+        }
+        switch step {
+        case .ifContinuing:
+            return nil
+        case let .say(inFrench, english):
+            requests[questionID] = before
+            return reply(french ? inFrench : english)
+        case let .compare(artists):
+            requests[questionID] = AssistantRequest(queries: [SongQuery(artists: artists)])
+            return reply(library.compared(artists, french: french))
+        case let .listened(dates, filter):
+            let answer = library.listened(dates, filter: filter, french: french)
+            requests[questionID] = AssistantRequest(queries: [answer.songs], title: dates.title, dates: dates, hours: answer.hours)
+            return reply(answer.text)
+        case let .askPlaylist(songs):
+            requests[questionID] = AssistantRequest(type: .addToPlaylist, queries: songs, asksPlaylist: true)
+            let names = libraryService.playlists.filter(\.takesSongs).suffix(6).reversed().map { "- " + $0.name }.joined(separator: "\n")
+            return reply((french ? "À quelle playlist\u{00A0}?" : "Which playlist?") + (names.isEmpty ? "" : "\n\n" + names), asks: true)
+        case let .list(act):
+            let queries = await reading(act)
+            var request = AssistantRequest(queries: queries, title: act.title, dates: act.dates, subjects: act.subjects)
+            request.autoName = act.autoName
+            requests[questionID] = act.isLook ? before : request
+            return reply(library.shown(queries, title: act.title, french: french))
+        case var .act(act):
+            act.queries = await reading(act)
+            var action = AssistantAction(type: act.type)
+            action.songs = act.queries.nonEmpty
+            action.name = act.name ?? act.autoName
+            action.playlist = act.playlist
+            if act.type == .addToPlaylist, act.playlist == "" {
+                action.playlist = libraryService.playlists.last(where: \.takesSongs)?.name
+            }
+            correctedPlaylist = act.playlistID
+            makesAnother = act.type == .createPlaylist && act.playlistID == nil
+            if act.corrects, let made = libraryService.playlists.first(where: { $0.id == act.playlistID }), act.name == nil, made.name != before?.autoName, !made.isAutolist {
+                // Named by the user since: the name stays.
+                action.name = made.name
+            }
+            var actions = [action]
+            if act.type == .sleepTimer {
+                action.minutes = act.minutes
+                action.songs = nil
+                actions = [action]
+                if let songs = act.queries.nonEmpty {
+                    var play = AssistantAction(type: .playNow)
+                    play.songs = songs
+                    actions.append(play)
+                }
+            }
+            let receipts = execute(actions)
+            correctedPlaylist = nil
+            makesAnother = false
+            AssistantLibrary.readSubjects = [:]
+            var request = AssistantRequest(type: act.type, queries: act.queries, title: act.title, dates: act.dates, subjects: act.subjects)
+            request.autoName = act.type == .renamePlaylist ? nil : act.autoName
+            // Nothing found this time: what was made before can still be changed.
+            request.playlistID = Self.playlistMade(receipts) ?? act.playlistID
+            if act.type == .renamePlaylist { request.type = .createPlaylist }
+            if act.type != .deletePlaylist { requests[questionID] = request }
+            let text = receipts.allSatisfy(\.isFailure) ? receipts.map(\.detail).joined(separator: " ") : Self.reply(for: receipts)
+            return reply(text, receipts: receipts)
+        }
+    }
+
+    /// For a playlist on a subject: the line of each song that says it.
+    private static func reasons(for queries: [SongQuery], library: AssistantLibrary, keeping ids: [UUID]) -> [UUID: String] {
+        let wanted = Set(ids)
+        var lines: [UUID: String] = [:]
+        for query in queries where query.about?.isEmpty == false {
+            for (song, text) in library.subjectEvidence(for: query) where wanted.contains(song.id) && lines[song.id] == nil {
+                if let text = text.nonEmptyString { lines[song.id] = text }
+            }
+        }
+        return lines
+    }
+
+    /// What can follow an answer: the rest of its ranking, the same question
+    /// for others, the playlist it made played.
+    private func suggestions(after answer: AssistantMessage, french: Bool) -> [AssistantSuggestion] {
+        guard !answer.isError else { return [] }
+        var suggestions: [AssistantSuggestion] = []
+        if let ask = lastLibraryAsk, ask.shown > 0 {
+            if ask.shown >= ask.question.limit {
+                let rest = french ? "Et le reste" : "And the rest"
+                suggestions.append(AssistantSuggestion(title: rest, text: rest))
+            }
+            suggestions.append(AssistantSuggestion(title: french ? "Même question, autre artiste" : "Same for Another Artist", text: french ? "Et pour " : "And for ", sends: false))
+        }
+        for receipt in answer.receipts where !receipt.isFailure {
+            guard case let .playlist(id)? = receipt.destination,
+                  let playlist = libraryService.playlists.first(where: { $0.id == id }) else { continue }
+            let play = (french ? "Joue " : "Play ") + playlist.name
+            suggestions.append(AssistantSuggestion(title: play, text: play))
+            break
+        }
+        return Array(suggestions.prefix(3))
+    }
+
     /// The on-device model finds songs about a subject by its words, which
     /// also mean other things: it then reads a line of each and keeps those
     /// that really talk about it.
@@ -595,7 +893,7 @@ final class AssistantService: ObservableObject {
         for a in actions.indices {
             guard var queries = actions[a].songs else { continue }
             for q in queries.indices {
-                guard let words = queries[q].about, let first = words.first else { continue }
+                guard let words = queries[q].about, let first = words.first, AssistantLibrary.language(in: words) == nil else { continue }
                 let evidence = AssistantLibrary(libraryService: libraryService, player: player).subjectEvidence(for: queries[q])
                 guard !evidence.isEmpty else { continue }
                 activity = Self.prefersFrench ? "Je lis les paroles…" : "Reading the lyrics…"
@@ -615,11 +913,14 @@ final class AssistantService: ObservableObject {
 
     /// What the on-device model can't look up by itself: the named artists'
     /// stats and albums, and the period a recap is about.
-    private func facts(for text: String, parse: AssistantParse) async -> String? {
+    private func facts(for text: String, parse: AssistantParse, route: AssistantRoute?) async -> String? {
         let library = AssistantLibrary(libraryService: libraryService, player: player)
         let words = AssistantText.normalize(text)
         let period = OnDeviceEngine.period(in: words)
         var parts: [String] = []
+        if let route, let fetched = await routedFacts(route, text: text, words: words, parse: parse, period: period, library: library) {
+            return "DATA looked up by the app for this question (true, use it to answer):\n" + fetched
+        }
         // "Analyse les paroles de ce son": the small model gets the words
         // themselves, shorter, its context being small.
         if Self.asksAboutLyrics(words) {
@@ -636,6 +937,116 @@ final class AssistantService: ObservableObject {
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
+
+    /// The data a routed question needs, fetched from the app.
+    private func routedFacts(_ route: AssistantRoute, text: String, words: String, parse: AssistantParse, period: StatsPeriod?, library: AssistantLibrary) async -> String? {
+        let name = route.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generic = ["", "this song", "this", "ce son", "ce morceau", "the song playing", "the current song", "it"]
+        // Only a name the message really has: the small model makes some up.
+        let named = generic.contains(AssistantText.normalize(name)) || !words.contains(AssistantText.normalize(name)) ? nil : name
+        let dates = DateFormatter()
+        dates.dateFormat = "d MMMM yyyy"
+        dates.locale = Locale(identifier: "en_US_POSIX")
+        func details(_ song: Song) -> String {
+            var line = library.describe(song) + ". \(song.playCount) plays, added \(dates.string(from: song.addedAt))"
+            if let last = song.lastPlayedAt { line += ", last played \(dates.string(from: last))" }
+            return line + ", \(Int(song.duration) / 60) min \(Int(song.duration) % 60) s long."
+        }
+        /// The song a name points to: "Title by Artist", "Title de Artist", or just a title.
+        func song(named name: String?) -> Song? {
+            guard let name else { return library.nowPlaying }
+            var title = name, artist: String?
+            for separator in [" by ", " de ", " - ", " — "] {
+                if let range = name.range(of: separator, options: .caseInsensitive) {
+                    title = String(name[..<range.lowerBound]); artist = String(name[range.upperBound...]); break
+                }
+            }
+            title = title.trimmingCharacters(in: CharacterSet(charactersIn: " “”\"'«»"))
+            let query = SongQuery(titles: [title], artists: artist.map { [$0.trimmingCharacters(in: .whitespaces)] })
+            return library.resolve(query).songs.first ?? library.resolve(SongQuery(titles: [title])).songs.first
+        }
+        switch route.topic {
+        case .nowPlaying:
+            guard let song = library.nowPlaying else { return "Nothing is playing right now." }
+            return "Playing now, at \(Self.clock(player.currentTime)) of \(Self.clock(song.duration)) (\(player.isPlaying ? "playing" : "paused")): " + details(song)
+                + "\n" + (await library.run(AssistantLookup(type: .queue))).split(separator: "\n").prefix(11).joined(separator: "\n")
+        case .recentListening:
+            return await library.run(AssistantLookup(type: .history))
+        case .aboutSong:
+            let points = words.range(of: #"\b(ca|cela|celui la|celle la|il|elle|it|that one)\b"#, options: .regularExpression) != nil
+            let earlier = named == nil && (points || namesSubject || Self.asksAboutLyrics(words)) ? previousSubject.flatMap { library.resolve($0).songs.first } : nil
+            guard let song = earlier ?? song(named: named) else { return named.map { "No song called “\($0)” in the library." } }
+            factsSubject = SongQuery(titles: [song.title], artists: [LibraryIndex.artistName(for: song)])
+            var text = details(song)
+            if Self.asksAboutLyrics(words) || named == nil {
+                text += "\n" + library.songLyrics(SongQuery(titles: [song.title], artists: [song.artist]), limit: 1500)
+            }
+            return text
+        case .aboutArtist:
+            let artists = parse.artists.isEmpty ? (named.map { [$0] } ?? library.nowPlaying.map { [LibraryIndex.artistName(for: $0)] } ?? []) : parse.artists
+            guard !artists.isEmpty else { return nil }
+            factsSubject = SongQuery(artists: artists)
+            let playing = named == nil && parse.artists.isEmpty ? library.nowPlaying.map { "Playing now: " + details($0) + "\n\n" } ?? "" : ""
+            let query = SongQuery(artists: artists)
+            let found = library.resolve(query)
+            guard !found.songs.isEmpty else { return "No songs by \(artists.joined(separator: ", ")) in the library." }
+            let first = found.songs.map(\.addedAt).min().map { "First song added \(dates.string(from: $0))." } ?? ""
+            return playing + [await library.run(AssistantLookup(type: .stats, songs: query, period: period)),
+                    await library.run(AssistantLookup(type: .albums, songs: query)),
+                    first,
+                    (await library.run(AssistantLookup(type: .songs, songs: SongQuery(artists: artists, sort: .mostPlayed, limit: 15))))]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        case .aboutAlbum:
+            let album = parse.query?.albums?.first ?? named ?? library.nowPlaying?.album
+            guard let album else { return nil }
+            let songs = library.resolve(SongQuery(albums: [album])).songs
+            guard !songs.isEmpty else {
+                // "Albums by X": an artist, not an album.
+                let query = SongQuery(artists: [album])
+                guard !library.resolve(query).songs.isEmpty else { return "No album called “\(album)” in the library." }
+                return await library.run(AssistantLookup(type: .albums, songs: query))
+            }
+            factsSubject = SongQuery(albums: [songs[0].album])
+            return "Album “\(songs[0].album)” — \(LibraryIndex.artistName(for: songs[0])), \(songs.count) songs in the library, \(songs.reduce(0) { $0 + $1.playCount }) plays:\n"
+                + songs.sorted { $0.trackNumber < $1.trackNumber }.map { "- “\($0.title)”, \($0.playCount) plays" }.joined(separator: "\n")
+        case .aboutPlaylist:
+            let key = AssistantText.normalize(named ?? "")
+            guard !key.isEmpty, let playlist = library.playlists.first(where: { AssistantText.normalize($0.name) == key })
+                ?? library.playlists.first(where: { AssistantText.normalize($0.name).contains(key) || key.contains(AssistantText.normalize($0.name)) }) else {
+                return "Playlists: " + library.playlists.map(\.name).joined(separator: ", ") + "."
+            }
+            let songs = playlist.songs.compactMap { libraryService.song(withID: $0) }
+            var text = "Playlist “\(playlist.name)”, \(songs.count) songs"
+            if let rules = playlist.autolist { text += ", an autolist (\(rules.selection.title)\(rules.caption.isEmpty ? "" : " · " + rules.caption))" }
+            return text + ":\n" + songs.prefix(40).map { "- " + library.label($0) }.joined(separator: "\n") + (songs.count > 40 ? "\n- …" : "")
+        case .listeningStats:
+            return [await library.run(AssistantLookup(type: .stats, period: period ?? .week)),
+                    (await library.run(AssistantLookup(type: .history))).split(separator: "\n").prefix(16).joined(separator: "\n")]
+                .joined(separator: "\n\n")
+        case .appHelp:
+            return Self.appGuide
+        case .libraryCount, .musicTalk, .smallTalk:
+            return nil
+        }
+    }
+
+    private static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// What VibePod can do and where, for "how do I…" questions.
+    static let appGuide = """
+    VibePod features and where to find them:
+    - Player: tap the mini player. Lyrics button shows synced lyrics; the ··· menu has Ask About This Song, Wrong Video/Timing?, sharing and more. Swipe on the artwork to change songs.
+    - Music videos: in the player, the video button shows the song's clip; touch and hold it to pick another video. Wrong Video/Timing? fixes the clip or its sync. You can also import your own video for a song.
+    - Lyrics: synced lyrics play along; Search finds songs by their lyrics, and touching and holding a result offers Play from This Line.
+    - Playlists tab: playlists, autolists (smart playlists that update by rules: most played, recently added, throwback, genres, years, mood…), and programs (a sequence of steps that play in order).
+    - Labo (Library > Games/Labs): Mashup (vocals of one song over the music of another), A Cappella, Echoes and games. Mashup and A Cappella need the voice separation model, downloadable in Settings > Extras.
+    - Stats: listening time, top songs and artists, year in music; ListenBrainz import and scrobbling in Settings.
+    - Settings: tint, appearance, Assistant engine (Apple Intelligence or Groq), Extras, About (feedback form).
+    - Assistant: ask anything about the library, make playlists by theme, play songs, get recaps.
+    """
 
     /// Asks what a song's words say (paroles, lyrics, texte, "ça parle de quoi").
     static func asksAboutLyrics(_ words: String) -> Bool {
@@ -768,7 +1179,11 @@ final class AssistantService: ObservableObject {
             (["next", "skip", "suivant", "suivante", "passe", "next track", "skip it", "passe la", "zappe"], .skip, "Au suivant.", "Skipped."),
             (["previous", "back", "go back", "precedent", "precedente", "reviens"], .previous, "Retour en arrière.", "Going back."),
         ]
+        // "Joue-le" after an answer: those songs, not the paused one.
+        let pointsAtSongs = AssistantText.normalize(text).range(of: #"\b(le|la|les|it|them)$"#, options: .regularExpression) != nil
+            && messages.filter { $0.role == .user }.suffix(4).contains { requests[$0.id] != nil }
         for (phrases, type, frenchReply, englishReply) in commands where phrases.contains(words) {
+            if type == .resume, pointsAtSongs { continue }
             let receipts = execute([AssistantAction(type: type)])
             return AssistantMessage(role: .assistant, text: french ? frenchReply : englishReply, receipts: receipts)
         }
@@ -809,18 +1224,35 @@ final class AssistantService: ObservableObject {
 
     /// Songs asked by subject are found in their lyrics too: the lyrics
     /// Search reads, read first (off the main thread, once per file).
-    private func loadLyricsIndex(if needed: Bool) async {
+    private func loadLyricsIndex(if needed: Bool, for queries: [SongQuery]) async {
         guard needed else { return }
         let service = libraryService
         let files = service.songs.compactMap { song in
             LyricsTextIndex.shared.needsLoading(song) ? service.resolvedLyricsURL(for: song).map { (song, $0) } : nil
         }
-        guard !files.isEmpty else { return }
-        await Task.detached(priority: .userInitiated) { LyricsTextIndex.shared.load(files) }.value
+        if !files.isEmpty {
+            await Task.detached(priority: .userInitiated) { LyricsTextIndex.shared.load(files) }.value
+        }
+        // "En français": each song's language, read ahead too.
+        for query in queries {
+            guard let about = query.about?.nonEmpty, let language = AssistantLibrary.language(in: about) else { continue }
+            activity = Self.prefersFrench ? "Je lis les paroles…" : "Reading the lyrics…"
+            let songs = query.artists == nil ? service.songs
+                : AssistantLibrary(libraryService: libraryService, player: player).resolve(SongQuery(artists: query.artists)).songs
+            await LyricsTextIndex.shared.prepareLanguages(of: songs, lines: AssistantLibrary.asksWholeSongs(about) ? nil : language)
+        }
     }
 
     /// The songs the last actions played or put in a playlist.
     private var actedSongs: [Song] = []
+
+    private static var isBench: Bool {
+        #if DEBUG
+        AssistantBench.isRunning
+        #else
+        false
+        #endif
+    }
 
     private func execute(_ actions: [AssistantAction]) -> [AssistantReceipt] {
         let library = AssistantLibrary(libraryService: libraryService, player: player)
@@ -860,15 +1292,17 @@ final class AssistantService: ObservableObject {
                 let title: String
                 switch action.type {
                 case .playNow:
-                    player.play(songs, shuffled: false)
+                    if !Self.isBench { player.play(songs, shuffled: false) }
                     symbol = mixes ? "shuffle" : "play.fill"
                     title = french ? "Lecture" : "Playing"
                 case .playNext:
-                    for song in songs.prefix(100) { player.addNextToQueue(song: song) }
+                    for song in songs.prefix(Self.isBench ? 0 : 100) { player.addNextToQueue(song: song) }
                     symbol = "text.line.first.and.arrowtriangle.forward"
                     title = french ? "Ensuite" : "Playing Next"
                 default:
-                    if player.queue.isEmpty {
+                    if Self.isBench {
+                        // Nothing plays.
+                    } else if player.queue.isEmpty {
                         player.play(songs, shuffled: false)
                     } else {
                         for song in songs.prefix(300) { player.addToQueue(song: song) }
@@ -882,10 +1316,14 @@ final class AssistantService: ObservableObject {
                 let name = action.name?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyString
                     ?? queries.first?.summary.nonEmptyString
                     ?? (french ? "Ma playlist" : "My Playlist")
-                let rules = action.autoUpdate == true && queries.count == 1 ? library.autolistRules(for: queries[0], name: name) : nil
+                // "My most played", "my latest additions": they change on their
+                // own, so an Autolist, said or not. Dates in the past don't.
+                let livesOn = action.autoUpdate == nil && [.mostPlayed, .leastPlayed, .recentlyPlayed, .recentlyAdded, .neverPlayed, .forgotten].contains(queries.first?.sort)
+                let rules = (action.autoUpdate == true || livesOn) && queries.count == 1 ? library.autolistRules(for: queries[0], name: name) : nil
                 // An adjustment to a playlist made earlier in this conversation
                 // reworks that one instead of adding a near copy.
-                if let target = revisedPlaylist(named: action.playlist, newName: name, library: library) {
+                if !makesAnother, let target = libraryService.playlists.first(where: { $0.id == correctedPlaylist })
+                    ?? revisedPlaylist(named: action.playlist, newName: name, library: library) {
                     if target.isAutolist, let rules {
                         libraryService.updateAutolist(id: target.id, rules: rules)
                         let updated = libraryService.playlists.first { $0.id == target.id } ?? target
@@ -914,6 +1352,7 @@ final class AssistantService: ObservableObject {
                         }
                         let ids = Array(resolution.songs.prefix(500).map(\.id))
                         libraryService.setPlaylistSongOrder(playlistId: target.id, songIds: ids)
+                        PlaylistReasons.set(Self.reasons(for: queries, library: library, keeping: ids), for: target.id)
                         let updatedName = libraryService.playlists.first { $0.id == target.id }?.name ?? target.name
                         receipts.append(AssistantReceipt(
                             symbol: "music.note.list",
@@ -951,6 +1390,7 @@ final class AssistantService: ObservableObject {
                 let playlist = libraryService.createPlaylist(name: name, cover: .generated(palette))
                 let ids = Array(resolution.songs.prefix(500).map(\.id))
                 if !ids.isEmpty { libraryService.setPlaylistSongOrder(playlistId: playlist.id, songIds: ids) }
+                PlaylistReasons.set(Self.reasons(for: queries, library: library, keeping: ids), for: playlist.id)
                 receipts.append(AssistantReceipt(
                     symbol: "music.note.list",
                     title: french ? "Playlist créée" : "Playlist Created",
@@ -974,11 +1414,12 @@ final class AssistantService: ObservableObject {
                     ))
                     continue
                 }
-                guard !playlist.isMashups else {
+                if let lab = playlist.lab {
+                    let kept = lab.name.lowercased()
                     receipts.append(AssistantReceipt(
-                        symbol: "waveform.and.mic",
+                        symbol: lab.symbol,
                         title: playlist.name,
-                        detail: french ? "Cette playlist garde tous tes mashups, et rien d’autre." : "This playlist keeps all your mashups, and nothing else.",
+                        detail: french ? "Cette playlist garde tous tes \(kept), et rien d’autre." : "This playlist keeps all your \(kept), and nothing else.",
                         destination: .playlist(playlist.id),
                         isFailure: true
                     ))
@@ -1008,7 +1449,7 @@ final class AssistantService: ObservableObject {
                 ))
 
             case .renamePlaylist:
-                guard let playlist = action.playlist.flatMap(library.playlist(named:)),
+                guard let playlist = libraryService.playlists.first(where: { $0.id == correctedPlaylist }) ?? action.playlist.flatMap(library.playlist(named:)),
                       let name = action.name?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyString else {
                     receipts.append(Self.missingPlaylist(action.playlist))
                     continue
@@ -1022,13 +1463,14 @@ final class AssistantService: ObservableObject {
                 receipts.append(AssistantReceipt(symbol: "pencil", title: french ? "Renommée" : "Renamed", detail: "\(playlist.name) → \(name)", destination: .playlist(playlist.id)))
 
             case .deletePlaylist:
-                guard let playlist = action.playlist.flatMap(library.playlist(named:)) else {
+                guard let playlist = libraryService.playlists.first(where: { $0.id == correctedPlaylist }) ?? action.playlist.flatMap(library.playlist(named:)) else {
                     receipts.append(Self.missingPlaylist(action.playlist))
                     continue
                 }
                 var waiting = action
                 waiting.playlist = playlist.name
                 pending = waiting
+                pendingPlaylistID = playlist.id
                 let receipt = AssistantReceipt(
                     symbol: "trash",
                     title: french ? "Supprimer \(playlist.name) ?" : "Delete \(playlist.name)?",
@@ -1043,7 +1485,7 @@ final class AssistantService: ObservableObject {
                 guard let waiting = pending else { continue }
                 pending = nil
                 pendingReceiptID = nil
-                if waiting.type == .deletePlaylist, let playlist = waiting.playlist.flatMap(library.playlist(named:)) {
+                if waiting.type == .deletePlaylist, let playlist = libraryService.playlists.first(where: { $0.id == pendingPlaylistID }) {
                     libraryService.deletePlaylist(playlist)
                     receipts.append(AssistantReceipt(symbol: "trash", title: french ? "Supprimée" : "Deleted", detail: playlist.name))
                 }
@@ -1092,7 +1534,7 @@ final class AssistantService: ObservableObject {
             case .resume:
                 guard player.currentSong != nil || !player.queue.isEmpty else {
                     // Nothing to resume: play the whole library, shuffled.
-                    player.play(libraryService.songs, shuffled: true)
+                    if !Self.isBench { player.play(libraryService.songs, shuffled: true) }
                     receipts.append(Self.control("shuffle", french ? "Toute ta bibliothèque, en aléatoire" : "Your whole library, shuffled"))
                     continue
                 }
@@ -1418,5 +1860,261 @@ final class AssistantMemory: ObservableObject {
             return (text, forgets)
         }
         return nil
+    }
+}
+
+// MARK: - About the song playing
+
+/// Questions about the song playing, asked from the player. Apart from the
+/// Assistant's conversation: no actions, no library, just this song (its
+/// details and lyrics), and forgotten when the song changes.
+@MainActor
+final class SongChat: ObservableObject {
+    static let shared = SongChat()
+
+    struct Turn: Identifiable {
+        let id = UUID()
+        let question: String
+        /// Written as it comes, then drawn whole.
+        let reply: AssistantLiveReply
+        var failed = false
+    }
+
+    @Published private(set) var songID: UUID?
+    @Published private(set) var turns: [Turn] = []
+    @Published private(set) var isWorking = false
+    private var task: Task<Void, Never>?
+
+    private init() {}
+
+    /// Whether a model can answer at all.
+    var canAnswer: Bool { !AssistantEngines.available().isEmpty }
+
+    /// A new song: a new conversation.
+    func follow(_ song: Song) {
+        guard songID != song.id else { return }
+        cancel()
+        songID = song.id
+        turns = []
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        isWorking = false
+    }
+
+    /// A clean slate for the same song.
+    func clear() {
+        cancel()
+        turns = []
+    }
+
+    func ask(_ text: String, about song: Song, at time: TimeInterval?) {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isWorking else { return }
+        follow(song)
+        let earlier = turns.filter { !$0.failed && !$0.reply.text.isEmpty }.suffix(3).map {
+            AssistantTurn(user: $0.question, assistant: $0.reply.text)
+        }
+        let turn = Turn(question: question, reply: AssistantLiveReply(questionID: UUID()))
+        withAnimation(.smooth(duration: 0.35)) { turns.append(turn) }
+        isWorking = true
+        let french = AssistantLanguage.of(question, earlier: earlier.map(\.user)) == .french
+        // "What model are you": answered by the app. Told to the model, it
+        // said it unasked.
+        if let engine = AssistantEngines.available().first?.kind, Self.asksAboutItself(question) {
+            turn.reply.finish(with: Self.selfIntroduction(engine: engine, french: french))
+            isWorking = false
+            return
+        }
+        let details = Self.details(of: song, at: time)
+        let lyrics = Self.lyrics(of: song, at: time)
+        task = Task { [weak self] in
+            let reply = turn.reply
+            var text: String?
+            for engine in AssistantEngines.available() {
+                guard !Task.isCancelled else { break }
+                do {
+                    text = try await Self.answer(question, earlier: earlier, details: details, lyrics: lyrics,
+                                                 french: french, engine: engine.kind) { reply.update($0) }
+                    if let text, !text.isEmpty { break }
+                } catch {
+                    if Task.isCancelled { break }
+                }
+            }
+            guard let self else { return }
+            if let text, !text.isEmpty {
+                reply.finish(with: text)
+            } else if !reply.text.isEmpty {
+                // Stopped midway: what was written stays.
+                reply.finish(with: reply.text)
+            } else if !Task.isCancelled {
+                reply.finish(with: french
+                    ? "Je n’ai pas pu répondre. Réessaie dans un moment."
+                    : "I couldn’t answer that. Try again in a moment.")
+                if let index = turns.firstIndex(where: { $0.id == turn.id }) { turns[index].failed = true }
+            }
+            isWorking = false
+            task = nil
+        }
+    }
+
+    // MARK: Asking
+
+    static func asksNowPlaying(_ question: String) -> Bool {
+        let text = AssistantText.normalize(question)
+        return text.range(of: #"\b(what|which)( song| track| music)?( is| s|s)? (playing|on)\b|what (song|track|music) (am i|i am|im|i m) (playing|listening)|what am i (listening|playing)|^(c ?est quoi|cest qui|what s|whats|what is|who is|quel est) (ce|cette|le|this|the) (son|morceau|musique|titre|chanson|song|track)( en cours)?$|(quel|quoi|c est quoi|qu est ce que)( le| la| ce)? (son|morceau|musique|titre|chanson)?.*(j ecoute|joue|passe|en cours|qui tourne)|j ecoute quoi|qu est ce que j ecoute"#, options: .regularExpression) != nil
+    }
+
+    private static func asksAboutItself(_ question: String) -> Bool {
+        let text = AssistantText.normalize(question)
+        return text.range(of: #"\b(what|which) (ai |language )?model|who (are|r) (you|u)|what are you\b|are you (chatgpt|gpt|siri|apple|groq|an ai)|(quel|quelle) (modele|ia)|t es qui|tu es qui|qui es tu|c est quoi (ton|comme) (modele|ia)|t es quoi\b|tu es quoi\b"#, options: .regularExpression) != nil
+    }
+
+    private static func selfIntroduction(engine: AssistantEngineKind, french: Bool) -> String {
+        switch engine {
+        case .onDevice:
+            french ? "Je suis l’Assistant de VibePod, avec Apple Intelligence, directement sur ton appareil."
+                : "I’m VibePod’s Assistant, running on Apple Intelligence, right on your device."
+        case .privateCloud:
+            french ? "Je suis l’Assistant de VibePod, avec Apple Intelligence sur le Private Cloud Compute d’Apple."
+                : "I’m VibePod’s Assistant, running on Apple Intelligence with Apple’s Private Cloud Compute."
+        case .mistral:
+            french ? "Je suis l’Assistant de VibePod, avec un modèle de Groq."
+                : "I’m VibePod’s Assistant, running on a Groq model."
+        }
+    }
+
+    private static func instructions(french: Bool) -> String {
+        """
+        You are the music assistant of VibePod, a music player, shown over its player. The user is listening to the song described in SONG and asks you about it: its meaning, its lyrics, a line, its story, its artist.
+        Answer in \(french ? "French, using \"tu\"" : "English"), in one to four short sentences, like a friend who knows music. No headings, no lists unless asked, no preamble.
+        SONG is true: the artist named there wrote and performs the song, the album and year are where and when it came out. Use them freely.
+        Answer only what was asked. Don't add what you don't know. If the user asks something SONG doesn't cover and you aren't sure, say so in a few words. Never make up facts, dates or names.
+        You have the song's full lyrics in LYRICS. When the user asks for the lyrics, a part of them or a translation, give exactly that, line by line, taken from LYRICS, even if it's long. Otherwise quote at most one line. You can't play, pause or change songs here.
+        """
+    }
+
+    private static func prompt(_ question: String, earlier: [AssistantTurn], details: String, lyrics: String?, french: Bool) -> String {
+        var parts = ["SONG\n" + details]
+        if let lyrics { parts.append("LYRICS\n" + lyrics) }
+        if !earlier.isEmpty {
+            parts.append("EARLIER\n" + earlier.map { "User: \($0.user)\nYou: \($0.assistant)" }.joined(separator: "\n"))
+        }
+        parts.append("QUESTION (answer in \(french ? "French" : "English"))\n" + question)
+        return parts.joined(separator: "\n\n")
+    }
+
+    private static func answer(
+        _ question: String, earlier: [AssistantTurn], details: String, lyrics: String?, french: Bool,
+        engine: AssistantEngineKind, onText: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> String {
+        switch engine {
+        case .privateCloud:
+            if #available(iOS 27.0, *) {
+                let request = prompt(question, earlier: earlier, details: details, lyrics: lyrics.map { String($0.prefix(8000)) }, french: french)
+                return try await stream(request, session: LanguageModelSession(model: PrivateCloudComputeLanguageModel(), instructions: instructions(french: french)), onText: onText)
+            }
+            throw MistralError.modelUnavailable
+        case .onDevice:
+            // 4k-token models: the lyrics, cut to leave room for the answer.
+            let limit = SystemLanguageModel.default.contextSize >= 8000 ? 6000 : 2200
+            let request = prompt(question, earlier: earlier, details: details, lyrics: lyrics.map { String($0.prefix(limit)) }, french: french)
+            do {
+                return try await stream(request, session: LanguageModelSession(instructions: instructions(french: french)), onText: onText)
+            } catch where OnDeviceEngine.isGuardrail(error) {
+                // Crude lyrics set the guardrails off: the model only talks about them.
+                let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+                return try await stream(request, session: LanguageModelSession(model: model, instructions: instructions(french: french)), onText: onText)
+            }
+        case .mistral:
+            guard let key = AIFeatures.apiKey else { throw MistralError.invalidKey }
+            let request = prompt(question, earlier: earlier, details: details, lyrics: lyrics.map { String($0.prefix(6000)) }, french: french)
+            let text = try await groq(request, system: instructions(french: french), key: key)
+            await onText(text)
+            return text
+        }
+    }
+
+    private static func stream(_ request: String, session: LanguageModelSession, onText: @escaping @MainActor @Sendable (String) -> Void) async throws -> String {
+        var reply = ""
+        for try await snapshot in session.streamResponse(to: request, options: GenerationOptions(temperature: 0.5, maximumResponseTokens: 1500)) {
+            reply = String(snapshot.content.drop { $0.isWhitespace })
+            await onText(reply)
+        }
+        return reply
+    }
+
+    private static func groq(_ request: String, system: String, key: String) async throws -> String {
+        var lastError: Error = MistralError.modelUnavailable
+        for model in MistralModelMemory.usable(AIProvider.current.strongModels) {
+            var body: [String: Any] = [
+                "model": model,
+                "temperature": 0.6,
+                "max_tokens": 1500,
+                "messages": [["role": "system", "content": system], ["role": "user", "content": request]]
+            ]
+            body.merge(AIProvider.extras(for: model)) { $1 }
+            var urlRequest = URLRequest(url: MistralClient.chatURL)
+            urlRequest.httpMethod = "POST"
+            urlRequest.timeoutInterval = 60
+            urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+            do {
+                let data = try await MistralClient.send(urlRequest, retryingOnce: true).0
+                struct Response: Decodable {
+                    struct Choice: Decodable { struct Message: Decodable { let content: String? }; let message: Message }
+                    let choices: [Choice]
+                }
+                let content = try JSONDecoder().decode(Response.self, from: data).choices.first?.message.content ?? ""
+                return content.trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch MistralError.modelUnavailable {
+                MistralModelMemory.skip(model)
+                lastError = MistralError.modelUnavailable
+            }
+        }
+        throw lastError
+    }
+
+    // MARK: What the model is given
+
+    private static func details(of song: Song, at time: TimeInterval?) -> String {
+        // A sentence rather than fields: the small model takes it in better.
+        var intro = "This song is “\(song.title)” by \(song.artist)"
+        if !song.album.isEmpty { intro += ", from the album \(song.album)" }
+        if song.year > 0 { intro += song.album.isEmpty ? ", released in \(song.year)" : " (\(song.year))" }
+        var lines = [intro + "."]
+        if !song.genre.isEmpty { lines.append("Genre: \(song.genre)") }
+        if song.duration > 0 {
+            lines.append("Length: \(Int(song.duration) / 60):\(String(format: "%02d", Int(song.duration) % 60))")
+        }
+        if !StatsExcludedSongs.contains(song.id), song.playCount > 0 { lines.append("The user played it \(song.playCount) times.") }
+        if let summary = LyricsSummaries.shared.summary(for: song.id) {
+            lines.append("What the lyrics are about: \(LyricsSummaries.plain(summary))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The lyrics, the line playing marked ("this line", "what he just said").
+    private static func lyrics(of song: Song, at time: TimeInterval?) -> String? {
+        guard let lyrics = MusicPlayerService.lyrics(for: song) else { return nil }
+        if lyrics.hasTimedLyrics {
+            let current = time.flatMap { now in lyrics.lines.lastIndex { $0.time <= now } }
+            let text = lyrics.lines.enumerated().map { index, line in
+                index == current ? "▶ \(line.text)   ← playing now" : line.text
+            }.joined(separator: "\n")
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+        return lyrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    /// The line playing, for the "what does this mean" suggestion.
+    static func currentLine(of song: Song, at time: TimeInterval) -> String? {
+        guard let lyrics = MusicPlayerService.lyrics(for: song), lyrics.hasTimedLyrics,
+              let line = lyrics.lines.last(where: { $0.time <= time }) else { return nil }
+        let text = line.text.trimmingCharacters(in: .whitespaces)
+        return text.count >= 6 ? text : nil
     }
 }

@@ -117,6 +117,9 @@ enum SongSort: String, Codable, Sendable {
     /// By the energy measured from the audio (needs the library analyzed).
     case mostEnergetic
     case calmest
+    /// By how long the song lasts.
+    case longest
+    case shortest
 }
 
 /// How a song feels, measured from its audio (tempo, loudness, brightness).
@@ -161,8 +164,22 @@ struct SongQuery: Codable, Sendable {
     var bpmTo: Int?
     @Guide(description: "mostPlayed: the period plays are counted over.")
     var period: StatsPeriod?
+    @Guide(description: "Songs played from this day on (yyyy-MM-dd): when they were listened to, not released.")
+    var playedFrom: String?
+    @Guide(description: "Songs played up to this day, included (yyyy-MM-dd).")
+    var playedTo: String?
     @Guide(description: "How many songs at most.")
     var limit: Int?
+    @Guide(description: "How long the mix lasts, in minutes (\"a one-hour playlist\": 60).")
+    var minutes: Int?
+    @Guide(description: "Words the title itself has (\"songs with love in the title\").")
+    var titleWords: [String]?
+    @Guide(description: "Only songs that last at least this many minutes each.")
+    var songMinutesFrom: Int?
+    @Guide(description: "Only songs that last at most this many minutes each.")
+    var songMinutesTo: Int?
+    @Guide(description: "Whether the songs chosen are then shuffled.")
+    var shuffled: Bool?
     @Guide(description: "Only songs with synced lyrics.")
     var withLyrics: Bool?
     @Guide(description: "Songs in the style of the song playing now (same genre and era).")
@@ -240,16 +257,16 @@ extension AssistantAction {
 
 extension SongQuery {
     private enum CodingKeys: String, CodingKey {
-        case titles, about, artists, albums, genres, playlists, excludeArtists, yearFrom, yearTo, sort, mood, bpmFrom, bpmTo, period, limit, withLyrics, likeNowPlaying, nowPlaying, versions
+        case titles, about, artists, albums, genres, playlists, excludeArtists, yearFrom, yearTo, sort, mood, bpmFrom, bpmTo, period, playedFrom, playedTo, limit, minutes, titleWords, songMinutesFrom, songMinutesTo, shuffled, withLyrics, likeNowPlaying, nowPlaying, versions
     }
 
     /// Nothing narrows it down: the whole library.
     var isUnfiltered: Bool {
         titles?.isEmpty ?? true && about?.isEmpty ?? true && artists?.isEmpty ?? true && albums?.isEmpty ?? true
             && genres?.isEmpty ?? true && playlists?.isEmpty ?? true
-            && yearFrom == nil && yearTo == nil && mood == nil && bpmFrom == nil && bpmTo == nil
+            && yearFrom == nil && yearTo == nil && playedFrom == nil && playedTo == nil && mood == nil && bpmFrom == nil && bpmTo == nil
             && withLyrics != true && likeNowPlaying != true && nowPlaying != true && versions != true
-            && (limit ?? 0) <= 0
+            && songMinutesFrom == nil && songMinutesTo == nil && (limit ?? 0) <= 0 && (minutes ?? 0) <= 0 && titleWords?.isEmpty ?? true && excludeArtists?.isEmpty ?? true
     }
 
     init(from decoder: Decoder) throws {
@@ -268,7 +285,14 @@ extension SongQuery {
         bpmFrom = c.lossyInt(forKey: .bpmFrom)
         bpmTo = c.lossyInt(forKey: .bpmTo)
         period = try? c.decodeIfPresent(StatsPeriod.self, forKey: .period)
+        playedFrom = try? c.decodeIfPresent(String.self, forKey: .playedFrom)
+        playedTo = try? c.decodeIfPresent(String.self, forKey: .playedTo)
         limit = c.lossyInt(forKey: .limit)
+        minutes = c.lossyInt(forKey: .minutes)
+        titleWords = c.lossyStrings(forKey: .titleWords)
+        songMinutesFrom = c.lossyInt(forKey: .songMinutesFrom)
+        songMinutesTo = c.lossyInt(forKey: .songMinutesTo)
+        shuffled = try? c.decodeIfPresent(Bool.self, forKey: .shuffled)
         withLyrics = try? c.decodeIfPresent(Bool.self, forKey: .withLyrics)
         likeNowPlaying = try? c.decodeIfPresent(Bool.self, forKey: .likeNowPlaying)
         nowPlaying = try? c.decodeIfPresent(Bool.self, forKey: .nowPlaying)

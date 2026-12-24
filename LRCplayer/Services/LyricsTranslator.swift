@@ -36,6 +36,8 @@ final class LyricsTranslator: ObservableObject {
     private var lyrics: LRCLyrics?
     /// The menu's choice for the current song, over the automatic setting.
     private var choice: Bool?
+    /// The language picked for the current song only, over Settings'.
+    private var songTarget: Locale.Language?
     private var lines: [String] = []
     private var cacheKey: String?
     private var running: String?
@@ -73,23 +75,39 @@ final class LyricsTranslator: ObservableObject {
 
     /// From the player, whenever the current song or its lyrics change.
     func lyricsDidLoad(_ lyrics: LRCLyrics?, for songID: Song.ID?) {
-        if songID != self.songID { choice = nil }
+        if songID != self.songID {
+            choice = nil
+            songTarget = nil
+        }
         self.songID = songID
         self.lyrics = lyrics
         refresh()
     }
 
     /// The Now Playing menu: translated or original, for this song.
-    func setTranslated(_ translated: Bool) {
+    func setTranslated(_ translated: Bool, to language: Locale.Language? = nil) {
         choice = translated
+        songTarget = translated ? language : nil
         refresh()
     }
+
+    /// The current lyrics are already in the language of Settings: asked
+    /// for translated by hand, the menu asks which language instead. Never
+    /// when every song is translated on its own.
+    var isAlreadyInTarget: Bool {
+        guard !Self.isAutomatic else { return false }
+        let texts = Self.uniqueLines(of: lyrics)
+        return Self.dominantLanguage(of: texts) != nil && Self.sourceLanguage(of: texts, target: Self.target) == nil
+    }
+
+    /// The current lyrics' own language.
+    var lyricsLanguage: Locale.Language? { Self.dominantLanguage(of: Self.uniqueLines(of: lyrics)) }
 
     private func refresh() {
         let requested = Self.isEnabled && (choice ?? Self.isAutomatic)
         if requested != isRequested { isRequested = requested }
         let texts = requested ? Self.uniqueLines(of: lyrics) : []
-        let target = Self.target
+        let target = songTarget ?? Self.target
         let key = texts.isEmpty ? nil : Self.key(for: texts, target: target)
         guard key != cacheKey else { return }
         cacheKey = key
@@ -106,7 +124,9 @@ final class LyricsTranslator: ObservableObject {
             work = Task { await previous?.value; await prefetchUpcoming() }
             return
         }
-        guard let source = Self.sourceLanguage(of: texts, target: target) else { return }
+        // A language picked by hand is taken at its word.
+        guard let source = songTarget == nil ? Self.sourceLanguage(of: texts, target: target) : Self.dominantLanguage(of: texts),
+              source.languageCode != target.languageCode else { return }
         work = Task {
             // One translation at a time on the session.
             await previous?.value
@@ -254,7 +274,7 @@ final class LyricsTranslator: ObservableObject {
         guard !texts.isEmpty else { return .sameLanguage }
         // The player's own, when it shows this language.
         let shown = shared.translations
-        if isSameLanguage(target, Self.target), !shown.isEmpty, !shared.isTranslating {
+        if isSameLanguage(target, shared.songTarget ?? Self.target), !shown.isEmpty, !shared.isTranslating {
             return .ready(shown.filter { texts.contains($0.key) })
         }
         guard let detected = dominantLanguage(of: song.isEmpty ? texts : song) else { return .unsupported }
@@ -375,6 +395,20 @@ final class LyricsTranslator: ObservableObject {
         return languages
             .filter { seen.insert($0.minimalIdentifier).inserted }
             .sorted { displayName(of: $0).localizedCompare(displayName(of: $1)) == .orderedAscending }
+    }
+
+    /// The same, one entry per language: no regional variants, a script
+    /// only when it isn't the usual one (Traditional Chinese).
+    nonisolated static func plainTargets() async -> [Locale.Language] {
+        var seen = Set<String>()
+        return await supportedTargets().compactMap { language in
+            let full = Locale.Language(identifier: language.maximalIdentifier)
+            guard let code = full.languageCode?.identifier else { return language }
+            let usual = Locale.Language(identifier: Locale.Language(identifier: code).maximalIdentifier).script
+            let id = full.script == usual ? code : "\(code)-\(full.script?.identifier ?? "")"
+            return seen.insert(id).inserted ? Locale.Language(identifier: id) : nil
+        }
+        .sorted { displayName(of: $0).localizedCompare(displayName(of: $1)) == .orderedAscending }
     }
 
     nonisolated static func displayName(of language: Locale.Language) -> String {

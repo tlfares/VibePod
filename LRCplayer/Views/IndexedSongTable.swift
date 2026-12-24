@@ -76,6 +76,8 @@ final class SongTableCell: UITableViewCell {
     private let artworkView = UIImageView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
+    /// Why the song is in the playlist: a line of its lyrics.
+    private let reasonLabel = UILabel()
     private let accessoryStack = UIStackView()
     private let lyricsBadgeView = UIImageView()
     private let downloadBadge = DownloadBadgeView(tint: .tertiaryLabel)
@@ -106,7 +108,11 @@ final class SongTableCell: UITableViewCell {
         subtitleLabel.font = .preferredFont(forTextStyle: .subheadline)
         subtitleLabel.textColor = .secondaryLabel
 
-        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        reasonLabel.font = UIFont.italicSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize)
+        reasonLabel.textColor = .tertiaryLabel
+        reasonLabel.isHidden = true
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel, reasonLabel])
         textStack.axis = .vertical
         textStack.spacing = 1
         textStack.translatesAutoresizingMaskIntoConstraints = false
@@ -151,7 +157,9 @@ final class SongTableCell: UITableViewCell {
         artworkView.image = nil
     }
 
-    func configure(song: Song, isCurrent: Bool, isPlaying: Bool, lyricsBadge: UIImage?, subtitle: String? = nil, tint: UIColor? = nil) {
+    func configure(song: Song, isCurrent: Bool, isPlaying: Bool, lyricsBadge: UIImage?, subtitle: String? = nil, tint: UIColor? = nil, reason: String? = nil) {
+        reasonLabel.text = reason.map { "« \($0) »" }
+        reasonLabel.isHidden = reason == nil
         // Only the playing row shows the cover tint: other rows skip the
         // palette (a cover decode on a cache miss, mid-scroll).
         let tint = isCurrent ? (tint ?? song.coverSheetTint) : (tint ?? AppTint.current.uiColor)

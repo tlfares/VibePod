@@ -90,6 +90,19 @@ struct SharedAppleMatch: Codable, Equatable, Sendable {
     var date: Date
 }
 
+/// Where a shared song's cover comes from. Spotify's unless the owner
+/// picks another for that song.
+enum SharedCoverSource: String, Codable, Sendable, CaseIterable {
+    case spotify, appleMusic, bandcamp, library
+}
+
+/// A cover picked instead of Spotify's: a copy the app sends to the page,
+/// named by its SHA-256.
+struct SharedCoverChoice: Codable, Equatable, Sendable {
+    var source: SharedCoverSource
+    var hash: String
+}
+
 enum PlaylistShareError: LocalizedError {
     case taken, invalidAddress, rateLimited, tooLarge, notFound, playlistMissing, incomplete, network
 
@@ -122,6 +135,10 @@ final class PlaylistShareService: ObservableObject {
     @Published private(set) var links: [SharedPlaylistLink] = []
     /// Matches picked by hand, by song ID.
     @Published private(set) var choices: [String: SharedTrackMatch] = [:]
+    /// Covers picked by hand instead of Spotify's, by song ID.
+    @Published private(set) var coverChoices: [String: SharedCoverChoice] = [:]
+    /// Songs whose picked cover is being fetched.
+    @Published private(set) var fetchingCovers: Set<UUID> = []
     /// Links with a request in flight.
     @Published private(set) var pending: Set<UUID> = []
     /// Links the server no longer has (revoked from elsewhere).
@@ -137,10 +154,13 @@ final class PlaylistShareService: ObservableObject {
     private weak var libraryVM: LibraryViewModel?
     private var cancellables = Set<AnyCancellable>()
     private var liveTask: Task<Void, Never>?
+    private var liveAgain = false
 
     private struct Store: Codable {
         var links: [SharedPlaylistLink]
         var choices: [String: SharedTrackMatch]
+        /// Missing in stores from before covers could be picked.
+        var covers: [String: SharedCoverChoice]?
     }
 
     private init() {
@@ -174,12 +194,152 @@ final class PlaylistShareService: ObservableObject {
     }
 
     private func pushLiveLinks() {
-        guard liveTask == nil, links.contains(where: { $0.mode == .live }) else { return }
+        guard links.contains(where: { $0.mode == .live }) else { return }
+        guard liveTask == nil else {
+            liveAgain = true
+            return
+        }
         liveTask = Task {
             for link in links where link.mode == .live && !gone.contains(link.id) {
                 try? await push(link)
             }
             liveTask = nil
+            if liveAgain {
+                liveAgain = false
+                pushLiveLinks()
+            }
+        }
+    }
+
+    // MARK: Covers
+
+    func coverSource(for song: Song) -> SharedCoverSource {
+        coverChoices[song.id.uuidString]?.source ?? .spotify
+    }
+
+    /// The cover the page shows for the song, for the list of matches.
+    func coverURL(for song: Song) -> URL? {
+        guard let choice = coverChoices[song.id.uuidString] else { return match(for: song)?.track?.coverURL }
+        let file = Self.coverFile(choice.hash)
+        // Picked on another device: the page has it.
+        return FileManager.default.fileExists(atPath: file.path) ? file : Self.server.appendingPathComponent("t/\(choice.hash).jpg")
+    }
+
+    /// `false` when that source doesn't have the song.
+    func chooseCover(_ source: SharedCoverSource, for song: Song) async -> Bool {
+        let id = song.id.uuidString
+        guard source != .spotify else {
+            guard coverChoices[id] != nil else { return true }
+            coverChoices[id] = nil
+            saveStore()
+            pushLiveLinks()
+            return true
+        }
+        guard fetchingCovers.insert(song.id).inserted else { return true }
+        defer { fetchingCovers.remove(song.id) }
+        guard let image = await coverImage(from: source, for: song),
+              let data = Self.squareJPEG(image, side: 400) else { return false }
+        let hash = Self.hash(of: data)
+        let file = Self.coverFile(hash)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return false }
+        coverChoices[id] = SharedCoverChoice(source: source, hash: hash)
+        saveStore()
+        pushLiveLinks()
+        return true
+    }
+
+    private func coverImage(from source: SharedCoverSource, for song: Song) async -> UIImage? {
+        switch source {
+        case .spotify:
+            return nil
+        case .library:
+            return await ArtworkImageCache.shared.image(for: song.artworkSource, points: 200)
+        case .appleMusic:
+            let query = SongQuery(song)
+            for term in Self.appleTerms(for: query, spotifyArtist: match(for: song)?.artist) {
+                guard case let .results(tracks) = await Self.searchApple(term, country: Locale.current.region?.identifier ?? "US") else { return nil }
+                if let url = Self.bestMatch(in: tracks, for: query)?.coverURL { return await Self.image(at: url) }
+            }
+            return nil
+        case .bandcamp:
+            guard let url = await Self.bandcampCover(for: SongQuery(song), releasedAs: match(for: song)?.artist) else { return nil }
+            return await Self.image(at: url)
+        }
+    }
+
+    private nonisolated static func image(at url: URL) async -> UIImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return UIImage(data: data)
+    }
+
+    /// The same title by the same artist on Bandcamp, else nothing.
+    private nonisolated static func bandcampCover(for query: SongQuery, releasedAs spotifyArtist: String?) async -> URL? {
+        struct Body: Encodable {
+            let search_text: String
+            let search_filter = "t"
+            let full_page = false
+            let fan_id: String? = nil
+        }
+        struct Response: Decodable {
+            struct Results: Decodable { let results: [Item] }
+            struct Item: Decodable {
+                let type: String?
+                let name: String?
+                let band_name: String?
+                let album_name: String?
+                let art_id: Int?
+            }
+            let auto: Results
+        }
+        let title = SpotifyMatcher.normalized(query.title)
+        let cleanTitle = SpotifyMatcher.normalized(query.cleanTitle)
+        let names = [query.artist, spotifyArtist ?? ""].filter { !$0.isEmpty }
+        let artists = Set(names.map(SpotifyMatcher.normalized))
+        for name in names {
+            var request = URLRequest(url: URL(string: "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(Body(search_text: "\(query.cleanTitle) \(name)"))
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let found = try? JSONDecoder().decode(Response.self, from: data) else { continue }
+            let hits = found.auto.results.filter { item in
+                let itemTitle = SpotifyMatcher.normalized(item.name ?? "")
+                return item.type == "t" && item.art_id != nil && (itemTitle == title || itemTitle == cleanTitle)
+                    && artists.contains(SpotifyMatcher.normalized(item.band_name ?? ""))
+            }
+            // The same song may be on several albums: this one's comes first.
+            let album = SpotifyMatcher.normalized(query.album)
+            let hit = hits.first { !album.isEmpty && SpotifyMatcher.normalized($0.album_name ?? "") == album } ?? hits.first
+            if let art = hit?.art_id {
+                // 700 px. The number is padded to ten digits; it goes past 32
+                // bits, which "%d" would turn negative.
+                return URL(string: "https://f4.bcbits.com/img/a\(String(format: "%010lld", Int64(art)))_16.jpg")
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func coverFile(_ hash: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SharedCovers", isDirectory: true)
+            .appendingPathComponent("\(hash).jpg")
+    }
+
+    /// Sends the picked covers the page lacks. One that fails goes with
+    /// the next update.
+    private func sendCovers(_ missing: [String]?, slug: String, token: String) async {
+        for hash in missing ?? [] {
+            guard let data = try? Data(contentsOf: Self.coverFile(hash)) else { continue }
+            var request = URLRequest(url: Self.server.appendingPathComponent("/api/shares/\(slug)/covers/\(hash)"))
+            request.httpMethod = "PUT"
+            request.timeoutInterval = 30
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+            request.httpBody = data
+            _ = try? await URLSession.shared.data(for: request)
         }
     }
 
@@ -532,6 +692,7 @@ final class PlaylistShareService: ObservableObject {
                 let artistName: String?
                 let collectionName: String?
                 let trackTimeMillis: Int?
+                let artworkUrl100: String?
             }
             let results: [Item]
         }
@@ -544,7 +705,8 @@ final class PlaylistShareService: ObservableObject {
             guard let id = item.trackId, let name = item.trackName else { return nil }
             return SpotifyTrack(
                 id: String(id), uri: "", name: name, artist: item.artistName ?? "", album: item.collectionName ?? "",
-                durationMS: item.trackTimeMillis ?? 0, year: nil, coverURL: nil
+                durationMS: item.trackTimeMillis ?? 0, year: nil,
+                coverURL: item.artworkUrl100.flatMap { URL(string: $0.replacingOccurrences(of: "100x100", with: "600x600")) }
             )
         })
     }
@@ -582,6 +744,7 @@ final class PlaylistShareService: ObservableObject {
         )
         links.insert(link, at: 0)
         saveStore()
+        await sendCovers(response.missingCovers, slug: link.slug, token: token)
         resolveAppleMatches()
         return link
     }
@@ -638,7 +801,7 @@ final class PlaylistShareService: ObservableObject {
             coverChange = .remove
         }
         let body = RequestBody(payload: payload, cover: coverChange, slug: nil)
-        let (_, status) = try await send("PUT", "/api/shares/\(link.slug)", token: link.token, body: body)
+        let (data, status) = try await send("PUT", "/api/shares/\(link.slug)", token: link.token, body: body)
         guard status == 200 else {
             if status == 404 { gone.insert(link.id) }
             throw Self.error(for: status)
@@ -650,6 +813,7 @@ final class PlaylistShareService: ObservableObject {
             $0.coverHash = coverHash
             $0.updatedAt = Date()
         }
+        await sendCovers((try? JSONDecoder().decode(ShareResponse.self, from: data))?.missingCovers, slug: link.slug, token: link.token)
     }
 
     /// Changes the name the page shows, and nothing else: a page that keeps
@@ -792,7 +956,8 @@ final class PlaylistShareService: ObservableObject {
     func makePayload(for playlist: Playlist, songs: [Song], mode: SharedPlaylistLink.Mode, owner: String) -> Payload {
         let tracks = songs.prefix(2000).map { song in
             let match = match(for: song)
-            let cover = match?.cover.flatMap { $0.hasPrefix("https://i.scdn.co/image/") ? $0 : nil }
+            let cover = coverChoices[song.id.uuidString].map { "u:\($0.hash)" }
+                ?? match?.cover.flatMap { $0.hasPrefix("https://i.scdn.co/image/") ? $0 : nil }
             let spotifyArtist = match?.trackID == nil ? nil : match?.artist.flatMap { artist in
                 artist.isEmpty || SpotifyMatcher.normalized(artist) == SpotifyMatcher.normalized(song.artist) ? nil : artist
             }
@@ -822,7 +987,11 @@ final class PlaylistShareService: ObservableObject {
     private func coverJPEG(for playlist: Playlist) async -> Data? {
         guard let source = libraryVM?.playlistArtwork(playlist),
               let image = await ArtworkImageCache.shared.image(for: source, points: 200) else { return nil }
-        let size = CGSize(width: 600, height: 600)
+        return Self.squareJPEG(image, side: 600)
+    }
+
+    private static func squareJPEG(_ image: UIImage, side: CGFloat) -> Data? {
+        let size = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -856,7 +1025,7 @@ final class PlaylistShareService: ObservableObject {
         }
     }
 
-    private struct ShareResponse: Decodable { let slug: String; let url: String }
+    private struct ShareResponse: Decodable { let slug: String; let url: String; let missingCovers: [String]? }
     private struct RenameResponse: Decodable { let slug: String; let url: String }
     private struct OwnerResponse: Decodable { let slug: String; let url: String; let views: Int }
     private struct SlugResponse: Decodable { let available: Bool; let valid: Bool }
@@ -915,13 +1084,14 @@ final class PlaylistShareService: ObservableObject {
         guard value != lastStoredValue else { return }
         lastStoredValue = value
         guard let data = value?.data(using: .utf8), let store = try? JSONDecoder().decode(Store.self, from: data) else {
-            if value == nil { links = []; choices = [:] }
+            if value == nil { links = []; choices = [:]; coverChoices = [:] }
             return
         }
         var loaded = store.links
         let migrated = Self.migrateOwners(&loaded)
         if links != loaded { links = loaded }
         if choices != store.choices { choices = store.choices }
+        if coverChoices != store.covers ?? [:] { coverChoices = store.covers ?? [:] }
         if migrated { saveStore() }
     }
 
@@ -939,7 +1109,7 @@ final class PlaylistShareService: ObservableObject {
     }
 
     private func saveStore() {
-        guard let data = try? JSONEncoder().encode(Store(links: links, choices: choices)),
+        guard let data = try? JSONEncoder().encode(Store(links: links, choices: choices, covers: coverChoices)),
               let value = String(data: data, encoding: .utf8) else { return }
         lastStoredValue = value
         UserDefaults.standard.set(value, forKey: Self.storeKey)

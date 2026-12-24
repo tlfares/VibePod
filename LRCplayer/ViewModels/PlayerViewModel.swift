@@ -257,7 +257,10 @@ final class PlayerViewModel: ObservableObject {
 
     private func currentSongDidChange(_ song: Song?) {
         finishTrackedPlay()
-        currentSong = song.flatMap { libraryService.song(withID: $0.id) } ?? song
+        let newSong = song.flatMap { libraryService.song(withID: $0.id) } ?? song
+        // Before anything is drawn for it: its video's frame is kept.
+        MusicVideoPlayer.shared.carry(into: newSong)
+        currentSong = newSong
         loadLyrics(for: currentSong)
         trackedSong = currentSong
         if isPlaying, let currentSong {
@@ -305,9 +308,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// The song a play counts for in the stats: a mashup's goes to the
-    /// song lending its voice (while it's in the library).
+    /// song lending its voice, a remix's to its song (while it's in the library).
     private func countedSong(_ song: Song) -> Song {
-        song.mashup.flatMap { libraryService.song(withID: $0.vocals) } ?? song
+        (song.mashup?.vocals ?? song.remix?.song).flatMap { libraryService.song(withID: $0) } ?? song
     }
 
     /// Feeds the home "Recently Played" shelf with the album or playlist the
@@ -451,6 +454,36 @@ final class PlayerViewModel: ObservableObject {
         }
         loadLyrics(for: song)
         return true
+    }
+
+    /// Moves where a line ends (see `LyricsLineBreak`): the LRC file is
+    /// rewritten, and what is kept per line (word timings, singers, the
+    /// song's start and outro) follows its words.
+    func breakLyricLine(_ line: LyricsLine, _ edit: LyricsLineBreak) {
+        guard let song = currentSong, let url = libraryService.resolvedLyricsURL(for: song),
+              let data = try? Data(contentsOf: url), let content = LRCParser.decode(data),
+              let old = rawLyrics, let index = old.lines.firstIndex(where: { $0.id == line.id }) else { return }
+        let timings = WordSyncStore.load(for: song.id, lyrics: old)
+        let source = WordSyncStore.source(for: song.id)
+        let trailing = LyricsSingerStore.load(for: song.id, lyrics: old)
+        guard let rows = edit.apply(to: index, in: old.lines, timings: timings) else { return }
+        let updated = LyricsLineBreak.content(rows, replacing: content)
+        let new = LRCParser.parse(content: updated)
+        // Read back as written, or nothing is touched.
+        guard new.lines.map(\.text) == rows.map(\.text),
+              (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil else { return }
+        if !LyricsGenerator.isGenerated(storedPath: song.lrcFilePath) {
+            libraryService.writeSourceLyrics(updated, fileName: url.lastPathComponent)
+        }
+        if !timings.isEmpty {
+            try? WordSyncStore.save(rows.map(\.timings), for: song.id, lyrics: new, source: source)
+        }
+        if !trailing.isEmpty {
+            let kept = rows.indices.filter { trailing.contains(old.lines[rows[$0].line].id) }
+            try? LyricsSingerStore.save(trailing: Set(kept), for: song.id, lyrics: new)
+        }
+        LyricsMarks.linesBroken(from: old, into: rows, new: new, for: song.id)
+        loadLyrics(for: song)
     }
 
     fileprivate func loadLyrics(for song: Song?) {

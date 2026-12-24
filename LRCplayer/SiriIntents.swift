@@ -594,8 +594,8 @@ struct AddToPlaylistIntent: AppIntent {
         guard !found.isAutolist else {
             throw SiriError.message(SiriLibrary.say("« \(found.name) » est une autolist : elle se remplit seule.", "“\(found.name)” is an autolist: it fills itself."))
         }
-        guard !found.isMashups else {
-            throw SiriError.message(SiriLibrary.say("« \(found.name) » ne garde que vos mashups.", "“\(found.name)” keeps your mashups only."))
+        if let kept = found.lab?.name.lowercased() {
+            throw SiriError.message(SiriLibrary.say("« \(found.name) » ne garde que vos \(kept).", "“\(found.name)” keeps your \(kept) only."))
         }
         let ids: [UUID]
         if let songs, !songs.isEmpty {
@@ -1098,8 +1098,8 @@ struct RemoveFromPlaylistIntent: AppIntent {
         guard !found.isAutolist else {
             throw SiriError.message(SiriLibrary.say("« \(found.name) » est une autolist.", "“\(found.name)” is an autolist."))
         }
-        guard !found.isMashups else {
-            throw SiriError.message(SiriLibrary.say("« \(found.name) » garde tous vos mashups.", "“\(found.name)” keeps all your mashups."))
+        if let kept = found.lab?.name.lowercased() {
+            throw SiriError.message(SiriLibrary.say("« \(found.name) » garde tous vos \(kept).", "“\(found.name)” keeps all your \(kept)."))
         }
         let ids: [UUID]
         if let songs, !songs.isEmpty { ids = songs.map(\.id) }

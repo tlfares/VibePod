@@ -14,6 +14,22 @@ struct MashupOrigin: Codable, Hashable, Sendable {
     var speed: Double? = nil
 }
 
+/// A remix in the library: its song, and how it was made (to open it again).
+struct RemixOrigin: Codable, Hashable, Sendable {
+    var song: UUID
+    var recipe: RemixRecipe
+    /// Where its song is as it plays: the song's music video follows it.
+    var cues: [RemixCue]?
+}
+
+/// From `at` in a remix, its song is heard from `time` on, `rate` seconds
+/// of it a second.
+struct RemixCue: Codable, Hashable, Sendable {
+    var at: TimeInterval
+    var time: TimeInterval
+    var rate: Double
+}
+
 enum SongSource: String, Codable {
     case appFile
     case mediaLibrary
@@ -70,6 +86,9 @@ struct Song: Identifiable, Codable, Equatable {
     var remoteCoverID: String?
     /// Made in the Labo's Mashup and added to the library.
     var mashup: MashupOrigin?
+    var remix: RemixOrigin?
+    /// Made in the Lab from other songs: a mashup or a remix.
+    var isMade: Bool { mashup != nil || remix != nil }
 
     init(
         id: UUID = UUID(),
@@ -254,6 +273,7 @@ struct Song: Identifiable, Codable, Equatable {
             && lrcFilePath == other.lrcFilePath
             && fileURL == other.fileURL && remoteID == other.remoteID
             && mashup == other.mashup
+            && remix == other.remix
     }
 
     enum CodingKeys: String, CodingKey {
@@ -261,7 +281,7 @@ struct Song: Identifiable, Codable, Equatable {
         case fileURL, artworkData, addedAt, lastPlayedAt
         case playCount, trackNumber, discNumber, year, lrcFilePath
         case fileSize, format, source, mediaLibraryPersistentID, albumArtist
-        case remoteID, remoteCoverID, mashup
+        case remoteID, remoteCoverID, mashup, remix
     }
 
     init(from decoder: Decoder) throws {
@@ -288,6 +308,7 @@ struct Song: Identifiable, Codable, Equatable {
         remoteID = try c.decodeIfPresent(String.self, forKey: .remoteID)
         remoteCoverID = try c.decodeIfPresent(String.self, forKey: .remoteCoverID)
         mashup = try? c.decodeIfPresent(MashupOrigin.self, forKey: .mashup)
+        remix = try? c.decodeIfPresent(RemixOrigin.self, forKey: .remix)
         if let legacyArtwork = try c.decodeIfPresent(Data.self, forKey: .artworkData) {
             ArtworkStore.spillLegacy(legacyArtwork, for: id)
         }
@@ -317,6 +338,7 @@ struct Song: Identifiable, Codable, Equatable {
         try c.encodeIfPresent(remoteID, forKey: .remoteID)
         try c.encodeIfPresent(remoteCoverID, forKey: .remoteCoverID)
         try c.encodeIfPresent(mashup, forKey: .mashup)
+        try c.encodeIfPresent(remix, forKey: .remix)
     }
 }
 
